@@ -9,7 +9,7 @@ ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run shot vm-check isolation graphics kernel
+.PHONY: vm run shot vm-check isolation graphics kernel check check-fast
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
@@ -38,3 +38,9 @@ graphics: ## Run the tests from docs/research/graphics.md in the virtual machine
 	@$(IN) on-desktop systemctl --user stop marrow-probe
 	$(IN) sudo systemd-run --quiet --wait --pipe --collect -p DynamicUser=yes -p StateDirectory=marrow-graphics \
 	  bash -s /opt/marrow/bin/probe /var/lib/marrow-graphics $(ONLY) < docs/research/graphics/measure.sh
+
+check: ## Run every check in the virtual machine: Blood packages, kernel tests, shell syntax and documents
+	@tools/in-vm.sh '$(VM)'
+
+check-fast: ## Run the checks that take under 10 seconds, as the Claude Code hook does
+	@tools/in-vm.sh '$(VM)' --fast

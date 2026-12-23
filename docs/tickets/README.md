@@ -21,7 +21,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
 | [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031 |
-| [016: Run checks automatically](016-run-checks-automatically.md) | 001 |
+| [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
 | [017: Test malformed input to the control service](017-test-malformed-input-to-the-control-service.md) | 010 |
 | [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
 | [019: Limit agents' network access](019-limit-agents-network-access.md) | 012 |
@@ -37,6 +37,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [029: Add the timeline](029-add-the-timeline.md) | 027, 031 |
 | [030: Take and restore snapshots](030-take-and-restore-snapshots.md) | 014, 028 |
 | [031: Give and take away direct access](031-give-and-take-away-direct-access.md) | 019, 025, 026, 030 |
+| [032: Block merging when checks fail](032-block-merging-when-checks-fail.md) | 016 |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 

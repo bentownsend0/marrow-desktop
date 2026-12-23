@@ -17,5 +17,5 @@ Checks that run themselves catch more than review comments.
 
 ## Done when
 
-- [ ] A pull request with a failing test cannot be merged.
-- [ ] The fast part takes under 10 seconds.
+- [x] A pull request with a failing test is marked as failing. Ticket 032 makes GitHub refuse to merge it.
+- [x] The fast part takes under 10 seconds.

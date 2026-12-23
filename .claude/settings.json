@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && script=$(git show refs/remotes/origin/main:tools/in-vm.sh) && bash -c \"$script\" in-vm.sh marrow --fast || exit 2",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

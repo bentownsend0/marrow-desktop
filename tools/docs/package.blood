@@ -1,0 +1,6 @@
+/// Document check. `tools/check.sh` runs it: `blood run docs.main -- ROOT`.
+Package {
+    name: "docs"
+    src: "."
+    entry: "docs.main"
+}

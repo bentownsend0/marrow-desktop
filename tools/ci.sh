@@ -1,0 +1,19 @@
+#!/bin/bash
+# .github/workflows/check.yml runs this on a fresh arm64 Linux machine. It
+# fetches the Blood release pinned in vm/pins.env for this run only, then runs
+# every check. It needs the packages the workflow installs, and works as any user.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=../vm/pins.env
+. "$root/vm/pins.env"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+bash "$root/vm/fetch.sh" "$BLOOD_URL" "$BLOOD_SHA256" "$tmp/blood.tar.gz"
+mkdir -- "$tmp/blood"
+tar -xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --no-same-owner
+export PATH="$tmp/blood:$PATH"
+version=$(blood --version)
+case $version in "blood $BLOOD_VERSION "*) echo "$version" ;; *) echo "unexpected $version" >&2; exit 1 ;; esac
+
+bash "$root/tools/check.sh" "$root"

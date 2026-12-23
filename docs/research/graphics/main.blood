@@ -80,7 +80,7 @@ pub fn main() -> u8 {
         defer sh.close()
         let scene = ui.Scene.new<Msg>(w, h)
         let state = S { overlay: mode == "overlay", panel, slide, clear: mode == "clear" }
-        sh.run_with(mut scene, mut state, 1u64, draw) { mut s, move msg, move cmds =>
+        sh.run_with(mut scene, mut state, 1u64, draw) { mut s, move _msg, move cmds =>
             s.n += 2
             cmds.after(std.time.millis(1), .Tick)
             move cmds
