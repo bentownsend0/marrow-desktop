@@ -1,0 +1,19 @@
+namespace kernel
+
+/// The serial port, driven by main.c. Blood has no volatile memory access, so it
+/// cannot poll or write device registers itself.
+extern service Serial {
+    fn write(bytes: [u8]) = "serial_write";
+}
+
+/// Called once by kernel_main. Prints a line that only Blood code builds, then
+/// reads item `index` of a three-item list, so an index of 3 or more traps.
+@export("blood_main")
+pub fn blood_main(index: u64) -> u64 needs { Serial } {
+    let parts: Vec<u64> = [1u64, 2u64, 3u64]
+    let total: u64 = 0u64
+    for p in parts { total += p }
+    let line: str = "Blood says 1 + 2 + 3 = $total\n"
+    Serial.write(std.bytes.of_str(line))
+    parts[index]
+}

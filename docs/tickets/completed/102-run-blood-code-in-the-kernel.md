@@ -16,5 +16,5 @@ This is the first point where Blood runs with no operating system beneath it.
 
 ## Done when
 
-- [ ] The list of supplied functions is documented with a reason for each.
-- [ ] A Blood failure prints a message and stops the machine.
+- [x] The list of supplied functions is documented with a reason for each.
+- [x] A Blood failure prints a message and stops the machine.

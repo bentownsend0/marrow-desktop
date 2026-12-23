@@ -45,6 +45,6 @@ Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 | Ticket | Needs |
 | --- | --- |
 | [101: Boot to a serial message](completed/101-boot-to-a-serial-message.md) | finished |
-| [102: Run Blood code in the kernel](102-run-blood-code-in-the-kernel.md) | 101 |
+| [102: Run Blood code in the kernel](completed/102-run-blood-code-in-the-kernel.md) | finished |
 | [103: Handle memory, exceptions and the timer](103-handle-memory-exceptions-and-the-timer.md) | 102 |
 | [104: Run one Blood program in user mode](104-run-one-blood-program-in-user-mode.md) | 103 |

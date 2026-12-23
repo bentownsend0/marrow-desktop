@@ -4,6 +4,8 @@ APP ?= docs/research/graphics
 ARGS ?= window
 SHOT ?= build/desktop.png
 IN := limactl shell --workdir / $(VM)
+# Runs a command with a /mnt of its own. What the command mounts there is in memory and is gone when it ends.
+ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
@@ -22,9 +24,8 @@ shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual 
 vm-check: ## Check the virtual machine against ticket 001
 	vm/check.sh '$(VM)'
 
-# Each run gets a new folder in /tmp, which is in memory and empty after a restart.
 kernel: ## Build the kernel and test it in QEMU, inside the virtual machine
-	$(SEND) kernel --exclude build . | $(IN) sh -ec 'cd "$$(mktemp -d /tmp/kernel.XXXXXX)"; tar -x; make -s test'
+	$(SEND) kernel --exclude build . | $(ASIDE) sh -ec 'mount -t tmpfs tmpfs /mnt; cd /mnt; tar -x; make -s -j4 test'
 
 isolation: ## Run the tests from docs/research/isolation.md in the virtual machine
 	$(IN) sudo bash -s -- person < docs/research/isolation/probe.sh

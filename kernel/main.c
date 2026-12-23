@@ -1,5 +1,6 @@
-// The kernel's C code. start.S calls kernel_main at EL1 with the MMU off.
+// The kernel's C code. start.S calls kernel_main at EL1 with the MMU on.
 
+#include <stddef.h>
 #include <stdint.h>
 
 // PL011 serial port of QEMU's virt machine.
@@ -12,6 +13,12 @@
 #define CR_TXE (1u << 8)
 
 _Noreturn void power_off(void); // start.S
+
+// Blood code in blood/kernel.blood, and the trap record of Blood's runtime.
+// A trap inside blood_main makes it return 0 and leaves a code other than 0.
+uint64_t blood_main(uint64_t index);
+int32_t blood_last_trap_code(void);
+const char *blood_last_trap_msg(void);
 
 // QEMU sends without these bits, but the PL011 needs them to transmit.
 static void uart_enable(void)
@@ -30,6 +37,13 @@ static void put_str(const char *s)
 {
 	while (*s)
 		put_char(*s++);
+}
+
+// Blood's Serial service: Blood cannot touch device registers itself.
+void serial_write(const unsigned char *s, size_t n)
+{
+	while (n--)
+		put_char((char)*s++);
 }
 
 static void put_hex(uint64_t v)
@@ -55,6 +69,19 @@ _Noreturn void exception(uint64_t vector, uint64_t esr, uint64_t elr, uint64_t f
 	power_off();
 }
 
+// The memory type that the page table gives an address, as MAIR_EL1 holds it, or
+// -1 if the kernel cannot read there.
+static int memory_type(uintptr_t address)
+{
+	uint64_t par;
+	__asm__ volatile("at s1e1r, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(address));
+	return par & 1 ? -1 : (int)(par >> 56);
+}
+
+#ifdef TEST
+#include "tests.c"
+#endif
+
 void kernel_main(void)
 {
 #ifdef TEST_HANG
@@ -67,4 +94,27 @@ void kernel_main(void)
 #endif
 	uart_enable();
 	put_str("Marrow kernel started\n");
+	// QEMU works with any memory type, but hardware does not: Device memory
+	// for the serial port, cacheable Normal memory for the kernel.
+	if (memory_type(UART_BASE) != 0x00 || memory_type((uintptr_t)kernel_main) != 0xff) {
+		put_str("The page table gives the wrong memory types\n");
+		power_off();
+	}
+#ifdef TEST
+	TEST(); // tests.c
+	power_off();
+#endif
+#ifdef TEST_BLOOD_PANIC
+	uint64_t item = blood_main(3); // test.sh checks that a Blood trap is reported
+#else
+	uint64_t item = blood_main(0);
+#endif
+	if (blood_last_trap_code() != 0) {
+		put_str("Blood failed: ");
+		put_str(blood_last_trap_msg());
+		put_str("\n");
+		power_off();
+	}
+	if (item != 1)
+		put_str("Blood returned the wrong item\n");
 }

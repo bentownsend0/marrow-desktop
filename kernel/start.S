@@ -1,6 +1,7 @@
 // Start-up code for QEMU's virt machine. QEMU jumps to _start with the MMU off.
-// This gets one CPU to EL1 with an exception table, a stack and a cleared .bss,
-// then calls kernel_main and powers the machine off when it returns.
+// This gets one CPU to EL1 with an exception table, the MMU on, a stack, a
+// cleared .bss and thread-local storage for Blood, then calls kernel_main and
+// powers the machine off when it returns.
 
 	.text
 	.global	_start
@@ -35,6 +36,30 @@ _start:
 	msr	vbar_el1, x0
 	isb				// use the new table from the next instruction
 
+	// Blood's code makes unaligned accesses and uses exclusive loads and
+	// stores. With the MMU off all memory is Device memory, which faults on
+	// the first and does not promise the second. So map the first 2 GiB one
+	// to one: devices as Device memory, RAM as cacheable Normal memory.
+	// RAM is one block that EL1 may write and run, so nothing refuses a
+	// write to code yet. Ticket 103 adds separate kernel and user memory.
+	adrp	x0, page_table
+	msr	ttbr0_el1, x0
+	mov	x0, #0xff00		// MAIR_EL1: attribute 0 Device-nGnRnE,
+	msr	mair_el1, x0		// attribute 1 Normal write-back
+	mov	x0, #0x3519		// TCR_EL1: T0SZ 25, a 39-bit space from level 1;
+	movk	x0, #0x80, lsl #16	// 4 KiB granule, write-back walks; EPD1, no TTBR1
+	msr	tcr_el1, x0
+	isb
+	tlbi	vmalle1
+	dsb	nsh
+	isb
+	mrs	x0, sctlr_el1
+	mov	x1, #(1 << 0 | 1 << 2 | 1 << 12) // MMU, data and instruction caches on
+	orr	x0, x0, x1
+	bic	x0, x0, #(1 << 1)	// no alignment checks
+	msr	sctlr_el1, x0
+	isb
+
 	adrp	x0, stack_top
 	add	x0, x0, :lo12:stack_top
 	mov	sp, x0
@@ -49,6 +74,24 @@ _start:
 	stp	xzr, xzr, [x0], #16
 	b	2b
 3:
+	// Blood's runtime keeps per-thread state in thread-local storage, found
+	// through TPIDR_EL0. Give the one thread a copy of .tdata; the rest of
+	// its block, .tbss, lies in .bss and is already clear.
+	adrp	x0, tdata_start
+	add	x0, x0, :lo12:tdata_start
+	adrp	x1, tdata_end
+	add	x1, x1, :lo12:tdata_end
+	adrp	x2, tls_data
+	add	x2, x2, :lo12:tls_data
+6:	cmp	x0, x1
+	b.hs	7f
+	ldrb	w3, [x0], #1
+	strb	w3, [x2], #1
+	b	6b
+7:	adrp	x0, tls_block
+	add	x0, x0, :lo12:tls_block
+	msr	tpidr_el0, x0
+
 	bl	kernel_main
 	b	power_off
 
@@ -90,6 +133,16 @@ fault:
 	add	x4, x4, :lo12:stack_top
 	mov	sp, x4
 	b	exception		// never returns
+
+// Level 1 translation table: 1 GiB blocks, each address mapped to itself.
+// Bits: 0 block, 2-4 MAIR attribute, 8-9 inner shareable, 10 accessed,
+// 53 never executed at EL1, 54 never executed at EL0. EL0 has no access.
+	.section .rodata.page_table, "a"
+	.balign	4096
+page_table:
+	.quad	0x0060000000000401	// 0 to 1 GiB, devices: Device memory
+	.quad	0x0040000040000705	// 1 to 2 GiB, RAM: Normal memory
+	.fill	510, 8, 0		// nothing else is mapped
 
 	.section .bss.stack, "aw", %nobits
 	.balign	16
