@@ -6,14 +6,44 @@ extern service Serial {
     fn write(bytes: [u8]) = "serial_write";
 }
 
-/// Called once by kernel_main. Prints a line that only Blood code builds, then
-/// reads item `index` of a three-item list, so an index of 3 or more traps.
+/// The regular interrupt, counted by timer.c. Blood never runs inside it.
+extern service Timer {
+    fn ticks() -> u64 = "timer_ticks";
+}
+
+/// One round of xorshift. Each result depends on every bit of the one before.
+fn scramble(x: u64) -> u64 {
+    let a = x ^ (x << 13u64)
+    let b = a ^ (a >> 7u64)
+    b ^ (b << 17u64)
+}
+
+/// Computes until `count` more ticks have come, then computes the same again.
+/// The results differ if an interrupt changed anything this code was using.
+fn same_through_ticks(count: u64) -> bool needs { Timer } {
+    let end = Timer.ticks() + count
+    let first: u64 = 1u64
+    let rounds: u64 = 0u64
+    while Timer.ticks() < end {
+        for _ in 0u64..1000u64 { first = scramble(first) }
+        rounds += 1000u64
+    }
+    let second: u64 = 1u64
+    for _ in 0u64..rounds { second = scramble(second) }
+    first == second
+}
+
+/// Called once by kernel_main. Prints a line that only Blood code builds, works
+/// through a few timer interrupts, then reads item `index` of a three-item list,
+/// so an index of 3 or more traps.
 @export("blood_main")
-pub fn blood_main(index: u64) -> u64 needs { Serial } {
+pub fn blood_main(index: u64) -> u64 needs { Serial, Timer } {
     let parts: Vec<u64> = [1u64, 2u64, 3u64]
     let total: u64 = 0u64
     for p in parts { total += p }
     let line: str = "Blood says 1 + 2 + 3 = $total\n"
     Serial.write(std.bytes.of_str(line))
+    let result: str = if same_through_ticks(5u64) { "the same" } else { "different" }
+    Serial.write(std.bytes.of_str("Blood's sums were $result through 5 ticks\n"))
     parts[index]
 }

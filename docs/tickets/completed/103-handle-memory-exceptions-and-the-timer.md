@@ -16,4 +16,4 @@ User programs need all three.
 
 ## Done when
 
-- [ ] Tests show a bad kernel access is reported, and a write to read-only memory is refused.
+- [x] Tests show a bad kernel access is reported, and a write to read-only memory is refused.

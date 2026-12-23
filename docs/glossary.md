@@ -38,3 +38,7 @@ One line per term. Use these names in code, tickets, specs and interface text.
 | Activity view | The window that shows the activity log to the person. | log viewer, monitor |
 | Stop | The one shortcut and button that halts all agents at once. | kill switch, pause |
 | Kernel track | The research work on a kernel written in Blood. It is separate from the desktop. | MarrowOS, phase 2 |
+| Kernel half | The upper half of the address space, which only the kernel uses. | higher half, kernel space |
+| User half | The lower half of the address space, for programs in user mode. | lower half, user space |
+| Guard | The unmapped memory under the kernel's stack, so that a stack that grows too far is stopped. | canary, red zone |
+| Tick | One regular timer interrupt. | jiffy, heartbeat |

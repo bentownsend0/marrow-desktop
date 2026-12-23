@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // PL011 serial port of QEMU's virt machine.
-#define UART_BASE 0x09000000UL
+#define UART_BASE (KERNEL_BASE + 0x09000000)
 #define UART_DR (*(volatile uint32_t *)(UART_BASE + 0x00))
 #define UART_FR (*(volatile uint32_t *)(UART_BASE + 0x18))
 #define UART_CR (*(volatile uint32_t *)(UART_BASE + 0x30))
@@ -12,7 +12,12 @@
 #define CR_UARTEN (1u << 0)
 #define CR_TXE (1u << 8)
 
+#define GUARD_SIZE 0x200000 // the unmapped block under the stack, see kernel.ld
+
 _Noreturn void power_off(void); // start.S
+extern char stack_bottom[];      // start.S
+void timer_start(void);          // timer.c
+uint64_t timer_ticks(void);      // timer.c
 
 // Blood code in blood/kernel.blood, and the trap record of Blood's runtime.
 // A trap inside blood_main makes it return 0 and leaves a code other than 0.
@@ -53,11 +58,63 @@ static void put_hex(uint64_t v)
 		put_char("0123456789abcdef"[(v >> shift) & 0xf]);
 }
 
-// Called by every entry of the exception table in start.S.
+// Says what an exception was, from the Arm manual's exception classes (bits
+// 26-31 of ESR) and fault status codes (bits 0-5). Adds the address when FAR
+// holds it: a bus error (code 0x10) can leave FAR unknown, and bit 10 of ESR says
+// so. Anything not named here still has its raw registers printed.
+static void put_cause(uint64_t vector, uint64_t esr, uint64_t far)
+{
+	unsigned class = esr >> 26 & 0x3f;
+	unsigned status = esr >> 2 & 0xf; // without the table level
+	int run = class == 0x21;
+	int write = class == 0x25 && (esr & 1 << 6);
+	const char *cause = 0;
+
+	if (vector % 4 != 0) { // ESR and FAR describe something else, or nothing
+		put_str(vector % 4 == 3 ? "system error" : "unexpected interrupt");
+		return;
+	}
+	if ((run || class == 0x25) && !(esr & 1 << 5)) {
+		if (status == 1 && !run && far < (uintptr_t)stack_bottom &&
+		    far >= (uintptr_t)stack_bottom - GUARD_SIZE)
+			cause = "stack overflow";
+		else if (status == 1)
+			cause = run ? "running unmapped memory" :
+				write ? "write to unmapped memory" : "read from unmapped memory";
+		else if (status == 3)
+			cause = run ? "running memory that is not code" :
+				write ? "write to read-only memory" : "read refused";
+		else if ((esr & 0x3f) == 0x10)
+			cause = "bus error";
+		else if (status == 5)
+			cause = "bus error in the page tables";
+	} else if (class == 0x25 && (esr & 0x3f) == 0x21) {
+		cause = "unaligned access";
+	}
+	if (cause) {
+		put_str(cause);
+		put_str(" at ");
+		if ((esr & 0x3f) == 0x10 && (esr & 1 << 10))
+			put_str("an unknown address");
+		else
+			put_hex(far);
+	} else {
+		put_str(class == 0x3c ? "breakpoint instruction" :
+			class == 0x00 ? "unknown instruction" : "not named here");
+	}
+}
+
+// Called by every entry of the exception table in start.S that does not return.
+// C, because the exception may have stopped Blood code half way, so Blood cannot
+// run again.
 _Noreturn void exception(uint64_t vector, uint64_t esr, uint64_t elr, uint64_t far)
 {
 	uart_enable(); // the fault may have come before kernel_main
-	put_str("Exception at vector ");
+	put_str("Exception: ");
+	put_cause(vector, esr, far);
+	put_str(", by the instruction at ");
+	put_hex(elr);
+	put_str("\nException at vector ");
 	put_hex(vector);
 	put_str(", ESR ");
 	put_hex(esr);
@@ -89,8 +146,8 @@ void kernel_main(void)
 		__asm__ volatile("wfe");
 #endif
 #ifdef TEST_FAULT
-	// test.sh checks each number this prints. Nothing is at this address.
-	__asm__ volatile(".globl test_fault\ntest_fault: ldr xzr, [%0]" : : "r"(0x300000000));
+	// test.sh checks each number this prints.
+	__asm__ volatile(".globl test_fault\ntest_fault: brk #1");
 #endif
 	uart_enable();
 	put_str("Marrow kernel started\n");
@@ -100,6 +157,7 @@ void kernel_main(void)
 		put_str("The page table gives the wrong memory types\n");
 		power_off();
 	}
+	timer_start();
 #ifdef TEST
 	TEST(); // tests.c
 	power_off();
