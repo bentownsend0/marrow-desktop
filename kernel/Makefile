@@ -1,5 +1,5 @@
 # Builds the kernel for QEMU's virt machine and tests it on Linux arm64.
-# Debian packages: clang-19 lld-19 llvm-19 make qemu-system-arm. Blood is the version in vm/pins.env.
+# Debian packages: clang-19 lld-19 llvm-19 make musl-dev qemu-system-arm. Blood is the version in vm/pins.env.
 
 CC := clang-19
 LD := ld.lld-19
@@ -23,14 +23,14 @@ all: build/kernel.elf
 # Functions in tests.c. Each becomes a kernel that runs it instead of Blood.
 REFUSED := write_code write_constants run_data run_constants run_devices \
 	overflow_stack read_unmapped read_user_half
-TESTS := $(REFUSED) keep_registers c_library name_bus_errors
+TESTS := $(REFUSED) keep_registers c_library name_bus_errors full_serial_port programs
 
-test: build/kernel.elf build/fault.elf build/hang.elf build/panic.elf \
+test: build/kernel.elf build/attack build/fault.elf build/hang.elf build/panic.elf \
 	$(TESTS:%=build/%.elf)
 	./test.sh $(REFUSED)
 
 clean:
-	rm -rf build blood/.blood
+	rm -rf build blood/.blood hello/.blood
 
 build:
 	mkdir -p build
@@ -46,6 +46,23 @@ build/libc.o: libc.c Makefile | build
 
 build/timer.o: timer.c Makefile | build
 	$(CC) $(CFLAGS) -c -o $@ timer.c
+
+build/user.o: user.c Makefile | build
+	$(CC) $(CFLAGS) -c -o $@ user.c
+
+build/user_run.o: user_run.S build/hello Makefile | build
+	$(CC) $(CFLAGS) -c -o $@ user_run.S
+
+# A static program for Linux, which the kernel runs as it is. Without this
+# BLOOD_CPU it holds atomic instructions that a Cortex-A72 lacks. After the
+# library, because two Blood builds at once need too much memory.
+build/hello: always | build build/libblood.a
+	cd hello && BLOOD_CC=clang-19 BLOOD_CPU=-mno-outline-atomics \
+		blood build . --target aarch64-linux-musl -o ../$@
+
+# A hostile program, for the tests.
+build/attack: attack.c attack_start.S Makefile | build
+	$(CC) $(CFLAGS) -nostdlib -static -fuse-ld=lld-19 -o $@ attack.c attack_start.S
 
 build/registers.o: registers.S Makefile | build
 	$(CC) $(CFLAGS) -c -o $@ registers.S
@@ -68,12 +85,13 @@ build/hang.o: main.c Makefile | build
 build/panic.o: main.c Makefile | build
 	$(CC) $(CFLAGS) -DTEST_BLOOD_PANIC -c -o $@ main.c
 
-$(TESTS:%=build/%.o): build/%.o: main.c tests.c Makefile | build
+$(TESTS:%=build/%.o): build/%.o: main.c tests.c build/attack Makefile | build
 	$(CC) $(CFLAGS) -DTEST=$* -c -o $@ main.c
 
 # Every kernel shares these. The Blood library goes last so that the linker
 # takes from it only what the kernel calls.
-SHARED := build/start.o build/setjmp.o build/libc.o build/timer.o build/libblood.a
+SHARED := build/start.o build/setjmp.o build/libc.o build/timer.o build/user.o \
+	build/user_run.o build/libblood.a
 
 $(TESTS:%=build/%.elf): build/registers.o
 

@@ -24,6 +24,6 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            clang-19 lld-19 llvm-19 qemu-system-arm make git curl ca-certificates
+            clang-19 lld-19 llvm-19 musl-dev qemu-system-arm make git curl ca-certificates
       - name: Check
         run: bash tools/ci.sh

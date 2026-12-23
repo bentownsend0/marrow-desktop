@@ -28,7 +28,7 @@ apt-get full-upgrade -qq -y >/dev/null
 apt-get install -qq -y --no-install-recommends >/dev/null \
   linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session \
   grim wlr-randr wtype mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
-  clang-19 lld-19 llvm-19 qemu-system-arm git make pkg-config unzip curl ca-certificates \
+  clang-19 lld-19 llvm-19 musl-dev qemu-system-arm git make pkg-config unzip curl ca-certificates \
   libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev
 if [[ $(uname -r) == *cloud* ]]; then
   # Debian's cloud kernel has no graphics, virtual input device or Btrfs.

@@ -1,0 +1,159 @@
+namespace kernel
+
+// A program has the addresses from 0 to the length of `memory`, which is the
+// kernel's own view of the same bytes. `pages` is the program's page table, with
+// one entry for each page of `memory`. The kernel never uses an address from the
+// program as it is: it looks it up in `pages`, then reads or writes `memory`.
+
+const PAGE: u64 = 4096u64
+
+/// Page table entries, without the physical address. All give EL0 cached memory
+/// that the kernel cannot run (bit 53). Bit 7 is read only, 54 not run at EL0.
+const WRITABLE: u64 = 0x0060000000000747u64
+const CONSTANT: u64 = 0x00600000000007c7u64
+const CODE: u64 = 0x00200000000007c7u64
+const READ_ONLY: u64 = 0x80u64
+/// The CPU ignores this bit. It marks a page filled from the program's file.
+const FROM_FILE: u64 = 0x0080000000000000u64
+const FREE: u64 = 0u64
+/// In use, but without access: the CPU only looks at bit 0, which is clear.
+const RESERVED: u64 = 2u64
+
+/// Linux maps nothing below this either, so a null pointer always faults.
+const LOWEST_PAGE: u64 = 16u64
+// shortcut: the stack does not grow, grow it on a fault when a program needs more.
+const STACK_PAGES: u64 = 256u64
+
+/// What the kernel remembers about a program, by index in `state`.
+const PHYSICAL: u64 = 0u64 // where `memory` starts in RAM, set by user.c
+const HEAP_START: u64 = 1u64
+const HEAP_END: u64 = 2u64
+const SIGNAL_MASK: u64 = 3u64
+
+/// Indexes in `registers`, after x0 to x30. user.c has the same numbers.
+const STACK_POINTER: u64 = 31u64
+const NEXT_INSTRUCTION: u64 = 32u64
+
+pub struct Refused { why: str }
+
+/// Reads a little-endian number of `size` bytes.
+fn number(bytes: [u8], at: u64, size: u64) -> u64 {
+    let value: u64 = 0u64
+    for i in 0u64..size { value = value | (bytes[at + i].to_u64() << (i * 8u64)) }
+    value
+}
+
+fn put(mut memory: [u8], at: u64, value: u64) {
+    for i in 0u64..8u64 { memory[at + i] = ((value >> (i * 8u64)) & 0xffu64).to_u8() }
+}
+
+fn all_free(pages: [u64], first: u64, count: u64) -> bool {
+    for page in first..first + count {
+        if pages[page] != FREE { return false }
+    }
+    true
+}
+
+fn clear(mut memory: [u8], page: u64) {
+    for at in page * PAGE..(page + 1u64) * PAGE { memory[at] = 0u8 }
+}
+
+/// Gives the program cleared pages, in place of whatever was there.
+fn map(mut pages: [u64], mut memory: [u8], state: [u64], first: u64, count: u64, entry: u64) {
+    for page in first..first + count {
+        clear(mut memory, page)
+        pages[page] = if entry == RESERVED { RESERVED } else { (state[PHYSICAL] + page * PAGE) | entry }
+    }
+}
+
+/// Loads a static program for Linux on arm64 and builds the stack it starts with.
+fn load(file: [u8], name: [u8], seed: u64, mut pages: [u64], mut memory: [u8], mut state: [u64], mut registers: [u64]) fails { Refused } {
+    for entry in mut pages { entry = FREE }
+    for value in mut registers { value = 0u64 }
+    state[SIGNAL_MASK] = 0u64
+
+    if file.len() < 64u64 || number(file, 0u64, 7u64) != 0x010102464c457fu64 { fail Refused { why: "it is not a 64-bit ELF file" } }
+    if number(file, 16u64, 2u64) != 2u64 || number(file, 18u64, 2u64) != 183u64 { fail Refused { why: "it is not a program with fixed addresses for arm64" } }
+    let headers = number(file, 32u64, 8u64)
+    let count = number(file, 56u64, 2u64)
+    if number(file, 54u64, 2u64) != 56u64 || headers > file.len() || count * 56u64 > file.len() - headers { fail Refused { why: "its program headers are damaged" } }
+
+    let stack = memory.len() - STACK_PAGES * PAGE
+    let guard = stack - PAGE
+    let headers_address: u64 = 0u64
+    let start_address = number(file, 24u64, 8u64)
+    let starts_in_code = false
+    let end: u64 = 0u64
+    for i in 0u64..count {
+        let header = headers + i * 56u64
+        let kind = number(file, header, 4u64)
+        let flags = number(file, header + 4u64, 4u64)
+        if kind == 3u64 { fail Refused { why: "it needs a dynamic loader" } }
+        if kind == 0x6474e551u64 && (flags & 1u64) != 0u64 { fail Refused { why: "it wants to run code on its stack" } }
+        if kind != 1u64 { continue }
+        let offset = number(file, header + 8u64, 8u64)
+        let address = number(file, header + 16u64, 8u64)
+        let stored = number(file, header + 32u64, 8u64)
+        let size = number(file, header + 40u64, 8u64)
+        if size == 0u64 || stored > size || offset > file.len() || stored > file.len() - offset { fail Refused { why: "a segment is damaged" } }
+        if (flags & 3u64) == 3u64 { fail Refused { why: "a segment is both writable and executable" } }
+        if address < LOWEST_PAGE * PAGE || address > guard || size > guard - address { fail Refused { why: "a segment does not fit the program's memory" } }
+        let first = address / PAGE
+        let after = (address + size - 1u64) / PAGE + 1u64
+        if !all_free(pages, first, after - first) { fail Refused { why: "two segments share a page" } }
+        if offset % PAGE != address % PAGE { fail Refused { why: "a segment starts at a different place in its page than in the file" } }
+        let entry = if (flags & 1u64) != 0u64 { CODE } else if (flags & 2u64) != 0u64 { WRITABLE } else { CONSTANT }
+        map(mut pages, mut memory, state, first, after - first, entry | FROM_FILE)
+        for at in 0u64..stored { memory[address + at] = file[offset + at] }
+        // Only the part that comes from the file counts, for both of these.
+        if (flags & 4u64) != 0u64 && headers >= offset && headers + count * 56u64 <= offset + stored { headers_address = address + (headers - offset) }
+        if (flags & 1u64) != 0u64 && start_address >= address && stored >= 4u64 && start_address - address <= stored - 4u64 { starts_in_code = true }
+        if after * PAGE > end { end = after * PAGE }
+    }
+    if end == 0u64 { fail Refused { why: "it has no segments" } }
+    if headers_address == 0u64 { fail Refused { why: "its program headers are not in its memory" } }
+    if !starts_in_code || start_address % 4u64 != 0u64 { fail Refused { why: "its first instruction is not in its code" } }
+    state[HEAP_START] = end
+    state[HEAP_END] = end
+
+    map(mut pages, mut memory, state, guard / PAGE, 1u64, RESERVED)
+    map(mut pages, mut memory, state, stack / PAGE, STACK_PAGES, WRITABLE)
+    let name_address = memory.len() - name.len() - 1u64
+    for i in 0u64..name.len() { memory[name_address + i] = name[i] }
+    let random = name_address - 16u64 - name_address % 16u64
+    // shortcut: a program can guess these, use a real source before one keeps secrets.
+    let first_half = scramble(seed | 1u64)
+    put(mut memory, random, first_half)
+    put(mut memory, random + 8u64, scramble(first_half))
+    // One argument, no environment, then the auxiliary vector: pairs of Linux's
+    // AT_ number and its value.
+    let words: [u64; 18] = [
+        1u64, name_address, 0u64,
+        0u64,
+        3u64, headers_address, // AT_PHDR
+        4u64, 56u64, // AT_PHENT
+        5u64, count, // AT_PHNUM
+        6u64, PAGE, // AT_PAGESZ
+        16u64, 3u64, // AT_HWCAP: floating point and SIMD
+        25u64, random, // AT_RANDOM
+        0u64, 0u64,
+    ]
+    let start = random - 18u64 * 8u64
+    for i in 0u64..18u64 { put(mut memory, start + i * 8u64, words[i]) }
+    registers[STACK_POINTER] = start
+    registers[NEXT_INSTRUCTION] = start_address
+}
+
+/// Called by user.c before a program runs. Returns 1 if it is ready to start.
+@export("program_load")
+pub fn program_load(file: [u8], name: [u8], seed: u64, mut pages: [u64], mut memory: [u8], mut state: [u64], mut registers: [u64]) -> u64 needs { Serial } {
+    try {
+        load(file, name, seed, mut pages, mut memory, mut state, mut registers)?
+        1u64
+    } catch {
+        Refused { why } => {
+            Serial.write(std.bytes.of_str("The program was refused: $why\n"))
+            0u64
+        }
+    }
+}

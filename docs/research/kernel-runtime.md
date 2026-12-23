@@ -1,10 +1,12 @@
 # Blood's runtime in the kernel
 
-Date: 2026-12-23. Blood 0.0.19, clang, lld and LLVM 19, QEMU's virt machine with a Cortex-A72, on Debian 13 arm64. Run `make kernel` to repeat. Building and testing takes about 6 seconds from nothing.
+Date: 2026-12-23. Blood 0.0.19, clang, lld and LLVM 19, QEMU's virt machine with a Cortex-A72, on Debian 13 arm64. Run `make kernel` to repeat. Building and testing takes about 10 seconds from nothing. Programs in user mode have [notes of their own](user-mode.md).
 
 Blood builds no bare-metal arm64 code, so the kernel links a static library that Blood builds for Linux arm64 ([ADR 0007](../adr/0007-kernel-copies-linux-calls.md)). Blood code in `kernel/blood/kernel.blood` prints `Blood says 1 + 2 + 3 = 6` after the kernel's first line, then checks that its sums stay right through five timer interrupts. That library brings Blood's whole Linux runtime with it, and the runtime calls the C library. `kernel/libc.c` and `kernel/setjmp.S` supply what it calls.
 
 ## What we measured
+
+Before the kernel ran programs:
 
 | | |
 | --- | --- |
@@ -16,7 +18,7 @@ Blood builds no bare-metal arm64 code, so the kernel links a static library that
 | Stack used by one timer interrupt | 160 bytes, on the stack of the code it interrupts |
 | Heap used | 448 bytes, at most 216 in one request |
 
-The kernel boots at EL2 and at EL1 and prints all three lines. With the linker told to keep only what is called, nothing in `libc.c` is dropped, so the link needs every function in it.
+The kernel boots at EL2 and at EL1 and prints the same lines. With the linker told to keep only what is called, nothing in `libc.c` is dropped, so the link needs every function in it.
 
 ## What Blood's code needs from the machine
 
@@ -45,11 +47,11 @@ The kernel boots at EL2 and at EL1 and prints all three lines. With the linker t
 | `environ` | Data | An empty environment. |
 | `_exit`, `atexit`, `calloc`, `close`, `dprintf`, `fcntl`, `free`, `fstat`, `getpagesize`, `getpid`, `getppid`, `madvise`, `mprotect`, `munmap`, `posix_memalign`, `pthread_atfork`, `pthread_self`, `read`, `realloc`, `sched_yield`, `write` | No | Stop the machine and name themselves. |
 
-`serial_write` in `main.c` and `timer_ticks` in `timer.c` are not part of the C library. They are the `Serial` and `Timer` services the Blood code calls, in C because Blood has no volatile memory access and cannot drive devices itself.
+`serial_write` and `serial_send` in `main.c` and `timer_ticks` in `timer.c` are not part of the C library. They are the `Serial` and `Timer` services the Blood code calls, in C because Blood has no volatile memory access and cannot drive devices itself.
 
 ## Memory
 
-An arm64 address space has two halves. The kernel half starts at `0xffffff8000000000` and shows physical address `p` at that number plus `p`. The number is set once, as `KERNEL_BASE` in the `Makefile`. The user half starts at 0 and is empty until ticket 104.
+An arm64 address space has two halves. The kernel half starts at `0xffffff8000000000` and shows physical address `p` at that number plus `p`. The number is set once, as `KERNEL_BASE` in the `Makefile`. The user half starts at 0 and is empty except while [a program](user-mode.md) runs.
 
 | Physical address | Holds | Kernel may |
 | --- | --- | --- |
@@ -59,9 +61,10 @@ An arm64 address space has two halves. The kernel half starts at `0xffffff800000
 | `0x40400000` | Constants and the translation tables | read |
 | `0x40600000` | Guard under the stack | nothing: unmapped |
 | `0x40800000` | Stack and data | read, write |
+| `0x41000000` | The program's memory, 16 MiB | read, write |
 
-- Each row after the first is one 2 MiB block. The link stops if a part outgrows its block. RAM above `0x40a00000` is unmapped.
-- The tables are constants in the kernel file, so the kernel cannot change its own permissions by a stray write. Nothing changes a live entry, so there is no break-before-make to do.
+- Each row after the first is one 2 MiB block, but the program's memory is eight. The link stops if a part outgrows its block. The rest of RAM is unmapped.
+- The kernel half's tables are constants in the kernel file, so the kernel cannot change its own permissions by a stray write. Nothing changes a live entry there, so there is no break-before-make to do. The user half's tables are data. They change only while the program is stopped, and the whole TLB is dropped before it goes on.
 - Once the MMU is on, nothing is both writable and runnable, not even through the second mapping that start-up uses for a moment. Before that, the first instructions of a boot run with no permissions at all. Two things say so for the stack and data: their table entry, and the `WXN` bit, which makes the CPU refuse to run anything writable whatever the tables say. The tests cannot tell which of the two refused.
 - QEMU works with any memory type, but hardware does not. So each boot asks the CPU which type the tables give the serial port and the kernel's code, and stops if either is wrong.
 - For a few instructions both halves use the same tables, because the code that turns the MMU on still runs at physical addresses. After the jump to the kernel half, `EPD0` empties the user half and the TLB is cleared.
@@ -85,7 +88,7 @@ The CPU's virtual timer interrupts 100 times a second, through the GICv2 of QEMU
 
 An interrupt can arrive in the middle of any Blood code. Blood's runtime keeps its state in thread-local storage, which can be half changed at that moment. So the handler calls no Blood and no `libc.c`, and leaves `TPIDR_EL0` alone. It counts a tick, sets the next one and returns. `test.sh` checks what `timer.c` calls.
 
-The entry code saves `x0` to `x18` and `x30`. C code keeps `x19` to `x29`. FP and SIMD registers need no saving, because the kernel uses none. Blood code sees ticks only by asking for the count.
+The entry code saves `x0` to `x18` and `x30`. C code keeps `x19` to `x29`. FP and SIMD registers need no saving, because the kernel uses none and only one program runs at a time. Blood code sees ticks only by asking for the count.
 
 ## When Blood fails
 
@@ -101,11 +104,11 @@ If the export returns the wrong item without a trap, `kernel_main` says so.
 
 ## Limits
 
-- The kernel maps only its own 2 MiB blocks. It cannot use the rest of RAM yet.
+- The kernel maps only its own blocks and the program's memory. It cannot use the rest of RAM yet.
 - An exception before the MMU is on is not reported, because the exception table is at a kernel half address.
 - QEMU cannot show a missing TLB or cache step. Those steps follow the Arm rules, but no test here can prove them.
 - The timer needs a GICv2. `test.sh` asks QEMU for one.
 - Blood's own allocator accepts only addresses below 2^48, and kernel half addresses are above that. It uses `malloc` while `mmap` fails. A real `mmap` must take this into account.
-- Freed memory is never reused. Blood code that allocates much more, or that calls `free`, `realloc` or `calloc`, will stop the machine until the allocator is real.
+- Freed memory is never reused. Blood code that allocates much more in one export, or that calls `free`, `realloc` or `calloc`, will stop the machine until the allocator is real.
 - Everything assumes one thread on one CPU. More threads need real futexes, thread keys and one thread-local block per thread.
 - The runtime is the one Blood ships for Linux programs, and it still looks for files, settings and loader symbols at start-up. These calls only fail quietly because the answers above are the ones Linux gives when something is absent.

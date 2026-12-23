@@ -1,0 +1,7 @@
+namespace hello
+
+/// The first program the kernel runs. The exit code is one that no failure gives.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("Hello from a Blood program\n"))? } catch { std.sys.IoError { .. } => return 1u8 }
+    7u8
+}

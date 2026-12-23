@@ -1,0 +1,235 @@
+namespace kernel
+
+// The system calls in docs/research/user-mode.md, with Linux's numbers, checks and
+// errors. Every value in `r` comes from the program and can be anything, so nothing
+// here may trap on one. Only the line for a program's last call may allocate: Blood
+// calls `free` for more than a little memory, and that stops the kernel.
+
+const LOW: u64 = 0xffffffffu64 // Linux reads an `int` from half a register
+const LARGEST: u64 = 0xffffffffffffffffu64
+
+const EPERM: u64 = 1u64
+const ENOENT: u64 = 2u64
+const EIO: u64 = 5u64
+const EBADF: u64 = 9u64
+const ENOMEM: u64 = 12u64
+const EFAULT: u64 = 14u64
+const EINVAL: u64 = 22u64
+const ENAMETOOLONG: u64 = 36u64
+
+/// The most bytes that one `write` sends, so that it cannot hold the kernel for long.
+const WRITE_LIMIT: u64 = 4096u64
+
+/// A call the kernel does not know, or a use of one that no program needed yet.
+@derive(Copy)
+pub struct Unsupported {}
+
+fn error(code: u64) -> u64 { LARGEST - code + 1u64 }
+
+/// Whether the program itself may read, or also write, all of these bytes.
+fn allows(pages: [u64], address: u64, length: u64, write: bool) -> bool {
+    let limit = pages.len() * PAGE
+    if address > limit || length > limit - address { return false }
+    if length == 0u64 { return true }
+    for page in address / PAGE..(address + length - 1u64) / PAGE + 1u64 {
+        let entry = pages[page]
+        if (entry & 1u64) == 0u64 || (write && (entry & READ_ONLY) != 0u64) { return false }
+    }
+    true
+}
+
+fn pages_for(length: u64) -> u64 {
+    length / PAGE + (if length % PAGE == 0u64 { 0u64 } else { 1u64 })
+}
+
+/// There are no files, so this only checks the path.
+fn openat(r: [u64], pages: [u64], memory: [u8]) -> u64 fails { Unsupported } {
+    // The current folder, and O_RDONLY | O_LARGEFILE | O_CLOEXEC.
+    if (r[0] & LOW) != 0xffffff9cu64 || (r[2] & LOW) != 0xa0000u64 { fail Unsupported {} }
+    let path = r[1]
+    if path > memory.len() { return error(EFAULT) }
+    for at in path..path + 4096u64 {
+        if !allows(pages, at, 1u64, false) { return error(EFAULT) }
+        if memory[at] == 0u8 { return error(ENOENT) }
+    }
+    error(ENAMETOOLONG)
+}
+
+/// Sends as much as the limit and the serial port allow. Linux may do the same, so
+/// programs write the rest again.
+fn write(r: [u64], pages: [u64], memory: [u8]) -> u64 needs { Output } {
+    let file = r[0] & LOW
+    if file != 1u64 && file != 2u64 { return error(EBADF) }
+    if !allows(pages, r[1], r[2], false) { return error(EFAULT) }
+    if r[2] == 0u64 { return 0u64 }
+    let length = if r[2] > WRITE_LIMIT { WRITE_LIMIT } else { r[2] }
+    let sent = Output.send(memory[r[1]..r[1] + length])
+    if sent == 0u64 { error(EIO) } else { sent }
+}
+
+/// Only wakes, and there is no other thread to wake.
+fn futex(r: [u64], memory: [u8]) -> u64 fails { Unsupported } {
+    if (r[1] & LOW) != 129u64 { fail Unsupported {} } // FUTEX_WAKE_PRIVATE
+    if r[0] % 4u64 != 0u64 { return error(EINVAL) }
+    if r[0] >= memory.len() { return error(EFAULT) }
+    0u64
+}
+
+/// Checked, then forgotten: the kernel stops a program instead of sending a signal.
+fn sigaltstack(r: [u64], pages: [u64], memory: [u8]) -> u64 fails { Unsupported } {
+    if r[1] != 0u64 { fail Unsupported {} }
+    if r[0] == 0u64 { return 0u64 }
+    if !allows(pages, r[0], 24u64, false) { return error(EFAULT) }
+    let mode = number(memory, r[0] + 8u64, 4u64) & 0x7fffffffu64
+    if mode > 2u64 { return error(EINVAL) }
+    if mode != 2u64 && number(memory, r[0] + 16u64, 8u64) < 5120u64 { return error(ENOMEM) }
+    0u64
+}
+
+/// Checked, then forgotten, as in sigaltstack.
+fn rt_sigaction(r: [u64], pages: [u64]) -> u64 fails { Unsupported } {
+    if r[2] != 0u64 { fail Unsupported {} }
+    if r[3] != 8u64 { return error(EINVAL) }
+    if r[1] != 0u64 && !allows(pages, r[1], 32u64, false) { return error(EFAULT) }
+    let signal = r[0] & LOW
+    if signal == 0u64 || signal > 64u64 { return error(EINVAL) }
+    if r[1] != 0u64 && (signal == 9u64 || signal == 19u64) { return error(EINVAL) }
+    0u64
+}
+
+fn rt_sigprocmask(r: [u64], pages: [u64], mut memory: [u8], mut state: [u64]) -> u64 {
+    if r[3] != 8u64 { return error(EINVAL) }
+    let old = state[SIGNAL_MASK]
+    if r[1] != 0u64 {
+        if !allows(pages, r[1], 8u64, false) { return error(EFAULT) }
+        let set = number(memory, r[1], 8u64) & (LARGEST ^ 0x40100u64) // never SIGKILL or SIGSTOP
+        match r[0] & LOW {
+            0u64 => { state[SIGNAL_MASK] = old | set }
+            1u64 => { state[SIGNAL_MASK] = old & (LARGEST ^ set) }
+            2u64 => { state[SIGNAL_MASK] = set }
+            _ => { return error(EINVAL) }
+        }
+    }
+    if r[2] != 0u64 {
+        if !allows(pages, r[2], 8u64, true) { return error(EFAULT) }
+        put(mut memory, r[2], old)
+    }
+    0u64
+}
+
+/// Moves the end of the heap. Linux reports a failure by returning the old end.
+fn brk(r: [u64], mut pages: [u64], mut memory: [u8], mut state: [u64]) -> u64 {
+    let wanted = r[0]
+    let end = state[HEAP_END]
+    if wanted < state[HEAP_START] || wanted > memory.len() { return end }
+    let old = pages_for(end)
+    let new = pages_for(wanted)
+    if new > old {
+        if !all_free(pages, old, new - old) { return end }
+        map(mut pages, mut memory, state, old, new - old, WRITABLE)
+    }
+    for page in new..old { pages[page] = FREE }
+    state[HEAP_END] = wanted
+    wanted
+}
+
+fn munmap(r: [u64], mut pages: [u64], memory: [u8]) -> u64 {
+    let address = r[0]
+    if address % PAGE != 0u64 || r[1] == 0u64 { return error(EINVAL) }
+    if address > memory.len() || r[1] > memory.len() - address { return error(EINVAL) }
+    let first = address / PAGE
+    for page in first..first + pages_for(r[1]) { pages[page] = FREE }
+    0u64
+}
+
+/// The highest free run of `count` pages.
+fn find_free(pages: [u64], count: u64) -> Option<u64> {
+    let run: u64 = 0u64
+    let page = pages.len()
+    while page > LOWEST_PAGE {
+        page -= 1u64
+        run = if pages[page] == FREE { run + 1u64 } else { 0u64 }
+        if run == count { return .Some(page) }
+    }
+    .None
+}
+
+fn mmap(r: [u64], mut pages: [u64], mut memory: [u8], state: [u64]) -> u64 fails { Unsupported } {
+    let address = r[0]
+    let length = r[1]
+    let fixed = r[3] == 0x32u64
+    // Only MAP_PRIVATE | MAP_ANONYMOUS, at any address or with MAP_FIXED at one.
+    if (!fixed && (r[3] != 0x22u64 || address != 0u64)) || r[5] != 0u64 { fail Unsupported {} }
+    let entry = match r[2] {
+        0u64 => RESERVED,
+        3u64 => WRITABLE,
+        _ => fail Unsupported {},
+    }
+    if length == 0u64 { return error(EINVAL) }
+    if length > memory.len() { return error(ENOMEM) }
+    let count = pages_for(length)
+    if fixed {
+        if address > memory.len() - count * PAGE { return error(ENOMEM) }
+        if address % PAGE != 0u64 { return error(EINVAL) }
+        if address < LOWEST_PAGE * PAGE { return error(EPERM) }
+        map(mut pages, mut memory, state, address / PAGE, count, entry)
+        return address
+    }
+    let .Some(first) = find_free(pages, count) else { return error(ENOMEM) }
+    map(mut pages, mut memory, state, first, count, entry)
+    first * PAGE
+}
+
+/// Only MADV_DONTNEED, which clears pages that did not come from a file.
+fn madvise(r: [u64], pages: [u64], mut memory: [u8]) -> u64 fails { Unsupported } {
+    let address = r[0]
+    if (r[2] & LOW) != 4u64 { fail Unsupported {} }
+    if address % PAGE != 0u64 || r[1] > LARGEST - PAGE + 1u64 { return error(EINVAL) }
+    let first = address / PAGE
+    let after = first + pages_for(r[1])
+    if after > LARGEST / PAGE + 1u64 { return error(EINVAL) }
+    let missing = after > first && after > pages.len()
+    for page in first..(if missing { pages.len() } else { after }) {
+        if (pages[page] & FROM_FILE) != 0u64 { fail Unsupported {} }
+        if pages[page] == FREE { missing = true } else { clear(mut memory, page) }
+    }
+    if missing { error(ENOMEM) } else { 0u64 }
+}
+
+fn call(r: [u64], mut pages: [u64], mut memory: [u8], mut state: [u64]) -> u64 needs { Output } fails { Unsupported } {
+    match r[8] & LOW {
+        56u64 => openat(r, pages, memory)?,
+        64u64 => write(r, pages, memory),
+        96u64 => 1u64, // set_tid_address: the one thread's number
+        98u64 => futex(r, memory)?,
+        132u64 => sigaltstack(r, pages, memory)?,
+        134u64 => rt_sigaction(r, pages)?,
+        135u64 => rt_sigprocmask(r, pages, mut memory, mut state),
+        214u64 => brk(r, mut pages, mut memory, mut state),
+        215u64 => munmap(r, mut pages, memory),
+        222u64 => mmap(r, mut pages, mut memory, state)?,
+        233u64 => madvise(r, pages, mut memory)?,
+        _ => fail Unsupported {},
+    }
+}
+
+/// Called by user.c for each system call. Returns 1 if the program goes on and 2
+/// if it is over. A trap returns 0.
+@export("program_call")
+pub fn program_call(mut registers: [u64], mut pages: [u64], mut memory: [u8], mut state: [u64]) -> u64 needs { Serial } {
+    if (registers[8] & LOW) == 94u64 { // exit_group
+        let code = registers[0] & 0xffu64
+        Serial.write(std.bytes.of_str("The program exited with $code\n"))
+        return 2u64
+    }
+    try {
+        registers[0] = provide { Output.Port } { call(registers, mut pages, mut memory, mut state)? }
+        1u64
+    } catch {
+        Unsupported { .. } => {
+            let r = registers
+            Serial.write(std.bytes.of_str("The program was stopped: system call ${r[8] & LOW} is not supported with ${r[0]}, ${r[1]}, ${r[2]}, ${r[3]}, ${r[4]}, ${r[5]}\n"))
+            2u64
+        }
+    }
+}

@@ -1,0 +1,184 @@
+namespace kernel
+
+// 2 MiB for a program, of which the stack takes half. Everything starts dirty, as if
+// another program had been there.
+struct Machine { pages: Vec<u64>, memory: Vec<u8>, state: Vec<u64>, registers: Vec<u64> }
+
+const RAM: u64 = 0x41000000u64
+
+fn machine() -> Machine {
+    let pages: Vec<u64> = []
+    for i in 0u64..512u64 { pages.push(i * 8u64 + 1u64) }
+    let memory: Vec<u8> = Vec.with_capacity(512u64 * PAGE)
+    for _ in 0u64..512u64 * PAGE { memory.push(0xeeu8) }
+    let registers: Vec<u64> = []
+    for _ in 0u64..37u64 { registers.push(99u64) }
+    Machine { pages: pages, memory: memory, state: [RAM, 99u64, 99u64, 99u64], registers: registers }
+}
+
+fn set(mut file: [u8], at: u64, size: u64, value: u64) {
+    for i in 0u64..size { file[at + i] = ((value >> (i * 8u64)) & 0xffu64).to_u8() }
+}
+
+/// Code at 0x20000 that holds the whole file, then 8 bytes of data and more that
+/// is not in the file, which must be clear.
+fn good_file() -> Vec<u8> {
+    let file: Vec<u8> = []
+    for i in 0u64..300u64 { file.push((i & 0xffu64).to_u8()) }
+    for at in 0u64..176u64 { file[at] = 0u8 }
+    set(mut file, 0u64, 8u64, 0x010102464c457fu64)
+    set(mut file, 16u64, 2u64, 2u64) // fixed addresses
+    set(mut file, 18u64, 2u64, 183u64) // arm64
+    set(mut file, 24u64, 8u64, 0x200b0u64) // first instruction
+    set(mut file, 32u64, 8u64, 64u64)
+    set(mut file, 54u64, 2u64, 56u64)
+    set(mut file, 56u64, 2u64, 2u64)
+    segment(mut file, 64u64, 5u64, 0u64, 0x20000u64, 300u64, 300u64)
+    segment(mut file, 120u64, 6u64, 200u64, 0x300c8u64, 8u64, 5000u64)
+    file
+}
+
+fn segment(mut file: [u8], at: u64, flags: u64, offset: u64, address: u64, stored: u64, size: u64) {
+    set(mut file, at, 4u64, 1u64)
+    set(mut file, at + 4u64, 4u64, flags)
+    set(mut file, at + 8u64, 8u64, offset)
+    set(mut file, at + 16u64, 8u64, address)
+    set(mut file, at + 32u64, 8u64, stored)
+    set(mut file, at + 40u64, 8u64, size)
+}
+
+/// Empty if the file was loaded, or why it was refused.
+fn outcome(file: [u8], mut m: Machine) -> str {
+    try {
+        load(file, b"name", 1u64, mut m.pages, mut m.memory, mut m.state, mut m.registers)?
+        ""
+    } catch { Refused { why } => why }
+}
+
+/// Every page the program can use is its own, and none is both writable and code.
+fn is_safe(pages: [u64], state: [u64]) -> bool {
+    for page in 0u64..pages.len() {
+        let entry = pages[page]
+        if (entry & 1u64) == 0u64 { continue }
+        let mode = (entry ^ (state[PHYSICAL] + page * PAGE)) & (LARGEST ^ FROM_FILE)
+        if page < LOWEST_PAGE || (mode != WRITABLE && mode != CONSTANT && mode != CODE) { return false }
+    }
+    true
+}
+
+test "a good file is loaded as its headers say" {
+    let file = good_file()
+    let m = machine()
+    assert outcome(file, mut m) == ""
+    for i in 0u64..300u64 { assert m.memory[0x20000u64 + i] == file[i] }
+    for i in 0u64..8u64 { assert m.memory[0x300c8u64 + i] == file[200u64 + i] }
+    for at in 0x300d0u64..0x32000u64 { assert m.memory[at] == 0u8 }
+    for at in 0x30000u64..0x300c8u64 { assert m.memory[at] == 0u8 }
+    for page in 0u64..m.pages.len() {
+        let expected = if page == 0x20u64 { (RAM + 0x20000u64) | CODE | FROM_FILE }
+            else if page == 0x30u64 || page == 0x31u64 { (RAM + page * PAGE) | WRITABLE | FROM_FILE }
+            else if page == 255u64 { RESERVED }
+            else if page > 255u64 { (RAM + page * PAGE) | WRITABLE }
+            else { FREE }
+        assert m.pages[page] == expected
+    }
+    assert m.state[HEAP_START] == 0x32000u64
+    assert m.state[HEAP_END] == 0x32000u64
+    assert m.state[SIGNAL_MASK] == 0u64
+}
+
+test "a program starts with the stack that Linux gives it" {
+    let m = machine()
+    assert outcome(good_file(), mut m) == ""
+    for i in 0u64..31u64 { assert m.registers[i] == 0u64 }
+    assert m.registers[NEXT_INSTRUCTION] == 0x200b0u64
+    let start = m.registers[STACK_POINTER]
+    assert start % 16u64 == 0u64
+    assert number(m.memory, start, 8u64) == 1u64
+    let name = number(m.memory, start + 8u64, 8u64)
+    for i in 0u64..4u64 { assert m.memory[name + i] == b"name"[i] }
+    assert m.memory[name + 4u64] == 0u8
+    assert number(m.memory, start + 16u64, 8u64) == 0u64
+    assert number(m.memory, start + 24u64, 8u64) == 0u64
+    assert number(m.memory, start + 32u64, 8u64) == 3u64
+    assert number(m.memory, start + 40u64, 8u64) == 0x20040u64 // the headers, in memory
+}
+
+test "a file that is not a safe static program is refused" {
+    // Changes the good file at one place: where, how many bytes, the value.
+    let cases: Vec<(u64, u64, u64, str)> = [
+        (0u64, 1u64, 0u64, "it is not a 64-bit ELF file"),
+        (4u64, 1u64, 1u64, "it is not a 64-bit ELF file"),
+        (16u64, 2u64, 3u64, "it is not a program with fixed addresses for arm64"),
+        (18u64, 2u64, 62u64, "it is not a program with fixed addresses for arm64"),
+        (32u64, 8u64, LARGEST, "its program headers are damaged"),
+        (32u64, 8u64, 250u64, "its program headers are damaged"),
+        (54u64, 2u64, 55u64, "its program headers are damaged"),
+        (56u64, 2u64, 0xffffu64, "its program headers are damaged"),
+        (56u64, 2u64, 0u64, "it has no segments"),
+        (120u64, 4u64, 3u64, "it needs a dynamic loader"),
+        (124u64, 4u64, 7u64, "a segment is both writable and executable"),
+        (128u64, 8u64, 301u64, "a segment is damaged"),
+        (128u64, 8u64, LARGEST, "a segment is damaged"),
+        (128u64, 8u64, 293u64, "a segment is damaged"),
+        (152u64, 8u64, 5001u64, "a segment is damaged"),
+        (160u64, 8u64, 0u64, "a segment is damaged"),
+        (136u64, 8u64, 0xf000u64, "a segment does not fit the program's memory"),
+        (136u64, 8u64, 0xffffff8040200000u64, "a segment does not fit the program's memory"),
+        (136u64, 8u64, 0xff000u64, "a segment does not fit the program's memory"),
+        (160u64, 8u64, LARGEST, "a segment does not fit the program's memory"),
+        (136u64, 8u64, 0x20f00u64, "two segments share a page"),
+        (128u64, 8u64, 201u64, "a segment starts at a different place in its page than in the file"),
+        (136u64, 8u64, 0x30000u64, "a segment starts at a different place in its page than in the file"),
+        (68u64, 4u64, 1u64, "its program headers are not in its memory"), // not readable
+        (96u64, 8u64, 175u64, "its program headers are not in its memory"), // all but the last byte
+        (96u64, 8u64, 176u64, "its first instruction is not in its code"), // the headers just fit
+        (96u64, 8u64, 177u64, "its first instruction is not in its code"), // one byte of the instruction
+        (96u64, 8u64, 179u64, "its first instruction is not in its code"), // all but its last byte
+        (68u64, 4u64, 4u64, "its first instruction is not in its code"), // not executable
+        (24u64, 8u64, 0x200b2u64, "its first instruction is not in its code"),
+        (24u64, 8u64, 0x1fffcu64, "its first instruction is not in its code"),
+        (24u64, 8u64, 0x2012cu64, "its first instruction is not in its code"), // just after the file's part
+        (24u64, 8u64, 0x300c8u64, "its first instruction is not in its code"), // in the data
+        (24u64, 8u64, 0u64, "its first instruction is not in its code"),
+        (24u64, 8u64, LARGEST - 3u64, "its first instruction is not in its code"),
+    ]
+    let m = machine()
+    for c in cases {
+        let (at, size, value, why) = c
+        let file = good_file()
+        set(mut file, at, size, value)
+        assert outcome(file, mut m) == why
+        assert is_safe(m.pages, m.state)
+    }
+    let file = good_file()
+    set(mut file, 120u64, 4u64, 0x6474e551u64)
+    set(mut file, 124u64, 4u64, 7u64)
+    assert outcome(file, mut m) == "it wants to run code on its stack"
+    file = good_file()
+    segment(mut file, 64u64, 5u64, 68u64, 0x20044u64, 232u64, 232u64)
+    assert outcome(file, mut m) == "its program headers are not in its memory" // it starts inside them
+    file = good_file()
+    set(mut file, 104u64, 8u64, 4096u64)
+    set(mut file, 24u64, 8u64, 0x2012cu64)
+    assert outcome(file, mut m) == "its first instruction is not in its code" // in memory, but not from the file
+    file = good_file()
+    set(mut file, 24u64, 8u64, 0x20128u64)
+    assert outcome(file, mut m) == "" // the last instruction
+    assert outcome(b"", mut m) == "it is not a 64-bit ELF file"
+}
+
+test "no damage to a file makes the loader trap" {
+    let odd: Vec<u64> = [0u64, 1u64, 4095u64, 0x10000u64, 0xff000u64, 0x200000u64, 0x8000000000000000u64, LARGEST - 4095u64, LARGEST]
+    let m = machine()
+    let x: u64 = 1u64
+    for _ in 0u64..400u64 {
+        let file = good_file()
+        for _ in 0u64..2u64 {
+            x = scramble(x)
+            set(mut file, 16u64 + x % 152u64, 1u64 + (x >> 20u64) % 8u64, odd[(x >> 40u64) % odd.len()])
+        }
+        let _ = outcome(file[0u64..300u64 - (x >> 50u64) % 200u64 * (x % 2u64)], mut m)
+        assert is_safe(m.pages, m.state)
+    }
+}

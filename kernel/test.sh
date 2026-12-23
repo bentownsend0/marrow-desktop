@@ -3,20 +3,27 @@
 # Blood code. Also checks that the test fails for a kernel that faults, for one
 # that prints nothing and for one whose Blood code traps. Then boots a kernel for
 # each access the kernel must refuse, named in the arguments, and one that checks
-# registers across interrupts and the interrupts themselves.
+# registers across interrupts and the interrupts themselves. Last come programs: the
+# same files run here, on Linux, and must do the same in the kernel.
 # Run by `make test`, which builds all the kernels first.
 set -eu
 cd "$(dirname "$0")"
 
 BLOOD_LINE="Blood says 1 + 2 + 3 = 6"
-LINE="Marrow kernel started
-$BLOOD_LINE
-Blood's sums were the same through 5 ticks"
-LIMIT=3 # seconds; a boot takes well under one
+LIMIT=10 # seconds; a boot takes about one
 
 fail() {
 	echo "FAIL: $*"
 	exit 1
+}
+
+# What the kernel must print for a program that runs with the same arguments here.
+# Command substitution drops the last line end, and every program here prints one.
+on_linux() {
+	linux_status=0
+	linux=$(timeout "$LIMIT" "$@" </dev/null) || linux_status=$?
+	[ "$linux_status" -ne 124 ] || fail "$* did not exit on Linux"
+	printf '%s\nThe program exited with %s' "$linux" "$linux_status"
 }
 
 # Leaves what the kernel prints in build/out and in $out, which has no line end.
@@ -48,6 +55,14 @@ passes() {
 	[ "$status" -eq 0 ] && printed "$LINE"
 }
 
+HELLO=$(on_linux build/hello)
+[ "$HELLO" = "Hello from a Blood program
+The program exited with 7" ] || fail "on Linux: '$HELLO'"
+LINE="Marrow kernel started
+$BLOOD_LINE
+Blood's sums were the same through 5 ticks
+$HELLO"
+
 # Flags are printed as R, W and E in fixed columns, so W followed by E means
 # both. Nothing else in this output is upper case W or E.
 headers=$(llvm-readelf-19 --program-headers --wide build/kernel.elf)
@@ -63,7 +78,7 @@ echo "ok: the interrupt handler calls nothing outside timer.c but the fault repo
 
 # Blood builds the line at run time: only the Blood library holds its start,
 # and no file holds all of it.
-for f in build/start.o build/setjmp.o build/libc.o build/kernel.o; do
+for f in build/start.o build/setjmp.o build/libc.o build/user.o build/user_run.o build/kernel.o; do
 	! grep -q "Blood says" "$f" || fail "$f holds the Blood line"
 done
 grep -q "Blood says" build/libblood.a || fail "the Blood library lacks the Blood line"
@@ -72,12 +87,17 @@ echo "ok: only the Blood library holds the Blood line, and only in part"
 
 # The kernel leaves FP and SIMD off, and QEMU's Cortex-A72 is ARMv8.0, so
 # none of their instructions may appear. Disassembling without them prints
-# any such instruction as unknown.
-llvm-objdump-19 -d --mcpu=cortex-a72 --mattr=-fp-armv8,-neon build/kernel.elf >build/kernel.dis
+# any such instruction as unknown. Only user_clear_vectors may, for programs, and
+# those may use FP and SIMD but nothing newer.
+llvm-objdump-19 -d --mcpu=cortex-a72 --mattr=-fp-armv8,-neon build/kernel.elf |
+	sed '/<user_clear_vectors>:$/,/^$/d' >build/kernel.dis
 grep -q "<blood_main>:" build/kernel.dis || fail "the disassembly lacks the Blood code"
 unknown=$(grep -c "<unknown>" build/kernel.dis || true)
 [ "$unknown" -eq 0 ] || fail "$unknown instructions need FP, SIMD or more than a Cortex-A72"
-echo "ok: no instruction needs FP, SIMD or more than a Cortex-A72"
+llvm-objdump-19 -d --mcpu=cortex-a72 build/hello >build/hello.dis
+grep -q "section .text:" build/hello.dis || fail "the disassembly lacks the program"
+! grep -q "<unknown>" build/hello.dis || fail "the program needs more than a Cortex-A72"
+echo "ok: no instruction needs more than a Cortex-A72, or FP or SIMD in the kernel"
 
 passes build/kernel.elf || fail "kernel printed '$out', QEMU status $status"
 echo "ok: started at EL2, the kernel printed '$out' and QEMU ended by itself"
@@ -108,15 +128,24 @@ bus error at an unknown address
 bus error in the page tables at 0x0000000000001234" || fail "the bus error test printed '$out', QEMU status $status"
 echo "ok: a bus error is reported with its address only if the CPU knows it"
 
+boot build/full_serial_port.elf virt
+[ "$status" -eq 0 ] && printed "Marrow kernel started
+A full serial port does not hold the kernel" || fail "the serial port test printed '$out', QEMU status $status"
+echo "ok: ${out##*
+}"
+
+LIMIT=3
 passes build/hang.elf && fail "the silent kernel passed"
 [ "$status" -eq 124 ] || fail "the silent kernel ended with status $status"
 [ ! -s build/out ] || fail "the silent kernel printed '$out'"
 echo "ok: the silent kernel failed at the $LIMIT second limit"
+LIMIT=10
 
 passes build/panic.elf && fail "the kernel whose Blood code traps passed"
 [ "$status" -eq 0 ] || fail "the trapping kernel ended with status $status"
 case $out in
-"$LINE
+"${LINE%"
+$HELLO"}
 Blood failed: trap: bounds_check in "*": index 3 out of bounds for len 3") ;;
 *) fail "the trapping kernel printed '$out'" ;;
 esac
@@ -166,3 +195,94 @@ Registers kept through 5 ticks" || fail "keep_registers on $machine: status $sta
 done
 echo "ok: at EL2 and EL1 starts, '${out##*
 }'"
+
+# Leaves what the programs kernel printed for the case $1 in build/out and $out.
+section() {
+	sed -n "/^Test $1\$/,/^Test /{/^Test /!p;}" build/programs >build/out
+	out=$(tr '\0' '?' <build/out)
+	checked=$((checked + 1))
+}
+
+# The program must be stopped at the access it named, and the report must say it was
+# the program. $2 is the cause and $3 the low half of ESR. Vector 8 is an exception
+# in a program.
+stopped() {
+	section "$1"
+	matches "[a-z]* next at \(0x[0-9a-f]*\)|\
+The program was stopped: $2 at \1, by the instruction at \(0x[0-9a-f]*\)|\
+Exception at vector 0x0000000000000008, ESR 0x00000000$3, ELR \2, FAR \1" ||
+		fail "$1 on $machine printed '$out'"
+}
+
+# The same for an instruction that only the kernel may use, which has no address.
+forbidden() {
+	section "$1"
+	matches "[a-z]* next at 0x0*|\
+The program was stopped: $2, by the instruction at \(0x[0-9a-f]*\)|\
+Exception at vector 0x0000000000000008, ESR 0x00000000$3, ELR \1, FAR 0x[0-9a-f]*" ||
+		fail "$1 on $machine printed '$out'"
+}
+
+# The kernel must name the call that it does not support.
+unsupported() {
+	section "$1"
+	matches "call next at 0x[0-9a-f]*|The program was stopped: system call $2" ||
+		fail "$1 on $machine printed '$out'"
+}
+
+# Exception class 0x24 is a data access by a program and 0x20 running code, 0x18 a
+# system register and 0 an instruction that does not exist at EL0. Fault status 0f is
+# permission at level 3 and 0e at level 2, 07 is unmapped at level 3 and 06 at level 2.
+for machine in virt,virtualization=on virt; do
+	boot build/programs.elf "$machine"
+	[ "$status" -eq 0 ] || fail "programs on $machine: QEMU status $status, printed '$out'"
+	cp build/out build/programs
+	checked=0
+	for test in clean keeps bad_pointers memory; do
+		section "$test"
+		expected=$(on_linux build/attack "$test")
+		[ "$expected" = "ok
+The program exited with 0" ] || fail "$test on Linux: '$expected'"
+		[ "$test" != clean ] || expected="$expected
+$expected" # it runs twice, also after a program that filled every register
+		printed "$expected" || fail "$test on $machine printed '$out'"
+	done
+	section past_the_end
+	printed "ok
+The program exited with 0" || fail "past_the_end on $machine printed '$out'"
+	stopped read_kernel "read from kernel memory" 9200000e
+	stopped write_kernel "write to kernel memory" 9200004e
+	stopped run_kernel "running kernel memory" 8200000e
+	stopped read_device "read from kernel memory" 9200000d
+	stopped read_unmapped_kernel "read from kernel memory" 92000006
+	stopped read_null "read from unmapped memory" 92000007
+	stopped read_past_the_end "read from unmapped memory" 92000006
+	stopped read_returned "read from unmapped memory" 92000007
+	stopped overflow_stack "write to unmapped memory" 92000047
+	stopped write_code "write to read-only memory" 9200004f
+	stopped write_constant "write to read-only memory" 9200004f
+	stopped run_data "running memory that is not code" 8200000f
+	stopped run_stack "running memory that is not code" 8200000f
+	forbidden mask_interrupts "privileged instruction" "6[0-9a-f]\{7\}"
+	forbidden stop_timer "privileged instruction" "6[0-9a-f]\{7\}"
+	forbidden change_tables "unknown instruction" 02000000
+	unsupported unknown_call "172 is not supported with 1, 2, 3, 4, 5, 6"
+	unsupported unknown_use "222 is not supported with 0, 4096, 7, 34, 18446744073709551615, 0"
+	most=18446744073709551615
+	unsupported unknown_longest "4294967295 is not supported with $most, $most, $most, $most, $most, $most"
+	section endless
+	matches "loop next at 0x0*|The program was stopped: it ran for too long" ||
+		fail "endless on $machine printed '$out'"
+	section endless_calls
+	matches "##*The program was stopped: it ran for too long" ||
+		fail "endless_calls on $machine printed '$(tr -s '#' <build/out)'"
+	# `clean` runs twice, and the last section is the kernel itself.
+	[ "$(grep -c "^Test " build/programs)" -eq $((checked + 2)) ] ||
+		fail "a program in tests.c has no check here"
+	sed '1,/^Test end$/d' build/programs >build/out
+	printed "$HELLO
+The timer still runs" || fail "after the programs, the kernel on $machine printed '$(cat build/out)'"
+done
+echo "ok: at EL2 and EL1 starts, a hostile program changed nothing in the kernel, was
+stopped at each access it may not make or when it ran for too long, and got the same
+answers as on Linux"

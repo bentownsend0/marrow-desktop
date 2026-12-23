@@ -4,6 +4,17 @@ namespace kernel
 /// cannot poll or write device registers itself.
 extern service Serial {
     fn write(bytes: [u8]) = "serial_write";
+    fn send(bytes: [u8]) -> u64 = "serial_send";
+}
+
+/// Where a program's output goes. Returns how many bytes went. The tests of the
+/// system calls put a sink here, which Blood cannot do for an extern service.
+service Output {
+    fn send(bytes: [u8]) -> u64;
+}
+
+layer Output.Port: Output needs { Serial } {
+    fn send(bytes: [u8]) -> u64 { Serial.send(bytes) }
 }
 
 /// The regular interrupt, counted by timer.c. Blood never runs inside it.

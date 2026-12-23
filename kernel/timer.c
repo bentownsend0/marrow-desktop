@@ -30,6 +30,16 @@ uint64_t timer_ticks(void)
 	return ticks;
 }
 
+// Milliseconds on the CPU's counter, which runs without interrupts. The isb keeps
+// the CPU from reading it early.
+uint64_t milliseconds(void)
+{
+	uint64_t count, frequency;
+	__asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(count));
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+	return count / (frequency / 1000);
+}
+
 // Sets the next interrupt 10 ms from now, which also ends the current one. The
 // isb makes that take effect before the GIC hears that we are done.
 static void set_next_tick(void)

@@ -47,6 +47,8 @@ SECTIONS
 		bss_end = .;
 	}
 	ASSERT(. <= KERNEL_BASE + 0x40a00000, "the data does not fit its block")
+	/* A program's 16 MiB, 8 blocks of plain RAM. Nothing is loaded there. */
+	user_memory = KERNEL_BASE + 0x41000000;
 	/* The linker computes each variable's offset from the first copy, so the
 	   copy in .bss only matches if .tdata has the alignment of both. */
 	ASSERT(ADDR(.tdata) % MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) == 0, "thread-local data is not aligned")

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs tools/check.sh in the virtual machine, on a copy of the working tree that
-# is kept in memory there.
+# is deleted afterwards.
 # usage: tools/in-vm.sh VM [--fast], in the top folder of the repository
 #
 # `make check` and the Claude Code hook in .claude/settings.json call this. The
@@ -56,10 +56,12 @@ out.close()'
 # sockets of services that would look up outside names for them. PrivateNetwork does not
 # cover sockets to the Mac's side of the machine, so RestrictAddressFamilies refuses
 # them, and io_uring is off because it opens sockets which that filter does not see. The
-# checks may use most of the memory, and if it runs out they are stopped first.
+# checks may use most of the memory, and if it runs out they are stopped first. The copy
+# is in their own /var/tmp, because Blood keeps over 100 MB for each package beside it,
+# and in memory that would count too. PrivateTmp=yes puts that folder on disk.
 files |
   limactl shell --workdir / "$vm" sudo systemd-run --quiet --wait --pipe --collect \
-    -p User=marrow-check -p DynamicUser=yes -p PrivateNetwork=yes -p RuntimeMaxSec=600 \
+    -p User=marrow-check -p DynamicUser=yes -p PrivateNetwork=yes -p PrivateTmp=yes -p RuntimeMaxSec=600 \
     -p RestrictAddressFamilies='AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
     -p SystemCallFilter='~io_uring_setup io_uring_enter io_uring_register' -p SystemCallErrorNumber=ENOSYS \
     -p MemoryMax=75% -p OOMScoreAdjust=1000 -p OOMPolicy=continue \
@@ -67,4 +69,4 @@ files |
     -p BindReadOnlyPaths=/var/lib/dev/blood:/mnt/blood -E BLOOD_SOURCE=/mnt/blood \
     -E HOME=/var/cache/marrow-check -E GIT_CONFIG_GLOBAL=/tmp/gitconfig \
     bash -ec 'git config --global safe.directory /mnt/blood/.git
-      mkdir /mnt/repo; tar -x -C /mnt/repo; exec bash /mnt/repo/tools/check.sh "$@" /mnt/repo' check "$@" >&2
+      mkdir /var/tmp/repo; tar -x -C /var/tmp/repo; exec bash /var/tmp/repo/tools/check.sh "$@" /var/tmp/repo' check "$@" >&2

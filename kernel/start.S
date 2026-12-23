@@ -63,10 +63,11 @@ _start:
 	tlbi	vmalle1			// the TLB is unknown after reset
 	dsb	nsh
 	isb
-	mrs	x0, sctlr_el1
-	ldr	x1, =(1 << 0 | 1 << 2 | 1 << 12 | 1 << 19) // MMU, data and instruction
-	orr	x0, x0, x1		// caches on; WXN: nothing writable ever runs
-	bic	x0, x0, #(1 << 1)	// no alignment checks
+	// SCTLR_EL1, every bit, because what is there now is not known: the RES1
+	// bits, the MMU, data and instruction caches, stack pointer checks at EL1
+	// and EL0, and WXN: nothing writable ever runs. Programs may use DC ZVA, WFI
+	// and WFE, as on Linux, but not mask interrupts or manage caches.
+	ldr	x0, =(0x30d00800 | 1 << 0 | 1 << 2 | 1 << 12 | 1 << 3 | 1 << 4 | 1 << 19 | 1 << 14 | 1 << 16 | 1 << 18)
 	msr	sctlr_el1, x0
 	isb
 	ldr	x0, =2f
@@ -138,14 +139,19 @@ power_off:
 	b	5b
 
 // EL1 exception table: 16 entries of 0x80 bytes, 2 KiB aligned. Entry 5, an
-// interrupt while the kernel runs on its own stack, returns. Every other entry
-// passes its number to fault, which reports the exception and stops.
+// interrupt while the kernel runs on its own stack, returns. Entries 8 and 9, a
+// call or fault and an interrupt while a program runs, go back to user.c. Every
+// other entry passes its number to fault, which reports the exception and stops.
 	.balign	0x800
 vectors:
 	.irp	n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 	.balign	0x80
 	.if	\n == 5
 	b	interrupt
+	.elseif	\n == 8 || \n == 9
+	stp	x0, x1, [sp, #-16]!
+	mov	x1, #\n
+	b	user_stopped		// user_run.S
 	.else
 	mov	x0, #\n
 	b	fault
@@ -197,7 +203,7 @@ interrupt:
 // The kernel's translation tables. Bits: 0 valid, 1 points to a table, 2-4 MAIR
 // attribute, 7 read only, 8-9 inner shareable, 10 accessed, 53 never executed at
 // EL1, 54 never executed at EL0. EL0 has no access. Whatever has no entry is
-// unmapped, including the RAM outside the kernel.
+// unmapped, including the RAM outside the kernel and the program's memory.
 	.section .rodata.page_table, "a"
 	.balign	4096
 page_table:				// level 1: 1 GiB each
@@ -210,7 +216,11 @@ ram_table:				// level 2: 2 MiB each, from 0x40000000
 	.quad	0x0060000040400785	// constants: read
 	.quad	0			// the guard under the stack
 	.quad	0x0060000040800705	// stack and data: read, write
-	.fill	507, 8, 0
+	.fill	3, 8, 0
+	.irp	n, 0, 1, 2, 3, 4, 5, 6, 7 // the program's memory, for the kernel: read, write
+	.quad	user_memory - KERNEL_BASE + \n * 0x200000 + 0x0060000000000705
+	.endr
+	.fill	496, 8, 0
 
 	.section .stack, "aw", %nobits
 	.balign	16

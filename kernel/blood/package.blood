@@ -1,5 +1,5 @@
 Package {
     name: "kernel"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["serial_write", "timer_ticks", "blood_main"] }
+    ffi: Ffi { symbols: ["serial_write", "serial_send", "timer_ticks", "blood_main", "program_load", "program_call"] }
 }

@@ -12,12 +12,18 @@
 #define CR_UARTEN (1u << 0)
 #define CR_TXE (1u << 8)
 
+#define SEND_LIMIT 100 // ms that a program's output may wait for the serial port
+#define RUN_LIMIT 5000 // ms that a program may run
+
 #define GUARD_SIZE 0x200000 // the unmapped block under the stack, see kernel.ld
 
 _Noreturn void power_off(void); // start.S
 extern char stack_bottom[];      // start.S
 void timer_start(void);          // timer.c
 uint64_t timer_ticks(void);      // timer.c
+uint64_t milliseconds(void);     // timer.c
+void run_program(const uint8_t *file, size_t size, const char *name, uint64_t limit); // user.c
+extern const uint8_t hello[], hello_end[]; // user_run.S
 
 // Blood code in blood/kernel.blood, and the trap record of Blood's runtime.
 // A trap inside blood_main makes it return 0 and leaves a code other than 0.
@@ -31,14 +37,19 @@ static void uart_enable(void)
 	UART_CR = CR_UARTEN | CR_TXE;
 }
 
+static int uart_is_full(void)
+{
+	return (UART_FR & FR_TXFF) != 0;
+}
+
 static void put_char(char c)
 {
-	while (UART_FR & FR_TXFF) {
+	while (uart_is_full()) {
 	}
 	UART_DR = (unsigned char)c;
 }
 
-static void put_str(const char *s)
+void put_str(const char *s)
 {
 	while (*s)
 		put_char(*s++);
@@ -49,6 +60,26 @@ void serial_write(const unsigned char *s, size_t n)
 {
 	while (n--)
 		put_char((char)*s++);
+}
+
+// The same for a program's output, but a port that takes nothing must not hold the
+// kernel. Returns how many bytes it sent.
+static size_t send(volatile uint32_t *data, int (*is_full)(void),
+		   const unsigned char *s, size_t n)
+{
+	uint64_t end = milliseconds() + SEND_LIMIT;
+	for (size_t i = 0; i < n; i++) {
+		while (is_full())
+			if (milliseconds() >= end)
+				return i;
+		*data = s[i];
+	}
+	return n;
+}
+
+size_t serial_send(const unsigned char *s, size_t n)
+{
+	return send(&UART_DR, uart_is_full, s, n);
 }
 
 static void put_hex(uint64_t v)
@@ -65,6 +96,8 @@ static void put_hex(uint64_t v)
 static void put_cause(uint64_t vector, uint64_t esr, uint64_t far)
 {
 	unsigned class = esr >> 26 & 0x3f;
+	if (class == 0x20 || class == 0x24)
+		class++; // the same fault, but in a program
 	unsigned status = esr >> 2 & 0xf; // without the table level
 	int run = class == 0x21;
 	int write = class == 0x25 && (esr & 1 << 6);
@@ -75,7 +108,10 @@ static void put_cause(uint64_t vector, uint64_t esr, uint64_t far)
 		return;
 	}
 	if ((run || class == 0x25) && !(esr & 1 << 5)) {
-		if (status == 1 && !run && far < (uintptr_t)stack_bottom &&
+		if (vector == 8 && far >= KERNEL_BASE && (status == 1 || status == 3))
+			cause = run ? "running kernel memory" :
+				write ? "write to kernel memory" : "read from kernel memory";
+		else if (status == 1 && !run && far < (uintptr_t)stack_bottom &&
 		    far >= (uintptr_t)stack_bottom - GUARD_SIZE)
 			cause = "stack overflow";
 		else if (status == 1)
@@ -100,17 +136,15 @@ static void put_cause(uint64_t vector, uint64_t esr, uint64_t far)
 			put_hex(far);
 	} else {
 		put_str(class == 0x3c ? "breakpoint instruction" :
-			class == 0x00 ? "unknown instruction" : "not named here");
+			class == 0x00 ? "unknown instruction" :
+			class == 0x18 ? "privileged instruction" : "not named here");
 	}
 }
 
-// Called by every entry of the exception table in start.S that does not return.
-// C, because the exception may have stopped Blood code half way, so Blood cannot
-// run again.
-_Noreturn void exception(uint64_t vector, uint64_t esr, uint64_t elr, uint64_t far)
+// Also called by user.c, for a program that did something it may not do.
+void put_exception(const char *start, uint64_t vector, uint64_t esr, uint64_t elr, uint64_t far)
 {
-	uart_enable(); // the fault may have come before kernel_main
-	put_str("Exception: ");
+	put_str(start);
 	put_cause(vector, esr, far);
 	put_str(", by the instruction at ");
 	put_hex(elr);
@@ -122,6 +156,25 @@ _Noreturn void exception(uint64_t vector, uint64_t esr, uint64_t elr, uint64_t f
 	put_hex(elr);
 	put_str(", FAR ");
 	put_hex(far);
+	put_str("\n");
+}
+
+// Called by every entry of the exception table in start.S that does not return.
+// C, because the exception may have stopped Blood code half way, so Blood cannot
+// run again.
+_Noreturn void exception(uint64_t vector, uint64_t esr, uint64_t elr, uint64_t far)
+{
+	uart_enable(); // the fault may have come before kernel_main
+	put_exception("Exception: ", vector, esr, elr, far);
+	power_off();
+}
+
+void stop_if_blood_failed(void)
+{
+	if (blood_last_trap_code() == 0)
+		return;
+	put_str("Blood failed: ");
+	put_str(blood_last_trap_msg());
 	put_str("\n");
 	power_off();
 }
@@ -167,12 +220,8 @@ void kernel_main(void)
 #else
 	uint64_t item = blood_main(0);
 #endif
-	if (blood_last_trap_code() != 0) {
-		put_str("Blood failed: ");
-		put_str(blood_last_trap_msg());
-		put_str("\n");
-		power_off();
-	}
+	stop_if_blood_failed();
 	if (item != 1)
 		put_str("Blood returned the wrong item\n");
+	run_program(hello, hello_end - hello, "hello", RUN_LIMIT);
 }

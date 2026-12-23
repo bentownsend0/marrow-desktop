@@ -17,6 +17,6 @@ This is the kernel milestone.
 
 ## Done when
 
-- [ ] The recorded list is in `docs/research/`.
-- [ ] The same file prints the same line and exits with the same code on both. The test fails if the program has not exited after 10 seconds.
-- [ ] The program cannot read or write kernel memory.
+- [x] The recorded list is in `docs/research/`.
+- [x] The same file prints the same line and exits with the same code on both. The kernel stops a program after 5 seconds, and the test fails if QEMU has not ended after 10.
+- [x] The program cannot read or write kernel memory.

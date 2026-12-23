@@ -1,0 +1,166 @@
+namespace kernel
+
+const NOT_SUPPORTED: u64 = 0x7777u64
+
+/// A machine with the good file loaded: code at 0x20000, data at 0x30000.
+fn loaded() -> Machine {
+    let m = machine()
+    assert outcome(good_file(), mut m) == ""
+    m
+}
+
+/// A serial port with room for `room` bytes in each call. It takes nothing if the
+/// bytes are not the ones expected.
+layer Output.Sink(move expected: Vec<u8>, move room: u64): Output {
+    fn send(bytes: [u8]) -> u64 {
+        if bytes.len() > expected.len() { return 0u64 }
+        for i in 0u64..bytes.len() { if bytes[i] != expected[i] { return 0u64 } }
+        if bytes.len() < room { bytes.len() } else { room }
+    }
+}
+
+/// A serial port that takes anything, but no more than one `write` may send.
+layer Output.Any: Output {
+    fn send(bytes: [u8]) -> u64 {
+        assert bytes.len() > 0u64 && bytes.len() <= WRITE_LIMIT
+        bytes.len()
+    }
+}
+
+/// Makes the call `number` as the kernel does, with it in x8.
+fn ask(mut m: Machine, number: u64, r: [u64]) -> u64 needs { Output } {
+    let registers: [u64; 9] = [r[0], r[1], r[2], r[3], r[4], r[5], 6u64, 7u64, number]
+    try { call(registers, mut m.pages, mut m.memory, mut m.state)? } catch { Unsupported { .. } => NOT_SUPPORTED }
+}
+
+test "a program may use only its own pages, and only as they allow" {
+    let m = loaded()
+    let end = m.memory.len()
+    assert allows(m.pages, 0x20000u64, 4096u64, false)
+    assert !allows(m.pages, 0x20000u64, 1u64, true)
+    assert allows(m.pages, 0x30000u64, 8192u64, true)
+    assert !allows(m.pages, 0x30000u64, 8193u64, false)
+    assert !allows(m.pages, 0x2ffffu64, 2u64, false)
+    assert allows(m.pages, end - 8u64, 8u64, true)
+    assert !allows(m.pages, end - 8u64, 9u64, false)
+    assert !allows(m.pages, end, 1u64, false)
+    assert !allows(m.pages, 0u64, 1u64, false)
+    assert !allows(m.pages, 0x30000u64, LARGEST, false)
+    assert !allows(m.pages, LARGEST, 2u64, false)
+    assert !allows(m.pages, 255u64 * PAGE, 1u64, false) // the page under the stack
+}
+
+test "a use of a call that no program needed yet is not supported" {
+    let m = loaded()
+    let cases: Vec<(u64, [u64; 6])> = [
+        (56u64, [0u64, 0x30000u64, 0xa0000u64, 0u64, 0u64, 0u64]),
+        (56u64, [0xffffff9cu64, 0x30000u64, 1u64, 0u64, 0u64, 0u64]),
+        (98u64, [0x30000u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+        (132u64, [0u64, 0x30000u64, 0u64, 0u64, 0u64, 0u64]),
+        (134u64, [10u64, 0u64, 0x30000u64, 8u64, 0u64, 0u64]),
+        (222u64, [0u64, 4096u64, 7u64, 0x22u64, 0u64, 0u64]),
+        (222u64, [0u64, 4096u64, 5u64, 0x22u64, 0u64, 0u64]),
+        (222u64, [0u64, 4096u64, 3u64, 2u64, 0u64, 0u64]),
+        (222u64, [0x40000u64, 4096u64, 3u64, 0x22u64, 0u64, 0u64]),
+        (222u64, [0u64, 4096u64, 3u64, 0x22u64, 0u64, 4096u64]),
+        (233u64, [0x40000u64, 4096u64, 8u64, 0u64, 0u64, 0u64]),
+        (233u64, [0x30000u64, 4096u64, 4u64, 0u64, 0u64, 0u64]), // the file's data would come back
+    ]
+    provide { Output.Any } {
+        for c in cases {
+            let (number, r) = c
+            assert ask(mut m, number, r) == NOT_SUPPORTED
+        }
+    }
+}
+
+test "a call that the kernel does not know is not supported" {
+    let m = loaded()
+    // Memory the program may use, no length, then madvise's number for forgetting it.
+    let r: [u64; 6] = [0x20000u64, 0u64, 4u64, 0u64, 0u64, 0u64]
+    let known: Vec<u64> = [56u64, 64u64, 96u64, 98u64, 132u64, 134u64, 135u64, 214u64, 215u64, 222u64, 233u64]
+    provide { Output.Any } {
+        assert ask(mut m, 233u64, r) == 0u64
+        assert ask(mut m, 96u64, r) == 1u64
+        assert ask(mut m, LARGEST, r) == NOT_SUPPORTED
+        for number in 0u64..1000u64 {
+            let is_known = false
+            for k in known { if k == number { is_known = true } }
+            if !is_known { assert ask(mut m, number, r) == NOT_SUPPORTED }
+        }
+    }
+}
+
+test "a write sends the program's bytes, up to a limit" {
+    let m = loaded()
+    let text: Vec<u8> = []
+    for i in 0u64..8192u64 {
+        text.push((i % 251u64).to_u8())
+        m.memory[0x30000u64 + i] = text[i]
+    }
+    provide { Output.Sink(move text, LARGEST) } {
+        assert ask(mut m, 64u64, [1u64, 0x30000u64, 5u64, 0u64, 0u64, 0u64]) == 5u64
+        assert ask(mut m, 64u64, [2u64, 0x30000u64, WRITE_LIMIT, 0u64, 0u64, 0u64]) == WRITE_LIMIT
+        assert ask(mut m, 64u64, [1u64, 0x30000u64, WRITE_LIMIT + 1u64, 0u64, 0u64, 0u64]) == WRITE_LIMIT
+        assert ask(mut m, 64u64, [1u64, 0x30000u64, 0u64, 0u64, 0u64, 0u64]) == 0u64
+        assert ask(mut m, 64u64, [0u64, 0x30000u64, 5u64, 0u64, 0u64, 0u64]) == error(EBADF)
+        // One byte after the limit that the program may not read.
+        assert ask(mut m, 64u64, [1u64, 0x30000u64, 8193u64, 0u64, 0u64, 0u64]) == error(EFAULT)
+    }
+}
+
+test "a write to a port with little or no room says so" {
+    let m = loaded()
+    let r: [u64; 6] = [1u64, 0x300d0u64, 100u64, 0u64, 0u64, 0u64] // zeros
+    let zeros: Vec<u8> = []
+    for _ in 0u64..100u64 { zeros.push(0u8) }
+    provide { Output.Sink(zeros.clone(), 3u64) } { assert ask(mut m, 64u64, r) == 3u64 }
+    provide { Output.Sink(move zeros, 0u64) } { assert ask(mut m, 64u64, r) == error(EIO) }
+}
+
+test "memory runs out without harm" {
+    let m = loaded()
+    provide { Output.Any } {
+        assert ask(mut m, 222u64, [0u64, 0x100000u64, 3u64, 0x22u64, 0u64, 0u64]) == error(ENOMEM)
+        // From the end of the file's data to the page under the stack.
+        let all = 255u64 * PAGE - 0x32000u64
+        assert ask(mut m, 222u64, [0u64, all, 3u64, 0x22u64, 0u64, 0u64]) == 0x32000u64
+        assert ask(mut m, 214u64, [0x33000u64, 0u64, 0u64, 0u64, 0u64, 0u64]) == 0x32000u64
+        assert ask(mut m, 215u64, [0x32000u64, PAGE, 0u64, 0u64, 0u64, 0u64]) == 0u64
+        assert ask(mut m, 214u64, [0x33000u64, 0u64, 0u64, 0u64, 0u64, 0u64]) == 0x33000u64
+    }
+}
+
+test "no arguments make a call trap or leave its own memory" {
+    let odd: Vec<u64> = [
+        0u64, 1u64, 2u64, 3u64, 4u64, 8u64, 0x22u64, 0x32u64, 129u64, 4095u64, 4096u64, 0xa0000u64, 0xffffff9cu64,
+        0x10000u64, 0x20000u64, 0x30000u64, 0x31ff9u64, 0x32000u64, 0x40000u64, 255u64 * PAGE,
+        0x200000u64 - PAGE, 0x200000u64 - 8u64, 0x200000u64 - 1u64, 0x200000u64, 0x200001u64,
+        0x8000000000000000u64, 0xffffff8040200000u64, LARGEST - 4095u64, LARGEST - 7u64, LARGEST,
+    ]
+    let numbers: Vec<u64> = [56u64, 64u64, 64u64, 96u64, 98u64, 132u64, 134u64, 135u64, 172u64, 214u64, 215u64, 222u64, 222u64, 233u64, LARGEST]
+    let m = loaded()
+    let x: u64 = 1u64
+    let supported: u64 = 0u64
+    provide { Output.Any } {
+        for round in 0u64..30000u64 {
+            let r: [u64; 6] = [0u64; 6]
+            for i in 0u64..6u64 {
+                x = scramble(x)
+                r[i] = odd[(x >> 20u64) % odd.len()]
+            }
+            x = scramble(x)
+            let number = numbers[(x >> 20u64) % numbers.len()]
+            if number != 222u64 || x % 4u64 == 0u64 { if ask(mut m, number, r) != NOT_SUPPORTED { supported += 1u64 } }
+            else {
+                // Random arguments are almost never a mapping that is supported.
+                let fixed = x % 4u64 == 1u64
+                let answer = ask(mut m, 222u64, [if fixed { r[0] } else { 0u64 }, r[1], 3u64, if fixed { 0x32u64 } else { 0x22u64 }, r[4], 0u64])
+                if answer != NOT_SUPPORTED { supported += 1u64 }
+            }
+            if round % 16u64 == 0u64 { assert is_safe(m.pages, m.state) }
+        }
+    }
+    assert is_safe(m.pages, m.state)
+    assert supported > 10000u64
+}
