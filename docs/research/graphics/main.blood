@@ -1,0 +1,90 @@
+/// Graphics probe. Draws one panel (bar, clear, dock, over, slide) or a window with a list.
+/// Space starts the movement. `overlay` adds a translucent row inside that window. `over` is a
+/// separate panel on top of it. `slide` is the agent lane, which moves in and out over it.
+namespace probe
+
+@derive(Copy, Eq) pub enum Msg { Tick }
+@derive(Copy) pub struct S { n: u64 = 0, overlay: bool = false, panel: bool = false, slide: bool = false, clear: bool = false }
+
+fn draw(s: S, mut v: ui.View<Msg>) {
+    let ink = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x17181cu32, 1.0)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    v.key(.Space, ui.Mods {}, .Tick)
+    if s.panel {
+        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf5f6f7u32, if s.clear { 0.0 } else { 0.72 })), pad: ui.Insets { left: 14.0, right: 14.0, top: 6.0, bottom: 6.0 } })
+        if s.slide {
+            // The panel's surface stays put. Its contents move sideways inside it.
+            let t = s.n % 48
+            let step = if t < 24 { t } else { 48 - t }
+            let slot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf5f6f7u32, 0.0)), clip_children: true, pad: ui.Insets { left: step.to_f32() * 13.0, right: 0.0, top: 0.0, bottom: 0.0 } })
+            // Pure white, which nothing else on the screen uses, so that measure.sh can find it.
+            let lane = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), radius: 24.0, pad: ui.Insets.all(16.0) })
+            v.row("slot", ui.Box { w: .Fill, h: .Fill, style: slot }) { mut v =>
+                v.col("lane", ui.Box { w: .Fixed(300.0), h: .Fill, gap: 12.0, style: lane }) { mut v =>
+                    for i in 0..12u64 { v.text("l${i}", "Step ${i}", ink) }
+                }
+            }
+            return
+        }
+        v.row("bar", ui.Box { w: .Fill, h: .Fill, gap: 18.0, align: .Center, style: st }) { mut v =>
+            v.text("app", "Files", ink)
+            v.text("m1", "File", ink)
+            v.text("m2", "Edit", ink)
+            v.space()
+            v.text("clock", "Wed 23 Dec  14:52", ink)
+        }
+        return
+    }
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf5f6f7u32, 1.0)), clip_children: true })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        let off = (s.n % 200).to_f32()
+        let shift = v.style(ui.Style { pad: ui.Insets { left: 20.0, right: 20.0, top: off, bottom: 0.0 } })
+        v.col("list", ui.Box { w: .Fill, gap: 6.0, style: shift }) { mut v =>
+            for i in 0..24u64 {
+                let tint: u32 = if i % 2 == 0 { 0xb7c3dau32 } else { 0xf3a878u32 }
+                let row = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(tint, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+                v.row("r${i}", ui.Box { w: .Fill, style: row }) { mut v => v.text("t${i}", "Receipt ${i}", ink) }
+            }
+        }
+        if s.overlay {
+            let g = v.style(ui.Style { overlay: true, frost: 0.92, glass: .Pill, bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.42)), radius: 24.0, pad: ui.Insets.all(16.0) })
+            v.row("overlay", ui.Box { w: .Fill, h: .Fixed(120.0), style: g }) { mut v => v.text("g", "Frosted", ink) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.WaylandHost } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 { args[0] } else { "window" }
+        let slide = mode == "slide"
+        let panel = slide || mode == "dock" || mode == "bar" || mode == "clear" || mode == "over"
+        let (w, h): (f32, f32) = match mode {
+            "dock" => (360.0, 64.0),
+            "slide" => (312.0, 600.0),
+            "over" => (1200.0, 120.0),
+            _ => if panel { (1200.0, 28.0) } else { (1000.0, 640.0) },
+        }
+        let place = match mode {
+            "dock" => ui.WaylandOptions { bottom: .Some(10), exclusive_zone: 64, keyboard: .None },
+            // -1 ignores the space the bar and Dock reserve, so the lane can reach down beside the Dock.
+            "slide" => ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(48), right: .Some(0), bottom: .Some(10), exclusive_zone: -1, keyboard: .Exclusive },
+            "over" => ui.WaylandOptions { layer: .Some(.Overlay), left: .Some(0), right: .Some(0), bottom: .Some(0), keyboard: .None },
+            _ => ui.WaylandOptions { top: .Some(10), left: .Some(10), right: .Some(10), exclusive_zone: 28, keyboard: .None },
+        }
+        let sh = if panel {
+            ui.Window.open_layer(w, h, mode, .Light, .FloatingPanel {}, place)
+        } else {
+            ui.Window.open(w, h, "Probe", .Light, .Standard {})
+        }
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        let scene = ui.Scene.new<Msg>(w, h)
+        let state = S { overlay: mode == "overlay", panel, slide, clear: mode == "clear" }
+        sh.run_with(mut scene, mut state, 1u64, draw) { mut s, move msg, move cmds =>
+            s.n += 2
+            cmds.after(std.time.millis(1), .Tick)
+            move cmds
+        }
+        0u8
+    }
+}

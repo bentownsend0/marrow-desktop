@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marrow: the desktop design</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Instrument Sans",system-ui,sans-serif;color:var(--foreground,CanvasText)}
+button,input{font:inherit;color:inherit}
+.dir{margin:0 0 36px}
+.dir>header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:end;margin:0 0 10px}
+.dir h2{font-size:17px;line-height:1.3;font-weight:600;margin:0}
+.dir header p{margin:2px 0 0;font-size:14px;line-height:1.45;max-width:62ch}
+.dir header div:first-child{flex:1 1 320px}
+.tools{display:flex;gap:6px}
+.tools button{font-size:13px;min-height:28px;padding:0 10px;border-radius:7px;border:1px solid color-mix(in srgb,currentColor 45%,transparent);background:none;cursor:pointer}
+.view{overflow:auto;border-radius:12px}
+.fit{transform-origin:0 0;width:1040px;height:650px}
+:focus-visible{outline:2px solid var(--focus,Highlight);outline-offset:2px}
+
+/* Desktop */
+.stage{--ink:#17181c;--ink2:#535864;--win:#f8f9fa;--side:#eceef2;--raise:#fff;--line:rgba(23,24,28,.13);--ctl:rgba(23,24,28,.52);
+ --agent:#0a7f86;--agent-ink:#07656b;--agent-on:#fff;--agent-tint:#e0f0f0;--stop:#a8231c;--sel:#dde3ef;--glass:rgba(250,250,252,.62);--shadow:0 18px 44px rgba(32,38,60,.26),0 2px 8px rgba(32,38,60,.14);--focus:#1d4fd7;
+ --term:#f2f3f5;position:relative;width:1040px;height:650px;overflow:hidden;font-size:13px;line-height:1.35;color:var(--ink);background:#b7c3da url(wallpaper-light.jpg) center/cover;user-select:none}
+.stage[data-theme=dark]{--ink:#eeeff2;--ink2:#aeb3bf;--win:#1f2026;--side:#191a1f;--raise:#2a2b33;--line:rgba(238,239,242,.15);--ctl:rgba(238,239,242,.6);
+ --agent:#4fd1c5;--agent-ink:#74ddd3;--agent-on:#06282a;--agent-tint:#17393b;--stop:#ff9d94;--sel:#33384a;--glass:rgba(26,27,34,.62);--shadow:0 20px 48px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.07);--focus:#9db8ff;
+ --term:#15161a;background:#2c3270 url(wallpaper-dark.jpg) center/cover}
+.stage *{margin:0}
+.stage ul,.stage ol{list-style:none;padding:0}
+.stage button{cursor:pointer;border:0;background:none}
+.stage [hidden]{display:none!important}
+.abs{position:absolute}
+.dim{color:var(--ink2)}
+.num{font-variant-numeric:tabular-nums}
+.grow{flex:1}
+.row{display:flex;align-items:center}
+.stage svg{display:block;flex:none}
+
+.win{position:absolute;background:var(--win);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r);box-shadow:var(--shadow)}
+.bar{display:flex;align-items:center;gap:10px;height:var(--barh);padding:0 12px;border-bottom:1px solid var(--line);flex:none}
+.bar b{font-weight:600}
+.ctl{display:flex;gap:2px;margin-left:-6px}
+.ctl i{width:22px;height:22px;display:grid;place-items:center;color:var(--ctl)}
+.body{display:flex;flex:1;min-height:0}
+.nav{width:128px;background:var(--side);padding:8px!important;border-right:1px solid var(--line);flex:none}
+.nav li{height:26px;padding:0 8px;border-radius:7px;display:flex;align-items:center}
+.nav li[aria-current]{background:var(--sel);font-weight:500}
+.files{flex:1;min-width:0;padding:0 8px 6px}
+.files>div,.files li{display:grid;grid-template-columns:minmax(0,1fr) 62px;gap:8px;align-items:center;height:var(--rowh);padding:0 8px;border-radius:7px}
+.files>div{color:var(--ink2);font-size:12px}
+.files li>span:first-child{display:flex;gap:8px;align-items:center;min-width:0}
+.files li>span:last-child,.files>div>span:last-child{text-align:right}
+.files li[data-asked]{background:var(--agent-tint);box-shadow:inset 0 0 0 1.5px var(--agent)}
+.strip{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 14px;background:var(--agent-tint);color:var(--agent-ink);font-weight:500;flex:none}
+.term{background:var(--term)}
+.term pre{font:12px/1.6 "Geist Mono",ui-monospace,monospace;padding:10px 14px;white-space:pre-wrap}
+.cursor{display:inline-block;width:7px;height:14px;vertical-align:-3px;background:var(--ink)}
+.pulse{width:8px;height:8px;border-radius:50%;background:var(--agent);flex:none}
+.pulse[data-hollow]{background:none;box-shadow:inset 0 0 0 2px var(--agent)}
+
+.ask h3{font-size:16px;line-height:1.25;font-weight:600;letter-spacing:-.005em}
+.ask p{margin-top:5px}
+.ask .file{display:flex;align-items:center;gap:10px;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--win)}
+.ask .file span{min-width:0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.pair button{height:34px;border-radius:10px;font-weight:600;box-shadow:inset 0 0 0 1px var(--ctl);background:var(--raise)}
+.lock{display:flex;gap:7px;align-items:center;margin-top:10px!important;font-size:12px;color:var(--ink2)}
+.stopbtn{height:26px;padding:0 10px!important;border-radius:8px;font-weight:600;color:var(--stop);box-shadow:inset 0 0 0 1px currentColor!important;white-space:nowrap}
+.stage .icon{padding:0;display:grid;place-items:center;position:relative}
+.dot{position:absolute;width:4px;height:4px;border-radius:2px;background:var(--ink)}
+
+/* 1: glass */
+.d1{--r:18px;--barh:44px;--rowh:26px}
+.d1 .glass{background:var(--glass);-webkit-backdrop-filter:blur(26px) saturate(1.5);backdrop-filter:blur(26px) saturate(1.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.34),0 8px 26px rgba(32,38,60,.16)}
+.d1[data-theme=dark] .glass{box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),0 8px 26px rgba(0,0,0,.35)}
+.d1 .menu{left:10px;right:10px;top:8px;height:34px;border-radius:17px;padding:0 5px 0 14px;gap:16px}
+.d1 .menu b{font-weight:600}
+.d1 .cap{height:26px;border-radius:13px;padding:0 4px 0 10px;gap:8px;background:var(--agent);color:var(--agent-on);font-weight:500}
+.d1 .cap .pulse{background:currentColor}
+.d1 .cap{--focus:var(--agent-on)}
+.d1 .cap button{height:24px;border-radius:12px;padding:0 10px;font-weight:600;background:var(--win);color:var(--stop)}
+.d1 .prompt{right:10px;top:50px;width:326px;padding:16px;border-radius:22px;background:var(--win);box-shadow:var(--shadow),inset 0 0 0 1.5px var(--agent)}
+.d1 .dock{left:50%;bottom:10px;transform:translateX(-50%);height:66px;border-radius:23px;padding:0 10px 4px;gap:8px}
+.d1 .dock .dot{bottom:-6px}
+.d1 .sep{width:1px;height:34px;background:var(--line);margin:0 3px}
+
+/* 2: solid */
+.d2{--r:9px;--barh:36px;--rowh:23px}
+.d2 .menu{left:0;right:0;top:0;height:30px;background:var(--side);border-bottom:1px solid var(--line);padding:0 14px 0 18px;gap:16px}
+.d2 .dock{left:0;top:30px;bottom:0;width:60px;background:var(--side);border-right:1px solid var(--line);flex-direction:column;padding:12px 0;gap:12px}
+.d2 .dock .dot{left:-8px;width:3px;height:18px}
+.d2 .lane{right:0;top:30px;bottom:0;width:306px;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}
+.d2 .lane>header{padding:14px 14px 12px;border-bottom:1px solid var(--line)}
+.d2 .win{box-shadow:0 0 0 1px var(--line),0 6px 18px rgba(20,22,40,.2)}
+.steps{padding:12px 14px!important;flex:1}
+.steps li{display:grid;grid-template-columns:16px 1fr auto;gap:8px;padding-bottom:11px;position:relative}
+.steps li:not(:last-child)::before{content:"";position:absolute;left:7px;top:15px;bottom:-3px;width:1.5px;background:var(--line)}
+.steps svg{margin-top:1px}
+.d2 .ask{margin:0 10px 10px;padding:14px;border-radius:10px;background:var(--raise);box-shadow:inset 0 0 0 1.5px var(--agent)}
+.d2 .pair button{border-radius:7px}
+.d2 .ask .file{border-radius:7px}
+
+/* 3: tasks */
+.d3{--r:16px;--barh:40px;--rowh:25px}
+.d3 .tasks{left:0;top:0;bottom:0;width:222px;padding:16px 12px 12px;background:var(--side);display:flex;flex-direction:column;gap:4px;border-right:1px solid var(--line)}
+.d3 .time{font-size:30px;line-height:1;font-weight:500;letter-spacing:-.02em;padding:0 8px}
+.d3 .tasks h3{font-size:13px;font-weight:600;padding:0 8px;margin:18px 0 4px}
+.d3 .task{padding:9px 10px;border-radius:12px}
+.d3 .task[aria-current]{background:var(--win);box-shadow:0 1px 4px rgba(32,38,60,.14),inset 0 0 0 1.5px var(--agent)}
+.d3 .task strong{display:block;font-weight:600}
+.d3 .task span{display:flex;gap:7px;align-items:center}
+.d3 .apps{justify-content:space-between;padding:0 4px;margin-bottom:12px}.d3 .apps .dot{display:none}
+.menub{margin-left:auto;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--ink2)}
+.stage:not(.d3) .menub{display:none}
+.d3 .new{min-height:62px;border-radius:12px;padding:10px 12px;border:1px solid var(--ctl);background:var(--win)}
+.d3 .line{left:238px;right:16px;bottom:14px;height:178px;border-radius:18px;background:var(--win);box-shadow:var(--shadow);display:grid;grid-template-columns:1fr 294px}
+.d3 .past{padding:12px 18px 10px;display:flex;flex-direction:column}
+.d3 .marks{display:grid;grid-template-columns:repeat(5,1fr);margin:0 -40px!important}
+.d3 .marks li{text-align:center;padding:0 5px;font-size:12px;line-height:1.3}
+.d3 .marks b{display:block;font-weight:600}
+.d3 input[type=range]{appearance:none;width:100%;height:24px;background:none;margin:8px 0 4px;cursor:pointer}
+.d3 input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:var(--agent)}
+.d3 input::-moz-range-track{height:4px;border-radius:2px;background:var(--agent)}
+.d3 input::-webkit-slider-thumb{appearance:none;width:20px;height:20px;margin-top:-8px;border-radius:50%;background:var(--win);border:5px solid var(--agent)}
+.d3 input::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:var(--win);border:5px solid var(--agent)}
+.d3 .gate{padding:14px 16px;border-left:3px solid var(--agent);background:var(--agent-tint);border-radius:0 18px 18px 0;display:flex;flex-direction:column}
+.d3 .gate .pair{margin-top:auto}
+.d3 .sum{padding:14px 16px}
+.d3 .sum dl{display:grid;grid-template-columns:1fr auto;gap:7px 12px;margin-top:10px}
+.d3 .sum dd{text-align:right}
+.d3 .sum .tot{border-top:1px solid var(--line);padding-top:8px;font-weight:600}
+@media (prefers-reduced-motion:no-preference){.stage[data-phase=waiting] .cap .pulse,.stage[data-phase=waiting] .live{animation:p 2.4s ease-in-out 2}@keyframes p{50%{opacity:.35}}}
+
+/* Chosen: glass, plus a lane that holds tasks and their timelines.
+   Glass is a blurred copy of the wallpaper, because that is what we can draw on Linux today. */
+.d4{--wall:url(wallpaper-light.jpg);--lane:rgba(243,244,248,.8)}
+.d4[data-theme=dark]{--wall:url(wallpaper-dark.jpg);--lane:rgba(24,25,32,.8)}
+.d4 .glass{background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 8px 26px rgba(20,24,44,.2)!important;overflow:hidden;isolation:isolate}
+.d4 .glass::before{content:"";position:absolute;inset:-60px;z-index:-1;background:linear-gradient(var(--tint,var(--glass)),var(--tint,var(--glass))),var(--wall) var(--at)/1160px 770px;filter:blur(24px) saturate(1.4)}
+.d4 .glass::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.34);pointer-events:none}
+.d4[data-theme=dark] .glass::after{box-shadow:inset 0 0 0 1px rgba(255,255,255,.13)}
+.d4 .menu{--at:-10px -8px;padding-right:14px}
+.d4 .dock{--at:-366px -574px}
+.d4 .cap{padding:0;gap:0;background:none;color:var(--ink);--focus:inherit}
+.d4 .cap button{height:26px;border-radius:13px}
+.d4 .cap .toggle{display:flex;align-items:center;gap:8px;padding:0 9px 0 11px;background:none;color:var(--ink);font-weight:500;box-shadow:inset 0 0 0 1px var(--ctl)}
+.d4 .cap .toggle .pulse{background:var(--ctl)}
+.d4[data-busy] .cap .toggle{background:var(--agent);color:var(--agent-on);box-shadow:none}
+.d4[data-busy] .cap .toggle .pulse{background:currentColor}
+.d4 .cap .stop{margin-left:6px;box-shadow:inset 0 0 0 1px var(--stop)}
+.d4 .prompt{top:52px}
+.d4[data-lane=open] .prompt{display:none}
+.d4 .lane{--tint:var(--lane);--at:-726px -52px;right:10px;top:52px;bottom:10px;width:304px;border-radius:24px;padding:8px;display:flex;flex-direction:column;gap:8px;transition:transform .2s cubic-bezier(.2,.8,.3,1),visibility .2s}
+.d4 .lane[inert]{transform:translateX(326px);visibility:hidden}
+.d4 .scroll{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;border-radius:17px}
+.d4 .card{background:var(--win);border-radius:17px;padding:12px 14px 14px;flex:none}
+.d4 .card>h3{font-size:15px;line-height:1.3;font-weight:600}
+.d4 .past{position:relative;margin:8px 0 0}
+.d4 .past li{display:flex;gap:10px;align-items:center;height:24px;padding-left:30px;cursor:pointer}
+.d4 .past li span:first-child{flex:1}
+.d4 .past li[data-later]{color:var(--ink2)}
+.d4 .past li[aria-current]{font-weight:600}
+.d4 .rail{position:absolute;left:8px;top:12px;bottom:12px;width:4px;border-radius:2px;background:linear-gradient(var(--agent) var(--to),var(--line) var(--to))}
+.d4 .past input{position:absolute;left:0;top:2px;width:20px;height:calc(100% - 4px);margin:0;appearance:none;writing-mode:vertical-lr;background:none;cursor:grab;border-radius:10px}
+.d4 .past input::-webkit-slider-runnable-track{width:20px;background:none}
+.d4 .past input::-moz-range-track{background:none}
+.d4 .past input::-webkit-slider-thumb{appearance:none;width:20px;height:20px;border-radius:50%;background:var(--win);border:5px solid var(--agent)}
+.d4 .past input::-moz-range-thumb{box-sizing:border-box;width:20px;height:20px;border-radius:50%;background:var(--win);border:5px solid var(--agent)}
+.d4 .lane .ask{margin:6px -6px -6px;padding:12px;border-radius:13px;background:var(--agent-tint);box-shadow:inset 0 0 0 1.5px var(--agent)}
+.d4 .lane .ask .file{padding:6px 8px;margin-top:8px}
+.d4 .ask .x{position:absolute;right:8px;top:8px;width:26px;height:26px;border-radius:8px;display:grid;place-items:center}
+.d4 .lane .ask{position:relative}
+.d4 .quiet{display:flex;align-items:center;gap:10px}.d4 .quiet h3{font-size:14px}.d4 .quiet p{margin-top:1px}.d4 .quiet>div{flex:1}
+.d4 .quiet button{height:30px;padding:0 12px;border-radius:9px;font-weight:600;background:var(--raise);box-shadow:inset 0 0 0 1px var(--ctl)}
+.d4 .new [data-off]{margin-top:8px}
+.d4 .lane .ask .pair{margin-top:10px}.d4 .lane .ask .lock{margin-top:8px!important}
+.d4 .after{margin-top:8px!important;padding-top:10px;border-top:1px solid var(--line)}
+.d4 .others{background:var(--win);border-radius:17px;padding:4px 6px;flex:none}
+.d4 summary{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border-radius:10px;cursor:pointer;list-style:none}
+.d4 summary::-webkit-details-marker{display:none}
+.d4 summary b{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.d4 details p{padding:0 8px 8px}
+.d4 details+details{border-top:1px solid var(--line)}
+.d4 .new{background:var(--win);border-radius:17px;padding:10px 12px 12px;flex:none}
+.d4 .new label{font-weight:600;flex:1;white-space:nowrap}
+.d4 .new select,.d4 .new input{font:inherit;color:inherit;background:var(--raise);border:1px solid var(--ctl);border-radius:9px;height:28px;padding:0 8px;min-width:0}
+.d4 .new select{height:26px;padding:0 2px;font-size:12px}
+.d4 .new input{flex:1;height:32px;user-select:text}
+.d4 .new button{height:32px;padding:0 14px;border-radius:9px;font-weight:600;background:var(--ink);color:var(--win)}
+.d4 .bar [data-count]{display:none}
+.d4 .strip{justify-content:space-between}
+.d4 .strip[data-back]{background:var(--sel);color:var(--ink)}
+.d4 .strip button{height:24px;padding:0 10px;border-radius:7px;font-weight:600;background:var(--raise);box-shadow:inset 0 0 0 1px var(--ctl);white-space:nowrap}
+.d4 .strip button+button{margin-left:6px}
+@media (prefers-reduced-motion:reduce){.d4 .lane{transition:none}}
+.more-dirs{font-size:20px;line-height:1.3;font-weight:600;margin:48px 0 16px}.shot .more-dirs{display:none}
+body.shot{width:1040px;height:650px;overflow:hidden}
+.shot .dir{display:none;margin:0}.shot .dir.on{display:block}.shot .dir>header{display:none}.shot .view{border-radius:0;overflow:hidden}
+</style>
+
+<main id="app"></main>
+
+<script>
+const FILES=[["scan0012.pdf","2026-10-02 Alder Grocer.pdf","84 KB"],["IMG_2207.jpg","2026-10-09 Northline Rail.jpg","1.2 MB"],["receipt.pdf","2026-10-14 Pell Hardware.pdf","62 KB"],["scan0013.pdf","2026-10-23 Alder Grocer.pdf","91 KB"],["IMG_2231.jpg","2026-11-03 Juniper Café.jpg","980 KB"],["receipt (1).pdf","2026-11-07 Harbour Cycles.pdf","118 KB"],["download.pdf","2026-11-18 Tidewater Books.pdf","74 KB"],["download (1).pdf","2026-11-18 Tidewater Books 2.pdf","74 KB"],["scan0019.pdf","2026-11-26 Pell Hardware.pdf","57 KB"],["IMG_2290.jpg","2026-12-01 Northline Rail.jpg","1.1 MB"],["order-5518.pdf","2026-12-08 Lumen Lighting.pdf","133 KB"],["scan0021.pdf","2026-12-16 Alder Grocer.pdf","88 KB"]];
+const DUP=7;
+const STEPS=[["14:47","Listed the folder"],["14:48","Read 12 files"],["14:49","Renamed 12 files"],["14:51","Wrote Summary.txt"],["14:51","Opened the folder"]];
+
+// Icons, all drawn for Marrow
+const svg=(w,b,vb=48)=>`<svg width="${w}" height="${w}" viewBox="0 0 ${vb} ${vb}" fill="none" aria-hidden="true">${b}</svg>`;
+const APP={
+Files:(id)=>`<defs><linearGradient id="${id}a" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#93a8d0"/><stop offset="1" stop-color="#4f679c"/></linearGradient></defs><rect x="1" y="1" width="46" height="46" rx="14" fill="url(#${id}a)"/><rect x="13" y="9" width="24" height="20" rx="4" fill="#f3b08a" transform="rotate(5 25 19)"/><rect x="10" y="14" width="25" height="20" rx="4" fill="#fdf6ec"/><path d="M8 24a4 4 0 0 1 4-4h7.5l3.5 4H36a4 4 0 0 1 4 4v7a5 5 0 0 1-5 5H13a5 5 0 0 1-5-5z" fill="#dfe6f3"/>`,
+Terminal:()=>`<rect x="1" y="1" width="46" height="46" rx="14" fill="#23252d"/><rect x="1.5" y="1.5" width="45" height="45" rx="13.5" stroke="#fff" stroke-opacity=".18"/><path d="m13 16 8 8-8 8" stroke="#fbf4ea" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><rect x="26" y="28" width="10" height="5" rx="1.5" fill="#f3a878"/>`,
+Settings:()=>`<rect x="1" y="1" width="46" height="46" rx="14" fill="#ece5da"/><rect x="1.5" y="1.5" width="45" height="45" rx="13.5" stroke="#17181c" stroke-opacity=".28"/><path d="M11 17h26M11 31h26" stroke="#8f8a83" stroke-width="4" stroke-linecap="round"/><circle cx="30" cy="17" r="6.5" fill="#3c4560"/><circle cx="18" cy="31" r="6.5" fill="#d9764a"/>`,
+Activity:()=>`<rect x="1" y="1" width="46" height="46" rx="14" fill="#0b5f65"/><path d="M15 13v22" stroke="#8fe0d8" stroke-width="3"/><circle cx="15" cy="13" r="4" fill="#d8f6f2"/><circle cx="15" cy="24" r="4" fill="#d8f6f2"/><circle cx="15" cy="35" r="4.5" fill="#0b5f65" stroke="#d8f6f2" stroke-width="3"/><path d="M24 13h11M24 24h8M24 35h11" stroke="#d8f6f2" stroke-width="3.5" stroke-linecap="round"/>`,
+Bin:()=>`<rect x="1" y="1" width="46" height="46" rx="14" fill="#d5d9e2"/><rect x="1.5" y="1.5" width="45" height="45" rx="13.5" stroke="#17181c" stroke-opacity=".28"/><path d="M13 17h22l-2.2 17.5a4 4 0 0 1-4 3.5h-9.600a4 4 0 0 1-4-3.500z" fill="#fbfbfc"/><path d="M20.500 22v11M27.500 22v11" stroke="#8a92a5" stroke-width="2.500" stroke-linecap="round"/><rect x="10" y="12" width="28" height="5" rx="2.500" fill="#59627a"/>`};
+let uid=0;
+const app=(n,s)=>svg(s,APP[n]("g"+uid++));
+const doc=(img)=>svg(16,img?`<rect x="1.500" y="2.500" width="13" height="11" rx="2" fill="#fbf1e6" stroke="#b86a42"/><path d="m3 12 3.500-4 2.500 2.500 1.500-1.500L13 12z" fill="#d9764a"/>`:`<path d="M3 3a1.500 1.500 0 0 1 1.500-1.500H10L13 4.500V13a1.500 1.500 0 0 1-1.500 1.500h-7A1.500 1.500 0 0 1 3 13z" fill="#fdfdfd" stroke="#6d7689"/><path d="M5.500 7.500h5M5.500 10h5" stroke="#6d7689"/>`,16);
+const mark=svg(16,`<path d="M8 2.500v11M3.200 5.200l9.600 5.600M12.800 5.200l-9.600 5.600" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/><circle cx="8" cy="8" r="2.600" fill="currentColor"/>`,16);
+const lock=svg(14,`<rect x="2.500" y="6" width="9" height="6.500" rx="1.800" stroke="currentColor" stroke-width="1.400"/><path d="M4.500 6V4.300a2.500 2.500 0 0 1 5 0V6" stroke="currentColor" stroke-width="1.400"/>`,14);
+const done=svg(16,`<circle cx="8" cy="8" r="7" fill="var(--agent)"/><path d="m5 8.200 2.100 2.100L11.200 6" stroke="var(--agent-on)" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>`,16);
+const wait=svg(16,`<circle cx="8" cy="8" r="6" stroke="var(--agent)" stroke-width="2"/>`,16);
+const ctl=`<span class="ctl" aria-hidden="true"><i>${svg(12,`<path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.600" stroke-linecap="round"/>`,12)}</i><i>${svg(12,`<path d="M2.500 6h7" stroke="currentColor" stroke-width="1.600" stroke-linecap="round"/>`,12)}</i><i>${svg(12,`<rect x="2.500" y="2.500" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.500"/>`,12)}</i></span>`;
+
+const menus=`${mark}<b>Files</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span class="grow"></span>`;
+const clock=`<span class="num">Wed 23 Dec&ensp;14:52</span>`;
+const filesWin=(style,strip="")=>`<section class="win" style="${style}" aria-label="Files window"><div class="bar">${ctl}<b>Receipts</b><span class="dim" data-count></span><button type="button" class="menub" aria-label="Window menu">${svg(16,`<path d="M3 5h10M3 8h10M3 11h10" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/>`,16)}</button></div>${strip}<div class="body"><ul class="nav"><li>Home</li><li aria-current="true">Documents</li><li>Downloads</li><li>Pictures</li><li>Bin</li></ul><div class="files"><div><span>Name</span><span>Size</span></div><ul data-files></ul></div></div></section>`;
+const termWin=(style)=>`<section class="win term" style="${style}" aria-label="Terminal window"><div class="bar">${ctl}<b>Terminal</b></div><pre><span class="dim">~/notes $</span> git status
+On branch main
+nothing to commit, working tree clean
+<span class="dim">~/notes $</span> git pull
+Already up to date.
+<span class="dim">~/notes $</span> <span class="cursor"></span></pre></section>`;
+const fileCard=`<div class="file">${doc()}<span><b style="font-weight:500">2026-11-18 Tidewater Books 2.pdf</b><br><span class="dim">Documents/Receipts, 74 KB</span></span></div>`;
+const pair=`<div class="pair"><button type="button" data-do="kept">Keep file</button><button type="button" data-do="approved">Move to Bin</button></div>`;
+const locked=`<p class="lock">${lock}Only you can answer. Agents can't press these.</p>`;
+const dock=(s,names)=>names.map(n=>n=="|"?`<span class="sep"></span>`:`<button type="button" class="icon" aria-label="${n}">${app(n,s)}${/Files|Terminal/.test(n)?`<span class="dot"></span>`:""}</button>`).join("");
+
+const askBody=`<h3>Move this file to the Bin?</h3><p>Claude Code says it is an exact copy of 2026-11-18 Tidewater Books.pdf.</p>${fileCard}${pair}${locked}`;
+// The combined design keeps the answer buttons out of sight until the person opens the question.
+const quiet=`<div><h3>Waiting for you</h3><p>Move 1 file to the Bin?</p></div><button type="button" data-do="ask">Review</button>`;
+const later=`<button type="button" class="x" data-do="later" aria-label="Answer later">${svg(12,`<path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.600" stroke-linecap="round"/>`,12)}</button>`;
+const ask2=(cls,body)=>`<section class="${cls} ask quiet" data-when="notice" aria-label="Question waiting">${quiet}</section><section class="${cls} ask" data-when="ask" role="dialog" aria-label="Approval needed" tabindex="-1">${body}${later}</section>`;
+const task=(t,w,d)=>`<details><summary><b>${t}</b><span class="dim">${w}</span></summary><p class="dim">${d}</p></details>`;
+
+const DIRS=[
+{n:"The combined design",c:"d1 d4",t:"light",p:"The glass menu bar and Dock, with tasks in a lane on the right. The button in the menu bar shows and hides the lane. Drag a task's timeline to see the folder as it was.",
+ html:()=>`<div role="group" aria-label="Menu bar" class="abs row menu glass">${menus}<span class="row cap"><button type="button" class="toggle" data-do="lane" aria-controls="lane"><span class="pulse"></span><span data-cap></span>${svg(16,`<rect x="1.750" y="2.750" width="12.500" height="10.500" rx="2.500" stroke="currentColor" stroke-width="1.500"/><path d="M10 3v10" stroke="currentColor" stroke-width="1.500"/><path data-fill d="M10 3h2a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2z" fill="currentColor"/>`,16)}</button><button type="button" class="stop" data-do="stopped" data-live>Stop</button></span>${clock}</div>
+ ${termWin("left:648px;top:322px;width:372px;height:224px")}
+ ${filesWin("left:34px;top:60px;width:598px;height:480px",`<div class="strip" data-banner></div>`)}
+ <nav class="abs row dock glass" aria-label="Dock">${dock(48,["Files","Terminal","Settings","|","Activity","Bin"])}</nav>
+ ${ask2("abs prompt",askBody)}
+ <aside class="abs lane glass" id="lane" aria-label="Tasks"><div class="scroll"><section class="card" aria-label="Tidy receipts"><h3>Tidy receipts</h3><p class="dim">Claude Code in Documents/Receipts</p>
+ <div class="past"><span class="rail"></span><ol data-steps></ol><input type="range" min="0" max="4" value="4" aria-orientation="vertical" aria-label="Look back through the steps"></div>
+ ${ask2("",askBody.replace(" Agents can't press these.",""))}
+ <div class="after" data-when="after"><b style="font-weight:600" data-status></b><p class="dim" style="margin-top:3px">Pick a step to look back. You can put the folder back to it.</p></div></section>
+ <div class="others" data-tasks>${task("Fix the tally test","Codex, 11:20","Finished. Codex used its own tools in Projects/tally, with direct access. 3 files changed.")}${task("Plan the Lisbon trip","You","2 windows in Files and 1 in Terminal.")}</div></div>
+ <form class="new"><div class="row" style="gap:8px"><label for="want">What do you want done?</label><select aria-label="Who does it"><option>Claude Code</option><option>Codex</option><option>Me</option></select></div><div class="row" style="gap:8px;margin-top:8px"><input id="want" type="text" autocomplete="off"><button>Start</button></div><p class="dim" data-off hidden>Agents are stopped until you allow them in Settings.</p></form></aside>`},
+{n:"1. Familiar, with glass",c:"d1",t:"light",p:"A floating menu bar and Dock over softly blurred wallpaper. The agent lives in the menu bar, and its questions drop down from there.",
+ html:()=>`<div role="group" aria-label="Menu bar" class="abs row menu glass">${menus}<span class="row cap"><span class="pulse"></span><span data-cap></span><button type="button" data-do="stopped" data-live>Stop</button></span>${clock}<span></span></div>
+ ${termWin("left:648px;top:322px;width:372px;height:224px")}
+ ${filesWin("left:34px;top:60px;width:598px;height:476px",`<div class="strip"><span class="pulse live"></span><span data-strip></span></div>`)}
+ <section class="abs prompt ask" data-when="waiting" role="dialog" aria-label="Approval needed"><h3>Move this file to the Bin?</h3><p>Claude Code says it is an exact copy of 2026-11-18 Tidewater Books.pdf.</p>${fileCard}${pair}${locked}</section>
+ <nav class="abs row dock glass" aria-label="Dock">${dock(48,["Files","Terminal","Settings","|","Activity","Bin"])}</nav>`},
+{n:"2. Familiar and solid",c:"d2",t:"dark",p:"Edge-to-edge bars, the Dock on the left, and a lane for agents on the right. The lane keeps its own space, so it never covers your windows.",
+ html:()=>`<div role="group" aria-label="Menu bar" class="abs row menu">${menus}${clock}</div>
+ <nav class="abs row dock" aria-label="Dock">${dock(40,["Files","Terminal","Settings"])}<span class="grow"></span>${dock(40,["Activity","Bin"])}</nav>
+ ${filesWin("left:70px;top:40px;width:654px;height:376px")}
+ ${termWin("left:70px;top:426px;width:654px;height:214px")}
+ <aside class="abs lane" aria-label="Agents"><header><div class="row" style="gap:8px"><span class="pulse live"></span><b style="font-weight:600">Claude Code</b><span class="grow"></span><button type="button" class="stopbtn" data-do="stopped" data-live>Stop</button></div><p style="margin-top:6px">Tidying Documents/Receipts</p></header>
+ <ol class="steps">${STEPS.map(s=>`<li>${done}<span>${s[1]}</span><span class="dim num">${s[0]}</span></li>`).join("")}<li><span data-last></span><span data-status></span><span class="dim num">14:52</span></li></ol>
+ <section class="ask" data-when="waiting" role="dialog" aria-label="Approval needed"><h3>Move this file to the Bin?</h3><p>Claude Code says it is an exact copy of 2026-11-18 Tidewater Books.pdf.</p>${fileCard}${pair}${locked}</section></aside>`},
+{n:"3. Organised around tasks",c:"d3",t:"light",p:"Each task keeps its own windows, and you do it yourself or hand it to an agent. Drag the timeline to see the folder as it was at any step. Apps sit in the task column, and menus move into each window.",
+ html:()=>`<aside class="abs tasks" aria-label="Tasks"><div class="time num">14:52</div><p class="dim" style="padding:4px 8px 0">Wednesday 23 December</p><h3>Tasks</h3>
+ <div class="task" aria-current="true"><strong>Tidy receipts</strong><span style="color:var(--agent-ink)"><i class="pulse live"></i><span data-short></span></span></div>
+ <div class="task"><strong>Plan the Lisbon trip</strong><span class="dim">You, 3 windows</span></div>
+ <div class="task"><strong>Back up photos</strong><span class="dim">Codex, finished 11:20</span></div>
+ <span class="grow"></span><nav class="row apps" aria-label="Apps">${dock(34,["Files","Terminal","Settings","Activity","Bin"])}</nav><div class="new"><strong style="font-weight:600">New task</strong><br><span class="dim">Say what you want done</span></div></aside>
+ ${filesWin("left:238px;top:16px;width:520px;height:426px")}
+ <section class="win" style="left:770px;top:16px;width:254px;height:426px" aria-label="Summary window"><div class="bar">${ctl}<b>Summary.txt</b><button type="button" class="menub" aria-label="Window menu">${svg(16,`<path d="M3 5h10M3 8h10M3 11h10" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/>`,16)}</button></div><div class="sum"><div data-sum><p>Receipts by month</p><dl class="num"><dt>October</dt><dd>£214.60</dd><dt>November</dt><dd>£187.35</dd><dt>December</dt><dd>£96.20</dd><dt class="tot">Total</dt><dd class="tot">£498.15</dd></dl><p class="dim" style="margin-top:14px">The copy of the Tidewater Books receipt is not counted.</p></div><p class="dim" data-nosum hidden>This file did not exist yet.</p></div></section>
+ <section class="abs line" aria-label="Timeline"><div class="past"><div class="row" style="min-height:26px"><b style="font-weight:600">What Claude Code did</b><span class="grow"></span><button type="button" class="stopbtn" data-do="stopped" data-live>Stop</button></div>
+ <div style="padding:0 40px"><input type="range" min="0" max="4" value="4" aria-label="Look back through the steps"><ol class="marks">${STEPS.map(s=>`<li><b class="num">${s[0]}</b>${s[1]}</li>`).join("")}</ol></div><p class="dim" style="margin-top:auto" data-look></p></div>
+ <div class="gate"><div class="ask" data-when="waiting" style="display:contents" role="dialog" aria-label="Approval needed"><h3>Move this file to the Bin?</h3><p>Claude Code says 2026-11-18 Tidewater Books 2.pdf is an exact copy of another receipt.</p>${pair}<p class="lock">${lock}Only you can answer this.</p></div><div data-when="after"><h3 style="font-size:16px;font-weight:600" data-status></h3><p class="dim" data-more></p></div></div></section>`}];
+
+const TEXT={
+ waiting:{strip:"Claude Code renamed 12 files and added Summary.txt",cap:"Claude Code needs you",status:"Waiting for your answer",short:"Claude Code needs you"},
+ approved:{cap:"Claude Code finished",status:"You approved. The copy is in the Bin.",short:"Claude Code, finished",more:"You can put it back from the Bin."},
+ kept:{cap:"Claude Code finished",status:"You kept the file. Nothing was moved.",short:"Claude Code, finished",more:"Claude Code has finished this task."},
+ stopped:{cap:"Claude Code stopped",status:"You stopped Claude Code. The file was kept.",short:"Stopped by you",more:"It can't do anything else until you start it again."}};
+
+// The combined design adds a step for the person's answer and one each time the folder is put back.
+const ANSWER={approved:["14:52","Moved 1 file to the Bin"],kept:["14:52","You kept the file"],stopped:["14:52","You stopped Claude Code"]};
+const stepsOf=st=>{
+ const all=[...STEPS],ph=st.dataset.phase;
+ if(st.matches(".d4")&&ANSWER[ph]) all.push(ANSWER[ph]);
+ (st.backs||[]).forEach((to,i)=>all.push(["14:"+(53+i),"You put it back to "+all[to][0],to]));
+ return all;
+};
+// A step that put the folder back looks like the step it went back to.
+const folderAt=(steps,i)=>steps[i][2]==null?i:folderAt(steps,steps[i][2]);
+function paint(st){
+ const ph=st.dataset.phase, steps=stepsOf(st), last=steps.length-1, range=st.querySelector("input[type=range]");
+ if(range){const v=range.value;range.max=last;range.value=v}
+ const look=range?+range.value:last, now=look==last, four=st.matches(".d4");
+ const at=folderAt(steps,look), backs=st.backs||[], asking=st.dataset.ask=="open";
+ const q=s=>st.querySelectorAll(s);
+ for(const k of ["cap","status","short","strip","more"]) q(`[data-${k}]`).forEach(e=>e.textContent=TEXT[ph][k]??TEXT[ph].status);
+ const shown={waiting:ph=="waiting",after:ph!="waiting",notice:ph=="waiting"&&!asking,ask:ph=="waiting"&&asking};
+ q("[data-when]").forEach(e=>e.hidden=!shown[e.dataset.when]);
+ const working=[...q("[data-working]")][0]?.dataset.working, live=ph=="waiting"||!!working;
+ q("[data-live]").forEach(e=>e.hidden=!live);
+ q("[data-last]").forEach(e=>e.innerHTML=ph=="waiting"?wait:done);
+ let rows=FILES.map((f,i)=>({n:at>=2?f[1]:f[0],s:f[2],a:i==DUP&&ph=="waiting"&&now,i})).filter(r=>!(r.i==DUP&&ph=="approved"&&(four?at>4:now)));
+ if(at>=3) rows.push({n:"Summary.txt",s:"1 KB"});
+ q("[data-files]").forEach(e=>e.innerHTML=rows.map(r=>`<li${r.a?" data-asked":""}><span>${doc(/jpg$/.test(r.n))}${r.n}</span><span class="dim num">${r.s}</span></li>`).join(""));
+ q("input[type=range]").forEach(e=>e.setAttribute("aria-valuetext",steps[look].slice(0,2).join(", ")));
+ q("[data-count]").forEach(e=>e.textContent=rows.length+" items");
+ q("[data-look]").forEach(e=>e.textContent=now?"Drag the marker to look back.":`Showing the folder at ${STEPS[look][0]}. Looking back changes nothing.`);
+ q("[data-sum]").forEach(e=>e.hidden=look<3); q("[data-nosum]").forEach(e=>e.hidden=look>=3);
+ if(!four) return;
+ st.toggleAttribute("data-busy",live);
+ // A finished task is announced in the menu bar until the lane has been open.
+ const open=st.dataset.lane=="open", off="off" in st.dataset; if(ph=="waiting")delete st.dataset.seen; else if(open)st.dataset.seen="";
+ if(ph!="waiting") q("[data-cap]")[0].textContent=working?working+" is working":off?"Agents are stopped":"seen" in st.dataset?"Tasks":TEXT[ph].cap;
+ q("[data-off]")[0].hidden=!off; q("select option").forEach(o=>o.disabled=off&&o.value!="Me"); if(off)q("select")[0].value="Me";
+ if(ph=="approved"&&folderAt(steps,last)<5) q("[data-status]")[0].textContent="You approved the move to the Bin at 14:52, then put the folder back.";
+ q(".lane")[0].inert=!open; q(".toggle")[0].setAttribute("aria-expanded",open); q("[data-fill]")[0].style.opacity=open?1:0;
+ q(".past")[0].style.setProperty("--to",look/last*100+"%");
+ q("[data-steps]")[0].innerHTML=steps.map((s,i)=>`<li data-step="${i}"${i==look?' aria-current="step"':i>look?" data-later":""}><span>${s[1]}</span><span class="dim num" style="font-weight:400">${s[0]}</span></li>`).join("");
+ const strip=q("[data-banner]")[0], btn=(d,t)=>`<button type="button" data-do="${d}">${t}</button>`;
+ strip.toggleAttribute("data-back",!now||!!backs.length);
+ strip.innerHTML=!now?`<span>Showing the folder at ${steps[look][0]}.${ph=="waiting"?" Answer or stop the task to put it back.":""}</span><span>${ph=="waiting"?"":btn("back","Put it back to this")}${btn("now","Back to now")}</span>`
+  :backs.length?`<span>You put the folder back to ${steps[backs.at(-1)][0]}.</span>${btn("undo","Undo")}`
+  :`<span class="row" style="gap:8px"><span class="pulse"></span>${TEXT.waiting.strip}</span>`;
+}
+const root=document.getElementById("app");
+root.innerHTML=DIRS.map((d,i)=>(i==1?`<h2 class="more-dirs">The three directions we started from</h2>`:"")+`<section class="dir"><header><div><h2>${d.n}</h2><p>${d.p}</p></div><div class="tools"><button type="button" data-t="theme">Dark</button><button type="button" data-t="size" aria-pressed="false">Actual size</button><button type="button" data-t="reset">Reset</button></div></header><div class="view"><div class="fit"><div class="stage ${d.c}" data-theme="${d.t}" data-phase="waiting" data-lane="open">${d.html()}</div></div></div><p role="status" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></p></section>`).join("");
+
+const shot=new URLSearchParams(location.hash.slice(1));
+document.querySelectorAll(".dir").forEach((dir,i)=>{
+ const st=dir.querySelector(".stage"),view=dir.querySelector(".view"),fit=dir.querySelector(".fit"),say=dir.querySelector("[role=status]");
+ const T=k=>dir.querySelector(`[data-t=${k}]`); let actual=false; st.backs=[];
+ const size=()=>{const k=actual||shot.has("shot")?1:Math.min(1,view.clientWidth/1040);fit.style.transform=`scale(${k})`;view.style.height=650*k+(actual?14:0)+"px"};
+ const theme=t=>{st.dataset.theme=t;T("theme").textContent=t=="dark"?"Light":"Dark"};
+ T("theme").onclick=()=>theme(st.dataset.theme=="dark"?"light":"dark");
+ T("size").onclick=e=>{actual=!actual;e.target.setAttribute("aria-pressed",actual);e.target.textContent=actual?"Fit":"Actual size";size()};
+ const range=st.querySelector("input[type=range]"),four=st.matches(".d4"),q=s=>st.querySelector(s);
+ const now=()=>{if(range){range.max=stepsOf(st).length-1;range.value=range.max}};
+ const focus=e=>e.focus({preventScroll:true});
+ T("reset").onclick=()=>{st.dataset.phase="waiting";st.dataset.lane="open";st.backs=[];delete st.dataset.ask;delete st.dataset.off;if(four)q("form").reset();st.querySelectorAll("[data-mine]").forEach(e=>e.remove());now();paint(st)};
+ // The lane's controls cannot take focus while it is hidden, so its button does.
+ const home=()=>focus(st.dataset.lane=="open"?range:q(".toggle"));
+ const part=n=>q((st.dataset.lane=="open"?".lane ":".prompt")+`[data-when=${n}]`);
+ const act={
+  ask(){st.dataset.ask="open";paint(st);focus(part("ask"));return ""},
+  later(){delete st.dataset.ask;paint(st);focus(part("notice").querySelector("button"));return "The question is still waiting"},
+  lane(){delete st.dataset.ask;st.dataset.lane=st.dataset.lane=="open"?"hidden":"open";paint(st);focus(q(".toggle"));return st.dataset.lane=="open"?"Tasks shown":"Tasks hidden"},
+  now(){now();paint(st);home();return "Showing the folder as it is now"},
+  back(){st.backs.push(+range.value);now();paint(st);focus(q("[data-do=undo]"));return q("[data-banner]").textContent},
+  undo(){st.backs.pop();now();paint(st);home();return "Undone. The folder is as it was before"}};
+ st.addEventListener("click",e=>{
+  const step=e.target.closest("[data-step]"); if(step){range.value=step.dataset.step;paint(st);return}
+  const b=e.target.closest("[data-do]");if(!b)return; const what=b.dataset.do;
+  if(act[what]){say.textContent=act[what]();return}
+  const waiting=st.dataset.phase=="waiting"; if(waiting)st.dataset.phase=what; delete st.dataset.ask;
+  if(what=="stopped")st.dataset.off="";
+  if(what=="stopped")st.querySelectorAll("[data-working]").forEach(d=>{delete d.dataset.working;d.querySelector("span").textContent="Stopped by you"});
+  now();paint(st);say.textContent=waiting?TEXT[what].status:"You stopped every agent.";
+  four?home():focus(T("reset"))});
+ st.addEventListener("input",e=>{if(e.target==range)paint(st)});
+ if(four){
+  range.addEventListener("keydown",e=>{const by={ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1}[e.key];if(!by)return;e.preventDefault();range.value=+range.value+by;paint(st)});
+  st.addEventListener("keydown",e=>{
+   const box=e.target.closest("[data-when=ask]");
+   if(e.key=="Escape"){if(box)say.textContent=act.later();else if(e.target.closest(".lane"))say.textContent=act.lane()}
+   if(e.key!="Tab"||!box)return;
+   // The open question holds the keyboard until it is answered or closed.
+   const b=[...box.querySelectorAll("button")],i=b.indexOf(e.target),n=b.length;
+   e.preventDefault();focus(b[i<0?(e.shiftKey?n-1:0):(i+(e.shiftKey?n-1:1))%n])});
+  q("form").addEventListener("submit",e=>{
+   e.preventDefault(); const f=q("#want"),who=q("select").value,t=f.value.trim(); if(!t||(who!="Me"&&"off" in st.dataset)){focus(f);return}
+   const d=document.createElement("div"); d.innerHTML=task("","",""); const n=d.firstChild; n.dataset.mine="";
+   n.querySelector("b").textContent=t; n.querySelector("span").textContent=who=="Me"?"You":who+", working";
+   n.querySelector("p").textContent=who=="Me"?"No windows yet.":"Started just now. It will ask if it needs a folder or an app.";
+   if(who!="Me")n.dataset.working=who;
+   q("[data-tasks]").prepend(n); f.value=""; paint(st); say.textContent=`Started: ${t}`});
+ }
+ theme(shot.get("theme")||st.dataset.theme); if(Object.hasOwn(TEXT,shot.get("phase")))st.dataset.phase=shot.get("phase");
+ if(shot.has("lane"))st.dataset.lane=shot.get("lane")=="hidden"?"hidden":"open";
+ if(four&&shot.get("ask")=="open")st.dataset.ask="open"; if(four&&st.dataset.phase=="stopped")st.dataset.off="";
+ if(range){now();if(shot.has("look"))range.value=shot.get("look")}
+ if(shot.get("shot")==i)dir.classList.add("on");
+ paint(st); size(); new ResizeObserver(size).observe(view);
+});
+if(shot.has("shot"))document.body.classList.add("shot");
+</script>
+</html>

@@ -1,0 +1,52 @@
+# Tickets
+
+One ticket is one working session. Finished tickets move to [completed](completed/). Numbers show when a ticket was written, not the order of work. The second column gives the order.
+
+## Desktop, first milestone
+
+| Ticket | Needs |
+| --- | --- |
+| [001: Build the virtual machine](001-build-the-virtual-machine.md) | nothing |
+| [002: Test Blood graphics in the virtual machine](completed/002-test-blood-graphics-in-the-virtual-machine.md) | finished |
+| [003: Choose the visual direction](completed/003-choose-the-visual-direction.md) | finished |
+| [004: Add design tokens and shared controls](004-add-design-tokens-and-shared-controls.md) | 001, 002, 003 |
+| [005: Build the menu bar](005-build-the-menu-bar.md) | 004 |
+| [006: Build the Dock and wallpaper](006-build-the-dock-and-wallpaper.md) | 004 |
+| [007: Build the Files browser](007-build-the-files-browser.md) | 024 |
+| [008: Build Terminal](008-build-terminal.md) | 012, 024 |
+| [009: Build Settings](009-build-settings.md) | 024 |
+| [010: Start the control service](010-start-the-control-service.md) | 012 |
+| [011: Add actions for the built-in apps](011-add-actions-for-the-built-in-apps.md) | 008, 022, 025 |
+| [012: Isolate agent accounts](012-isolate-agent-accounts.md) | 001 |
+| [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
+| [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
+| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031 |
+| [016: Run checks automatically](016-run-checks-automatically.md) | 001 |
+| [017: Test malformed input to the control service](017-test-malformed-input-to-the-control-service.md) | 010 |
+| [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
+| [019: Limit agents' network access](019-limit-agents-network-access.md) | 012 |
+| [020: Add grants and file actions](020-add-grants-and-file-actions.md) | 010, 023 |
+| [021: Build the activity view](021-build-the-activity-view.md) | 014 |
+| [022: Carry out approved actions](022-carry-out-approved-actions.md) | 013, 014, 020, 027 |
+| [023: Add file changes to Files](023-add-file-changes-to-files.md) | 007 |
+| [024: Let agents see their own windows](024-let-agents-see-their-own-windows.md) | 004, 010 |
+| [025: Add agent and network settings](025-add-agent-and-network-settings.md) | 009, 019, 020 |
+| [026: Add Stop](026-add-stop.md) | 014, 022, 025 |
+| [027: Build the agent lane](027-build-the-agent-lane.md) | 013, 014, 025 |
+| [028: Prepare a folder for direct access](028-prepare-a-folder-for-direct-access.md) | 020 |
+| [029: Add the timeline](029-add-the-timeline.md) | 027, 031 |
+| [030: Take and restore snapshots](030-take-and-restore-snapshots.md) | 014, 028 |
+| [031: Give and take away direct access](031-give-and-take-away-direct-access.md) | 019, 025, 026, 030 |
+
+Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
+
+## Kernel, second milestone
+
+| Ticket | Needs |
+| --- | --- |
+| [101: Boot to a serial message](101-boot-to-a-serial-message.md) | nothing |
+| [102: Run Blood code in the kernel](102-run-blood-code-in-the-kernel.md) | 101 |
+| [103: Handle memory, exceptions and the timer](103-handle-memory-exceptions-and-the-timer.md) | 102 |
+| [104: Run one Blood program in user mode](104-run-one-blood-program-in-user-mode.md) | 103 |
+
+The virtual machine (001) and the first kernel ticket (101) can start straight away.

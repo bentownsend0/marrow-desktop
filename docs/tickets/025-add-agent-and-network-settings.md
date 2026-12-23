@@ -1,0 +1,24 @@
+# 025: Add agent and network settings
+
+Track: Desktop  
+Needs: 009, 019, 020  
+Reviews: Code, security, design, accessibility, owner
+
+## Why
+
+The person decides which agents exist and what each one can reach.
+
+## Do
+
+- Add or remove an agent, and add an outside agent's key.
+- Create, change and remove grants for apps and folders.
+- Add and remove network addresses for each agent, one at a time or as the ready-made list for coding, or allow any website. Say that the code hosts in the list accept uploads, so an agent could publish what it has read. Warn that any website removes the limit altogether.
+- State on the grant screen where granted content goes and that the agent uses the person's plan with its provider.
+
+## Done when
+
+- [ ] Using only Settings, the person can add an agent, grant it an app and a folder, and allow an address. A request that was refused before then works.
+- [ ] Changing or removing a grant or an address takes effect on the next request.
+- [ ] All of it survives a restart.
+- [ ] Settings refuses a folder that [ADR 0005](../adr/0005-agent-permissions.md) does not allow, and says why.
+- [ ] Everything works from the keyboard, with a visible focus ring.

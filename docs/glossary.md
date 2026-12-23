@@ -1,0 +1,40 @@
+# Glossary
+
+One line per term. Use these names in code, tickets, specs and interface text.
+
+| Term | Meaning | Avoid |
+| --- | --- | --- |
+| Marrow | This operating system. A working name. | the distro, the shell |
+| Desktop | Everything a person sees and uses: menu bar, Dock, windows and the built-in apps. | shell, DE, GUI |
+| Base | The Linux system under the desktop: kernel, drivers, services and packages. | host, backend |
+| Compositor | The program that puts windows on the screen and routes keyboard and pointer input. | window manager, display server |
+| Panel | A desktop surface fixed to a screen edge, such as the menu bar or the Dock. | widget, bar |
+| Built-in app | An app that ships with Marrow and is written in Blood: Files, Terminal or Settings. | system app, core app |
+| Agent lane | The panel that slides in from the right and lists tasks. It hides when not needed. | sidebar, notification center, drawer |
+| Task | Something the person wants done, with its windows, files and timeline kept together. The control service files every request under one. An outside agent gets one task per connection. | job, project, session |
+| Timeline | The steps of one task, which the person can drag through to see the folder as it was. | history, scrubber |
+| Snapshot | A read-only copy of a folder at one moment, used by the timeline and to put files back. | backup, checkpoint |
+| Volume | A folder with storage of its own, so that Marrow can take a snapshot of it. Every folder with direct access is one. | subvolume, partition, disk |
+| Kept version | The copy of a file from before an agent changed it through Marrow. | backup, revision |
+| Mark | The sign on a file that an agent wrote or could have written. Files previews a marked file and never runs it. | tag, quarantine, taint |
+| Person | The human using the computer. Interface text says "you". | user, operator, human |
+| Agent | A program that uses Marrow on a person's behalf, such as Claude Code or Codex. | assistant, bot, AI |
+| Outside agent | An agent running on another machine and connecting in. | remote agent, external client |
+| Installed agent | An agent running on the Marrow machine. | local agent, built-in agent |
+| Agent account | The separate, unprivileged system account that one agent runs under. | sandbox user, service user |
+| Workspace | The private folder of an agent account, where that agent can work freely. | sandbox, scratch folder |
+| Control service | The program that checks and carries out everything an agent asks for. It runs as the person. | bridge, daemon, MCP server |
+| Message reader | The program that parses what one agent connection sends and passes it to the control service. It can touch nothing else. | parser, front end |
+| Bridge | The small program that carries MCP messages from an agent to the message reader. It makes no decisions. | proxy, gateway |
+| Screen tree | The structured description of what is on screen: windows, controls, labels, values and positions. | a11y tree, DOM, snapshot |
+| Action | A named thing an agent can ask the control service to do, such as `files.move`. | command, tool, intent |
+| Grant | A person's permission for one agent to use one app or folder. | scope, capability, allow rule |
+| Direct access | A folder grant that lets an agent use its own tools on the folder. Without it, the agent goes through Marrow. | full access, raw access, bypass |
+| Approval | A person's answer to one request for a sensitive action. It covers that request only. | consent, confirmation |
+| Notice | The one line that says an agent is waiting for an answer. Its Review button opens the approval prompt. | toast, alert, banner |
+| Approval prompt | The window that asks for an approval. Agents cannot see into it or answer it. | dialog, permission popup |
+| Sensitive action | An action through Marrow that needs an approval because of what it would do: delete, send, install, spend or change permissions. In a folder with direct access, deleting does not ask. | dangerous action, privileged action |
+| Activity log | The record of every request an agent made and what happened. | audit trail, history |
+| Activity view | The window that shows the activity log to the person. | log viewer, monitor |
+| Stop | The one shortcut and button that halts all agents at once. | kill switch, pause |
+| Kernel track | The research work on a kernel written in Blood. It is separate from the desktop. | MarrowOS, phase 2 |

@@ -1,0 +1,7 @@
+/// Graphics probe. Copy this folder to apps/probe in a Blood source checkout.
+Package {
+    name: "probe"
+    src: "."
+    entry: "probe.main"
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}
