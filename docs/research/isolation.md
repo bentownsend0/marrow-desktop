@@ -1,8 +1,8 @@
 # Isolation test
 
-Date: 2026-12-23. Debian 13 on arm64 in a Lima virtual machine, kernel 6.12, systemd 257.
+Date: 2026-12-23. Debian 13 on arm64 in the virtual machine from ticket 001, kernel 6.12, systemd 257. Run `make isolation` to repeat all three scripts. It takes about 45 seconds.
 
-We asked what a second Linux account can reach before any of our own code exists. The [first script](isolation/probe.sh) repeats the test in a throwaway virtual machine. It needs the full kernel, because the cloud kernel has no virtual input device to attack.
+We asked what a second Linux account can reach before any of our own code exists. The [first script](isolation/probe.sh) repeats the test. It needs the full kernel, because the cloud kernel has no virtual input device to attack.
 
 Every refusal is paired with a case that must work, such as the same command from the person's account. It must also fail for the reason we expect, such as "Permission denied". A command that cannot start, runs out of time or gives no answer counts as a broken test. Each script stops with an error at the first answer it does not expect.
 
@@ -27,6 +27,7 @@ Ending the control group stopped four processes, two of them detached from their
 - **Background services escape Stop.** Debian lets any account ask for a service manager of its own. It runs outside the agents' control group, so ending that group misses it. Refuse every such request from agent accounts, and have Stop end everything an agent account runs, wherever it runs.
 - Domain lookups go around the firewall. They reach the internet through systemd's resolver, whose local socket is open to every account. Data can be hidden in the names looked up, so agents must not reach that socket.
 - Process lists show other programs' names and arguments, which can include file names. Hide them from agents.
+- Debian's labwc always opens an X11 socket that every account can reach, and there is no setting to turn it off. Our machine builds the same version without X11. The price is that programs which only support X11 do not run.
 
 ## Direct access to one folder
 

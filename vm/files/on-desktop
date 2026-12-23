@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs a command as the person, on their desktop. For the development account, which has administrator rights.
+# usage: on-desktop COMMAND [ARGUMENTS]
+exec sudo -u person env "XDG_RUNTIME_DIR=/run/user/$(id -u person)" WAYLAND_DISPLAY=wayland-0 "$@"

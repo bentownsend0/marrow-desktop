@@ -51,7 +51,7 @@ labwc draws the title bar in both pictures. A Blood app cannot put its own contr
 1. **The interface package does not build as a dependency on Linux.** The compiler blocks inline assembly in downloaded packages, and `pkg/ui/linux` uses it to name the libraries it links. It does build inside a Blood source checkout. [ADR 0006](../adr/0006-pin-blood.md) covers what we do about it.
 2. **Menu bar panels are not in release 0.0.19.** `Window.open_layer` is on the main branch only.
 3. **Translucent panels are too bright.** Blood applies transparency in linear light, and the compositor expects it in encoded colour. A 72% panel of `#F5F6F7` over black should be `#B0B1B2` and shows as `#D4D5D6`. Fully transparent and fully opaque panels are correct. The same happens at the smooth edge of a round corner: over light grey, the half-covered points around the lane show as pure white.
-4. **Debian's arm64 system headers trip the package check.** Debian links `/usr/include/aarch64-linux-gnu/asm` to files elsewhere, and Blood refuses links that leave their folder. I replaced the links with copies in the test VM. Building inside the source checkout may not need this, and I did not test it without.
+4. **Debian's arm64 system headers trip the package check, but not for us.** Debian links `/usr/include/aarch64-linux-gnu/asm` to files elsewhere, and Blood refuses links that leave their folder. Programs built inside the source checkout, which is how we build, are not affected.
 
 ## Kernel
 
@@ -71,18 +71,10 @@ I recommend staying on the CPU for now and looking again after ticket 006, when 
 
 ## Run it again
 
-The VM is Debian 13 on arm64 with the full `linux-image-arm64` kernel, 6 CPUs and 6 GB of memory, labwc 0.8.3, wgpu-native 29.0.1.1 and Mesa's CPU Vulkan driver. The compiler was Blood 0.0.19, and the source was commit `c9f973978cd4bfaecde39e97956227a6da820960`.
-
-In a Blood source checkout, make `apps/probe` with [main.blood](graphics/main.blood) and [package.blood](graphics/package.blood), then build it:
+The virtual machine from ticket 001 is Debian 13 on arm64 with the full `linux-image-arm64` kernel, 6 CPUs and 6 GB of memory, labwc 0.8.3, Mesa's CPU Vulkan driver, and the wgpu-native and Blood versions in [pins.env](../../vm/pins.env). With it running:
 
 ```bash
-BLOOD_CC=clang-19 blood build --dev probe.main -o probe
+make graphics
 ```
 
-Copy `probe` into this repository's folder in the VM, and run:
-
-```bash
-bash docs/research/graphics/measure.sh ./probe ./out
-```
-
-[measure.sh](graphics/measure.sh) counts the frames each program sends to labwc, reads the CPU use of every program over the same four seconds, and saves a picture of each case. It takes about a minute, or six seconds with `layout` at the end, which checks only the layout. It stops with an error if a case draws nothing, the screen does not change size, or the lane is in the wrong place, looks different while it moves, or disturbs anything outside it. Run it three times with nothing else running before you compare two cases.
+This builds the test program from [main.blood](graphics/main.blood) and runs [measure.sh](graphics/measure.sh), which counts the frames each program sends to labwc, reads the CPU use of every program over the same four seconds, and saves a picture of each case. It takes about a minute, or six seconds with `make graphics ONLY=layout`, which checks only the layout. It stops with an error if a case draws nothing, the screen does not change size, or the lane is in the wrong place, looks different while it moves, or disturbs anything outside it. Run it three times with nothing else running before you compare two cases.

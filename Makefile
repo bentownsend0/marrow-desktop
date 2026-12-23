@@ -1,0 +1,35 @@
+# Runs on the Mac and needs Lima 2.2 or later. Everything else happens inside the virtual machine.
+VM ?= marrow
+APP ?= docs/research/graphics
+ARGS ?= window
+SHOT ?= build/desktop.png
+IN := limactl shell --workdir / $(VM)
+# Sends a folder without the Mac's account names or extended attributes.
+SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
+
+.PHONY: vm run shot vm-check isolation graphics
+.DELETE_ON_ERROR:
+
+vm: ## Build the virtual machine, or bring it up to date
+	vm/build.sh '$(VM)'
+
+run: ## Build the program in APP and start it on the desktop with ARGS. Only for code you trust, because it runs as the person
+	$(SEND) '$(APP)' . | $(IN) marrow-run $(ARGS)
+
+shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine
+	@vm/shot.sh '$(VM)' '$(SHOT)'
+
+vm-check: ## Check the virtual machine against ticket 001
+	vm/check.sh '$(VM)'
+
+isolation: ## Run the tests from docs/research/isolation.md in the virtual machine
+	$(IN) sudo bash -s -- person < docs/research/isolation/probe.sh
+	$(IN) bash -s < docs/research/isolation/direct.sh
+	$(IN) sudo systemd-run --quiet --wait --pipe --collect --uid=person -p PAMName=login \
+	  bash -s /home/person < docs/research/isolation/swap.sh
+
+graphics: ## Run the tests from docs/research/graphics.md in the virtual machine, or only the layout with ONLY=layout. Pictures end up in /var/lib/marrow-graphics there
+	@$(MAKE) --no-print-directory run APP=docs/research/graphics ARGS=bar
+	@$(IN) on-desktop systemctl --user stop marrow-probe
+	$(IN) sudo systemd-run --quiet --wait --pipe --collect -p DynamicUser=yes -p StateDirectory=marrow-graphics \
+	  bash -s /opt/marrow/bin/probe /var/lib/marrow-graphics $(ONLY) < docs/research/graphics/measure.sh

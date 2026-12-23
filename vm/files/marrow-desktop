@@ -1,0 +1,6 @@
+#!/bin/sh
+# Starts the compositor. Uses a screen if the machine has one and a made-up one if not.
+cd || exit
+if ! ls /dev/dri/card* >/dev/null 2>&1; then export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1; fi
+[ -e /dev/dri/renderD128 ] || export WLR_RENDERER=pixman
+exec /usr/local/bin/labwc -C /etc/marrow/labwc

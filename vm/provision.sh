@@ -1,0 +1,102 @@
+#!/bin/bash
+# Turns a fresh Debian machine into the Marrow machine. `make vm` runs it as root inside the machine.
+# It is safe to run again. If it leaves /run/marrow-restart behind, restart the machine and run it once more.
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 line $LINENO: $BASH_COMMAND" >&2' ERR
+cd "$(dirname "$0")"; . ./pins.env
+export DEBIAN_FRONTEND=noninteractive
+tmp=$(mktemp -d /var/tmp/marrow.XXXXXX); trap 'rm -rf "${tmp:?}"' EXIT
+
+echo "== Packages, from Debian's archive as it was on ${DEBIAN_SNAPSHOT%T*}"
+source_for() { # ARCHIVE SUITES
+  printf 'Types: deb deb-src\nURIs: https://snapshot.debian.org/archive/%s/%s/\nSuites: %s\nComponents: main\n' "$1" "$DEBIAN_SNAPSHOT" "$2"
+  printf 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\nCheck-Valid-Until: no\n\n'
+}
+{ source_for debian "trixie trixie-updates"; source_for debian-security trixie-security; } > "$tmp/marrow.sources"
+mkdir -p /var/lib/marrow "$tmp/sources"; mv "$tmp/marrow.sources" "$tmp/sources/"; have=$(cat /var/lib/marrow/packages 2>/dev/null || true)
+if [[ $have > $DEBIAN_SNAPSHOT ]]; then echo "This machine has newer packages, from $have. Make a new one to go back." >&2; exit 1; fi
+if [ "$have" != "$DEBIAN_SNAPSHOT" ] || ! cmp -s "$tmp/sources/marrow.sources" /etc/apt/sources.list.d/marrow.sources; then
+  # The new file takes its place only after a complete download, so a run that failed here tries again next time.
+  apt-get update -qq -o APT::Update::Error-Mode=any -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$tmp/sources"
+  rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+  install -m 644 "$tmp/sources/marrow.sources" /etc/apt/sources.list.d/
+  echo "$DEBIAN_SNAPSHOT" > /var/lib/marrow/packages
+fi
+# Debian's service drops all firewall rules when it stops, and an upgrade restarts it. Here they stay until new ones load.
+install -D -m 644 files/nftables-keep.conf /etc/systemd/system/nftables.service.d/marrow.conf; systemctl daemon-reload
+apt-get full-upgrade -qq -y >/dev/null
+apt-get install -qq -y --no-install-recommends >/dev/null \
+  linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session \
+  grim wlr-randr wtype mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
+  clang-19 lld-19 llvm-19 git make pkg-config unzip curl ca-certificates \
+  libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev
+if [[ $(uname -r) == *cloud* ]]; then
+  # Debian's cloud kernel has no graphics, virtual input device or Btrfs.
+  echo "linux-base linux-base/removing-running-kernel boolean false" | debconf-set-selections
+  apt-get purge -qq -y 'linux-image*cloud*' >/dev/null
+  touch /run/marrow-restart; exit 0
+fi
+
+echo "== Accounts"
+# The person's home is on Btrfs, so that later work can take snapshots of it.
+if ! mountpoint -q /home; then
+  [ -e /var/lib/marrow/home.img ] || { fallocate -l 8G "$tmp/home.img"; mkfs.btrfs -q "$tmp/home.img"; mv "$tmp/home.img" /var/lib/marrow/; }
+  chmod 600 /var/lib/marrow/home.img
+  grep -q ' /home ' /etc/fstab || echo "/var/lib/marrow/home.img /home btrfs loop,nosuid,nodev 0 0" >> /etc/fstab
+  systemctl daemon-reload; mount /home
+fi
+id person >/dev/null 2>&1 || useradd --no-create-home --shell /bin/bash person
+if ! [ -e /home/person ]; then   # It gets its name last, so an interrupted run never leaves half a home there.
+  [ ! -e /home/.new ] || btrfs -q subvolume delete /home/.new
+  btrfs -q subvolume create /home/.new; cp -a /etc/skel/. /home/.new; chown -R person: /home/.new; chmod 700 /home/.new
+  mv -T /home/.new /home/person
+fi
+install -m 644 files/sshd.conf /etc/ssh/sshd_config.d/00-marrow.conf
+sshd -t; systemctl reload ssh
+nft --check --file files/nftables.conf   # stops here if it has a mistake, with the old rules still on
+install -m 644 files/nftables.conf /etc/nftables.conf
+systemctl enable -q nftables; systemctl reload-or-restart nftables
+
+echo "== Blood $BLOOD_VERSION and wgpu-native"
+blood=/opt/blood-$BLOOD_VERSION-$BLOOD_SHA256   # another checksum means another folder
+if ! [ -e "$blood" ]; then
+  ./fetch.sh "$BLOOD_URL" "$BLOOD_SHA256" "$tmp/blood.tar.gz"
+  mkdir "$tmp/blood"; tar -xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --no-same-owner; chmod 755 "$tmp/blood"; mv "$tmp/blood" "$blood"
+fi
+ln -sfn "$blood/blood" /usr/local/bin/blood
+if [ "$(cat /usr/local/lib/wgpu.sha256 2>/dev/null)" != "$WGPU_SHA256" ]; then
+  ./fetch.sh "$WGPU_URL" "$WGPU_SHA256" "$tmp/wgpu.zip"
+  unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
+  install -m 644 "$tmp/wgpu/lib/libwgpu_native.so" /usr/local/lib/
+  install -D -m 644 -t /usr/local/include/webgpu "$tmp"/wgpu/include/webgpu/*.h
+  ldconfig; echo "$WGPU_SHA256" > /usr/local/lib/wgpu.sha256
+fi
+runuser -u dev -- bash -euo pipefail -c '
+  mkdir -p ~/blood; cd ~/blood; [ -d .git ] || git init -q
+  git cat-file -e "$2^{commit}" 2>/dev/null || git fetch -q --depth 1 "$1" "$2"
+  git -c advice.detachedHead=false checkout -q --force "$2"
+  [ "$(git rev-parse HEAD)" = "$2" ]' - "$BLOOD_SOURCE_URL" "$BLOOD_SOURCE_COMMIT"
+
+echo "== Desktop"
+# Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11.
+if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$DEBIAN_SNAPSHOT" ]; then
+  apt-get build-dep -qq -y --no-install-recommends labwc >/dev/null
+  mkdir "$tmp/labwc"; chown _apt "$tmp/labwc"; chmod 711 "$tmp"
+  (cd "$tmp/labwc"; apt-get source -qq labwc >/dev/null; cd labwc-*/
+   eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"
+   meson setup build --prefix=/usr/local --buildtype=plain --wrap-mode=nofallback -Dxwayland=disabled >/dev/null; meson install -C build >/dev/null)
+  echo "$DEBIAN_SNAPSHOT" > /usr/local/lib/labwc.snapshot
+fi
+install -m 755 files/marrow-run files/on-desktop /usr/local/bin/
+install -D -m 755 files/marrow-desktop /usr/local/libexec/marrow-desktop
+install -D -m 644 -t /etc/marrow/labwc files/labwc/*
+install -m 644 files/marrow-desktop.service /etc/systemd/system/
+systemctl daemon-reload; systemctl mask -q --now getty@tty1.service
+systemctl enable -q marrow-desktop.service
+# A restart closes every open program, so only do it when something changed.
+desktop=$(cat files/labwc/* files/marrow-desktop files/marrow-desktop.service /usr/local/bin/labwc /var/lib/marrow/packages | sha256sum)
+if [ "$(cat /var/lib/marrow/desktop 2>/dev/null)" != "$desktop" ]; then
+  systemctl restart marrow-desktop.service; echo "$desktop" > /var/lib/marrow/desktop
+else systemctl start marrow-desktop.service; fi
+for _ in $(seq 100); do on-desktop wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+on-desktop wlr-randr

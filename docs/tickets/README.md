@@ -6,7 +6,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 
 | Ticket | Needs |
 | --- | --- |
-| [001: Build the virtual machine](001-build-the-virtual-machine.md) | nothing |
+| [001: Build the virtual machine](completed/001-build-the-virtual-machine.md) | finished |
 | [002: Test Blood graphics in the virtual machine](completed/002-test-blood-graphics-in-the-virtual-machine.md) | finished |
 | [003: Choose the visual direction](completed/003-choose-the-visual-direction.md) | finished |
 | [004: Add design tokens and shared controls](004-add-design-tokens-and-shared-controls.md) | 001, 002, 003 |
@@ -49,4 +49,4 @@ Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 | [103: Handle memory, exceptions and the timer](103-handle-memory-exceptions-and-the-timer.md) | 102 |
 | [104: Run one Blood program in user mode](104-run-one-blood-program-in-user-mode.md) | 103 |
 
-The virtual machine (001) and the first kernel ticket (101) can start straight away.
+The first kernel ticket (101) can start straight away.

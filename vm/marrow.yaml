@@ -1,0 +1,22 @@
+# The virtual machine, for Lima 2.2 or later. `make vm` starts it and runs provision.sh inside.
+minimumLimaVersion: 2.2.0
+vmType: vz
+images:
+- location: https://cloud.debian.org/images/cloud/trixie/20261001-2618/debian-13-genericcloud-arm64-20261001-2618.qcow2
+  arch: aarch64
+  digest: sha512:d8470b8c6c38fead046c794b5800a5a7b96672d5bcf543cc230ceb0c4b8ace05ed341a0c8928045422243fde26b2f1f2f58e99244c65709ffda2e3d4b674dd5a
+cpus: 6
+memory: 6GiB
+disk: 30GiB
+
+# Nothing is shared with the Mac: no folders, ports, helper program, keys or SSH agent.
+plain: true
+mounts: []
+containerd: { system: false, user: false }
+ssh: { loadDotSSHPubKeys: false, forwardAgent: false, forwardX11: false }
+# Lima copies the Mac's proxy settings into the machine, passwords included. These empty values replace them.
+propagateProxyEnv: false
+env: { http_proxy: "", https_proxy: "", ftp_proxy: "", no_proxy: "" }
+
+# The development account. The person's account is separate and has no administrator rights.
+user: { name: dev, comment: Development, uid: 1001, home: /var/lib/dev }

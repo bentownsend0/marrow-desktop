@@ -195,11 +195,12 @@ step() { # HOW. Sets $code to how the unit ended. The person's programs must go 
   sleep .3; [ "$(cat old/f)" -gt "$(cat at)" ] || fail "$1: the person's programs did not go on"
 }
 rm -f old; mkdir old; echo 0 > old/f; echo held > old/held; cp -a old copy; first=$(old)
-start saver "$T" 'i=0; while :; do i=$((i+1)); echo $i > old/.save; mv old/.save old/f; done'
+# It writes beside the folder and not in it, because it can be paused while it writes and would then be found itself.
+start saver "$T" 'i=0; while :; do i=$((i+1)); echo $i > next; mv next old/f; done'
 for how in "in the folder:$T/old:exec sleep 60" "with a file of it open:/:exec sleep 60 3<'$T/old/held'"; do
   start inside "$(cut -d: -f2 <<< "$how")" "$(cut -d: -f3 <<< "$how")"; sleep .3; step go
   [ "$code" = 3 ] || fail "a program ${how%%:*}: the unit ended with $code"
-  [ "$(cat found)" = sleep ] || fail "a program ${how%%:*} was not found"
+  [ "$(cat found)" = sleep ] || fail "a program ${how%%:*}: found $(xargs < found)"
   [ "$(old)" = "$first" ] || fail "it swapped with a program ${how%%:*}"
   systemctl --user stop swaptest-inside; echo "a program ${how%%:*} is found, and the folder is left alone: yes"
 done

@@ -1,0 +1,20 @@
+#!/bin/bash
+# Builds a Blood program inside the pinned Blood source and starts it on the desktop (ADR 0006).
+# The program's folder arrives as a tar on standard input. `make run` sends it.
+# usage: marrow-run [PROGRAM ARGUMENTS] < folder.tar
+set -euo pipefail
+fail() { echo "FAILED: $*" >&2; exit 1; }
+source=~/blood; new=$(mktemp -d ~/run.XXXXXX); trap 'rm -rf "${new:?}"' EXIT
+tar -x -C "$new" --no-same-owner
+name=$(sed -n 's/^ *name: "\([a-z][a-z0-9_]*\)"$/\1/p' "$new/package.blood" | head -1)
+entry=$(sed -n 's/^ *entry: "\([a-z][a-z0-9_.]*\)"$/\1/p' "$new/package.blood" | head -1)
+[ -n "$name" ] && [ -n "$entry" ] || fail "package.blood needs a name and an entry"
+if git -C "$source" cat-file -e "HEAD:apps/$name" 2>/dev/null; then fail "Blood already has a program called $name"; fi
+rm -rf "${source:?}/apps/$name"; mv "$new" "$source/apps/$name"; mkdir -p ~/build
+cd "$source"; BLOOD_CC=clang-19 blood build --dev "$entry" -o ~/build/"$name"
+on-desktop systemctl --user stop "marrow-$name.service" 2>/dev/null || true
+sudo install -D ~/build/"$name" "/opt/marrow/bin/$name"
+on-desktop systemd-run --user --quiet --collect --unit="marrow-$name" -E WAYLAND_DISPLAY=wayland-0 "/opt/marrow/bin/$name" "$@"
+sleep 1
+on-desktop systemctl --user --quiet is-active "marrow-$name.service" || { sudo journalctl -q -n 20 "_SYSTEMD_USER_UNIT=marrow-$name.service"; fail "$name stopped straight away"; }
+echo "$name is running on the desktop."
