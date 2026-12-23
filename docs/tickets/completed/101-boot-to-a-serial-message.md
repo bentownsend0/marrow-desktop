@@ -16,4 +16,4 @@ It proves the toolchain and the boot layer.
 
 ## Done when
 
-- [ ] The test boots QEMU, reads the line and exits by itself.
+- [x] The test boots QEMU, reads the line and exits by itself.

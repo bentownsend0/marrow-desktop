@@ -7,7 +7,7 @@ IN := limactl shell --workdir / $(VM)
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run shot vm-check isolation graphics
+.PHONY: vm run shot vm-check isolation graphics kernel
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
@@ -21,6 +21,10 @@ shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual 
 
 vm-check: ## Check the virtual machine against ticket 001
 	vm/check.sh '$(VM)'
+
+# Each run gets a new folder in /tmp, which is in memory and empty after a restart.
+kernel: ## Build the kernel and test it in QEMU, inside the virtual machine
+	$(SEND) kernel --exclude build . | $(IN) sh -ec 'cd "$$(mktemp -d /tmp/kernel.XXXXXX)"; tar -x; make -s test'
 
 isolation: ## Run the tests from docs/research/isolation.md in the virtual machine
 	$(IN) sudo bash -s -- person < docs/research/isolation/probe.sh

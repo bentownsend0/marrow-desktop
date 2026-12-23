@@ -17,6 +17,7 @@ Marrow is a desktop operating system written in Blood that people and agents can
 - Do not use Apple's icons, fonts, sounds, wallpapers or product names.
 - Do not install anything on the development Mac without asking the owner. Install inside the virtual machine freely.
 - After a change in `vm/`, run `make vm` and `make vm-check`.
+- After a change in `kernel/`, run `make kernel`.
 
 ## Reviews
 

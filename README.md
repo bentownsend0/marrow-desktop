@@ -20,4 +20,4 @@ make shot      # save a picture of the desktop to build/desktop.png
 make vm-check  # check that the machine is set up and closed off as intended
 ```
 
-`make isolation` and `make graphics` repeat the [isolation](docs/research/isolation.md) and [graphics](docs/research/graphics.md) tests.
+`make kernel` builds the experimental kernel and boots it in QEMU inside the virtual machine. `make isolation` and `make graphics` repeat the [isolation](docs/research/isolation.md) and [graphics](docs/research/graphics.md) tests.
