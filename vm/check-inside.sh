@@ -35,14 +35,16 @@ cmp "$tmp/sshd_config" /etc/ssh/sshd_config || fail "/etc/ssh/sshd_config is not
 [ "$(ls -A /etc/ssh/sshd_config.d)" = 00-marrow.conf ] && sudo cmp /var/lib/marrow/vm/files/sshd.conf /etc/ssh/sshd_config.d/00-marrow.conf || fail "there are other SSH settings"
 why=$(sudo dpkg -V openssh-server) && [ -z "$why" ] || fail "the SSH server's own files were changed: $why"
 for user in dev person; do sudo sshd -T -C "user=$user,host=x,addr=127.0.0.1"; done > "$tmp/sshd"
-for line in "allowusers dev" "authenticationmethods publickey" "passwordauthentication no" "permitrootlogin no" "disableforwarding yes" \
+for line in "allowgroups dev" "allowgroups agents" "authenticationmethods publickey" "passwordauthentication no" "permitrootlogin no" "disableforwarding yes" \
   "authorizedkeysfile .ssh/authorized_keys" "authorizedkeyscommand none" "trustedusercakeys none"; do
   [ "$(grep -cx "$line" "$tmp/sshd")" = 2 ] || fail "SSH setting not in force: $line"
 done; ok "SSH settings in force match"
 
 [ "$(id -nG person)" = person ]; [[ $(sudo sudo -l -U dev) == *"(ALL) NOPASSWD: ALL"* ]]
-for user in person "$second"; do why=$(sudo sudo -l -U "$user"); [ "$why" = "User $user is not allowed to run sudo on $(hostname)." ] || fail "$why"; done
-ok "no rule gives the person or a second account administrator rights"
+why=$(sudo sudo -l -U "$second"); [ "$why" = "User $second is not allowed to run sudo on $(hostname)." ] || fail "$why"
+why=$(sudo sudo -l -U person | sed '1,/may run the following/d')
+[ "$why" = '    (root : root) NOPASSWD: /usr/local/sbin/marrow-agent ^(start|end) [a-z0-9]+( [0-9]+)?$, /usr/local/sbin/marrow-agent stop' ] || fail "$why"
+ok "the only administrator right of the person is to start, end and stop agents, and a second account has none"
 sudo test -s /mnt/lima-cidata/user-data   # the disk that Lima writes the Mac's settings to
 [ -z "$(sudo grep -riE '_proxy["'\'']?[=:] *["'\'']?[^"'\'' ]' /etc/environment /etc/profile.d /etc/apt /etc/systemd /mnt/lima-cidata/{etc_environment,lima.env,param.env,user-data} 2>/dev/null || true)" ]; ok "no proxy settings came from the Mac"
 [ "$(findmnt -no FSTYPE /home)" = btrfs ]; [ "$(sudo stat -c '%i %a %U' /home/person)" = "256 700 person" ]

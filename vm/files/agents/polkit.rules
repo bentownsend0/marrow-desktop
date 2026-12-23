@@ -1,0 +1,2 @@
+// Agent accounts get nothing from any system service.
+polkit.addRule(function (action, subject) { if (subject.isInGroup("agents")) return polkit.Result.NO; });

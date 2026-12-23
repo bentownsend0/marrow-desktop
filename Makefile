@@ -21,14 +21,13 @@ run: ## Build the program in APP and start it on the desktop with ARGS. Only for
 shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine
 	@vm/shot.sh '$(VM)' '$(SHOT)'
 
-vm-check: ## Check the virtual machine against ticket 001
+vm-check: ## Check the virtual machine, and that agent accounts are closed off. It stops all agents, so it runs only in a machine that you have set aside for tests
 	vm/check.sh '$(VM)'
 
 kernel: ## Build the kernel and test it in QEMU, inside the virtual machine
 	$(SEND) kernel --exclude build . | $(ASIDE) sh -ec 'mount -t tmpfs tmpfs /mnt; cd /mnt; tar -x; make -s -j4 test'
 
-isolation: ## Run the tests from docs/research/isolation.md in the virtual machine
-	$(IN) sudo bash -s -- person < docs/research/isolation/probe.sh
+isolation: ## Run the tests of direct access and of saving from docs/research/isolation.md in the virtual machine
 	$(IN) bash -s < docs/research/isolation/direct.sh
 	$(IN) sudo systemd-run --quiet --wait --pipe --collect --uid=person -p PAMName=login \
 	  bash -s /home/person < docs/research/isolation/swap.sh

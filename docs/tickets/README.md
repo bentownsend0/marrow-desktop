@@ -17,7 +17,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [009: Build Settings](009-build-settings.md) | 024 |
 | [010: Start the control service](010-start-the-control-service.md) | 012 |
 | [011: Add actions for the built-in apps](011-add-actions-for-the-built-in-apps.md) | 008, 022, 025 |
-| [012: Isolate agent accounts](012-isolate-agent-accounts.md) | 001 |
+| [012: Isolate agent accounts](completed/012-isolate-agent-accounts.md) | finished |
 | [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
 | [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031 |

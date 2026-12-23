@@ -1,8 +1,8 @@
 # Isolation test
 
-Date: 2026-12-23. Debian 13 on arm64 in the virtual machine from ticket 001, kernel 6.12, systemd 257. Run `make isolation` to repeat all three scripts. It takes about 45 seconds.
+Date: 2026-12-23. Debian 13 on arm64 in the virtual machine from ticket 001, kernel 6.12, systemd 257. Run `make isolation` to repeat the second and the third script. It takes about 25 seconds.
 
-We asked what a second Linux account can reach before any of our own code exists. The [first script](isolation/probe.sh) repeats the test. It needs the full kernel, because the cloud kernel has no virtual input device to attack.
+We asked what a second Linux account can reach before any of our own code exists. Ticket 012 has since closed the gaps it found. Its script became [vm/check-agents.sh](../../vm/check-agents.sh), which `make vm-check` runs against the real agent accounts. It needs the full kernel, because the cloud kernel has no virtual input device to attack.
 
 Every refusal is paired with a case that must work, such as the same command from the person's account. It must also fail for the reason we expect, such as "Permission denied". A command that cannot start, runs out of time or gives no answer counts as a broken test. Each script stops with an error at the first answer it does not expect.
 
@@ -28,6 +28,18 @@ Ending the control group stopped four processes, two of them detached from their
 - Domain lookups go around the firewall. They reach the internet through systemd's resolver, whose local socket is open to every account. Data can be hidden in the names looked up, so agents must not reach that socket.
 - Process lists show other programs' names and arguments, which can include file names. Hide them from agents.
 - Debian's labwc always opens an X11 socket that every account can reach, and there is no setting to turn it off. Our machine builds the same version without X11. The price is that programs which only support X11 do not run.
+
+## A size limit on a workspace
+
+We tried Btrfs simple quotas first, with a limit of 32 MB on a group that holds the workspace. The file system lets an ordinary account make a volume inside its own folder, and say which groups the new volume belongs to.
+
+| Attempt from the agent account | Result |
+| --- | --- |
+| Write more than the limit into the workspace | Refused at 31 MB |
+| The same in a new volume inside it, made the usual way | Refused at 31 MB |
+| The same in a new volume made with an empty list of groups | **Allowed.** It wrote 64 MB and nothing stopped it |
+
+So a Btrfs limit does not hold against an agent. Each workspace is an ext4 file system in one file of a fixed size, and all of its space is set aside when the agent is added. Two things would hand that space back to the disk: `mkfs.ext4` clears the whole file first, and ext4 fills its tables with zeros later on. The file is zero already, so `marrow-agent` turns both off.
 
 ## Direct access to one folder
 

@@ -1,0 +1,6 @@
+# How sshd signs an agent in (see sshd.conf): with its key, and only while agents are allowed. It gets no session of its own.
+auth      required  pam_deny.so
+account   required  pam_exec.so quiet /usr/local/sbin/marrow-agent sign-in
+account   required  pam_unix.so
+password  required  pam_deny.so
+session   required  pam_unix.so

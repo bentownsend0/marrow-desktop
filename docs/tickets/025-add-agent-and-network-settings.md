@@ -10,7 +10,7 @@ The person decides which agents exist and what each one can reach.
 
 ## Do
 
-- Add or remove an agent, and add an outside agent's key.
+- Add or remove an agent, and add an outside agent's key. Ask which program an installed agent runs, and write it to `start` in its workspace, which `marrow-agent-run-NAME.service` runs.
 - Create, change and remove grants for apps and folders.
 - Add and remove network addresses for each agent, one at a time or as the ready-made list for coding, or allow any website. Say that the code hosts in the list accept uploads, so an agent could publish what it has read. Warn that any website removes the limit altogether.
 - State on the grant screen where granted content goes and that the agent uses the person's plan with its provider.

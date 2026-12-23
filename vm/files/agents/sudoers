@@ -1,0 +1,3 @@
+# The person starts, ends and stops agents this way, and gets nothing else. A system rule for systemd's own requests would
+# not do: it sees the unit and the verb, but not options that cancel the jobs of other services.
+person ALL=(root:root) NOPASSWD: /usr/local/sbin/marrow-agent ^(start|end) [a-z0-9]+( [0-9]+)?$, /usr/local/sbin/marrow-agent stop

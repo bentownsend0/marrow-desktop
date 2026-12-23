@@ -12,7 +12,8 @@ Blood's `bterm` already solves the hard parts.
 
 - Embed Blood's `ui.terminal` package in our window and theme.
 - Add tabs, copy, paste and font size.
-- Support tabs that run under an agent account and inside the agents' control group, clearly marked. Only that agent can read or use them.
+- Support tabs that run under an agent account and inside the agents' control group, clearly marked. Only that agent can read or use them. Start one with `sudo marrow-agent start NAME NUMBER`, where NUMBER is the terminal's in `/dev/pts`. Open a new terminal for each tab, because systemd gives it to the agent for good. Let no program of the person's have it open: `marrow-agent` refuses a terminal that a program runs in, but cannot see one that a program only reads and writes.
+- Show the tab as ready only when its shell has the terminal. `marrow-agent start` can return just before that.
 
 ## Done when
 

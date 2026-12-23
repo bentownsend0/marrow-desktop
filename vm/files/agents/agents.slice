@@ -1,0 +1,7 @@
+[Unit]
+Description=Every program of every agent
+
+[Slice]
+MemoryMax=50%
+TasksMax=2000
+CPUWeight=20

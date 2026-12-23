@@ -10,7 +10,7 @@ Every agent request goes through it, so it comes before any action.
 
 ## Do
 
-- Write the bridge: MCP over standard input and output, forwarding to a Unix socket.
+- Write the bridge: MCP over standard input and output, forwarding to a Unix socket. Its settings are in `vm/files/agents/bridge-service.conf`. It must end when its connection does, or it stays behind after an outside agent has gone.
 - Write the message reader. Each connection gets its own process, under an account that shares nothing with the others.
 - Before a message reader reads anything, have the control service take the caller's account from the kernel and tie the process to it, with a private channel for requests and replies.
 - Close the connection and end its message reader together.

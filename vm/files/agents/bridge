@@ -1,0 +1,9 @@
+#!/bin/sh
+# The only program that an outside agent's key can start (see sshd.conf). It joins the connection to a socket of that
+# agent. systemd then starts the bridge there, inside the sandbox and the agents' control group.
+if [ -n "${SSH_ORIGINAL_COMMAND+set}" ]; then echo "This key opens the Marrow bridge and nothing else." >&2; exit 1; fi
+name=$(id -un)
+# SSH looks the account up when a connection arrives. If it was removed since then, its number can be another agent's now.
+if [ "$name" != "$USER" ]; then echo "This account is not there any more." >&2; exit 1; fi
+# When one side is done, the other gets a minute to finish.
+exec env -i /usr/bin/socat -t 60 - "UNIX-CONNECT:/run/marrow-agents/${name#agent-}.sock"

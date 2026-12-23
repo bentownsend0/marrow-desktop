@@ -26,7 +26,7 @@ fi
 install -D -m 644 files/nftables-keep.conf /etc/systemd/system/nftables.service.d/marrow.conf; systemctl daemon-reload
 apt-get full-upgrade -qq -y >/dev/null
 apt-get install -qq -y --no-install-recommends >/dev/null \
-  linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session \
+  linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session procps socat \
   grim wlr-randr wtype mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
   clang-19 lld-19 llvm-19 musl-dev qemu-system-arm git make pkg-config unzip curl ca-certificates \
   libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev
@@ -51,6 +51,26 @@ if ! [ -e /home/person ]; then   # It gets its name last, so an interrupted run 
   btrfs -q subvolume create /home/.new; cp -a /etc/skel/. /home/.new; chown -R person: /home/.new; chmod 700 /home/.new
   mv -T /home/.new /home/person
 fi
+# Agent accounts (ADR 0005). marrow-agent adds them.
+getent group agents >/dev/null || groupadd --system agents
+install -d /workspace /etc/marrow/agent-keys; install -d -m 700 /var/lib/agents
+if ! [ -e /var/lib/marrow/agents ]; then   # The first time, agents are allowed. Later, Stop stays in force.
+  mkdir -m 700 "$tmp/agents"; touch "$tmp/agents/allowed"; mv "$tmp/agents" /var/lib/marrow/
+fi
+units=/etc/systemd/system
+install -m 755 files/agents/marrow-agent /usr/local/sbin/
+install -D -m 755 files/agents/bridge /usr/local/libexec/marrow-agent-bridge
+install -m 644 files/agents/agents.slice $units/
+install -D -m 644 files/agents/sandbox.conf $units/marrow-agent-.service.d/sandbox.conf
+install -D -m 644 files/agents/run.conf $units/marrow-agent-run-.service.d/run.conf
+install -D -m 644 files/agents/tab.conf $units/marrow-agent-tab-.service.d/tab.conf
+install -D -m 644 files/agents/bridge-service.conf $units/marrow-agent-bridge-.service.d/bridge.conf
+install -D -m 644 files/agents/bridge-socket.conf $units/marrow-agent-bridge-.socket.d/bridge.conf
+install -m 644 files/agents/pam /etc/pam.d/marrow-agent
+install -m 644 files/agents/polkit.rules /etc/polkit-1/rules.d/00-marrow-agents.rules
+visudo -cqf files/agents/sudoers; install -m 440 files/agents/sudoers /etc/sudoers.d/marrow-agents
+install -m 644 files/agents/dbus.conf /etc/dbus-1/system.d/marrow-agents.conf
+systemctl daemon-reload; systemctl reload dbus
 install -m 644 files/sshd.conf /etc/ssh/sshd_config.d/00-marrow.conf
 sshd -t; systemctl reload ssh
 nft --check --file files/nftables.conf   # stops here if it has a mistake, with the old rules still on

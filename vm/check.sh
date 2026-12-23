@@ -56,6 +56,7 @@ why=$(ssh_with "$host" 'timeout 20 bash -c "echo > /dev/tcp/snapshot.debian.org/
 [[ $why == *"No route to host"* ]] || fail "port 80 of a web server: ${why:-reached}"; ok "public addresses can be reached over HTTPS only"
 
 limactl shell --workdir / "$vm" bash -s < check-inside.sh
+limactl shell --workdir / "$vm" bash -c "$(cat check-agents.sh)" </dev/null
 
 make -s -C .. shot VM="$vm" SHOT="$tmp/desktop.png"
 [ "$(python3 -I picture.py "$tmp/desktop.png")" = "1280 800" ]

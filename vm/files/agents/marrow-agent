@@ -1,0 +1,148 @@
+#!/bin/bash
+# Adds and removes agent accounts, starts and ends agents, and stops all of them or allows them again (ADR 0005).
+# usage: marrow-agent add NAME SIZE [PUBLIC-KEY] | remove NAME | allow
+#        sudo marrow-agent start NAME [TERMINAL] | end NAME [TERMINAL] | stop       the person may use these too
+# SIZE limits the workspace, for example 2G. A PUBLIC-KEY such as "ssh-ed25519 AAAA..." lets an outside agent sign in.
+# `remove` deletes the workspace and everything in it. With a TERMINAL, the number of one in /dev/pts, the agent runs in a tab.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077   # also so that nobody else can open a lock and hold it
+fail() { echo "marrow-agent: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail "this needs administrator rights"
+verb=${1-} name=${2-} account=agent-${2-}
+# Agents are allowed while the file is there and the folder is empty. Each Stop puts a file in the folder, which is in
+# memory, so it works at once and also when the disk does not.
+allowed=/var/lib/marrow/agents/allowed stops=/run/marrow-agents-stopped
+saving=/run/marrow-agents-allowed.lock   # for changes to the file, which can wait for the disk
+
+# Ends every process that pkill finds with these options.
+kill_all() {
+  for _ in $(seq 50); do
+    pkill -KILL "$@" || { [ $? = 1 ] || fail "pkill does not work"; return 0; }
+    sleep .1
+  done
+  fail "still running: $(pgrep -a "$@")"
+}
+unit() { install -m 644 /dev/stdin "/etc/systemd/system/$1"; }
+# Also takes away what a failed `add` left behind.
+remove() {
+  rm -f "/etc/marrow/agent-keys/agent-${name:?}"
+  if [ -e "/etc/systemd/system/marrow-agent-bridge-$name.socket" ]; then systemctl disable -q --now "marrow-agent-bridge-$name.socket"; fi
+  systemctl stop "marrow-agent-*-${name}[.@]*"
+  systemctl reset-failed "marrow-agent-*-${name}[.@]*" || true   # fails when systemd forgets one of them at this moment
+  if id "$account" >/dev/null 2>&1; then kill_all -U "$(id -u "$account")"; fi
+  if mountpoint -q "/var/lib/agents/$name"; then umount "/var/lib/agents/$name"; fi
+  rm -f "/etc/systemd/system/marrow-agent-run-${name:?}.service" "/etc/systemd/system/marrow-agent-tab-${name:?}@.service" \
+    "/etc/systemd/system/marrow-agent-bridge-${name:?}@.service" "/etc/systemd/system/marrow-agent-bridge-${name:?}.socket" \
+    "/etc/systemd/system/var-lib-agents-${name:?}.mount" "/var/lib/marrow/agents/${name:?}.img" "/run/marrow-agents/${name:?}.sock"
+  systemctl daemon-reload
+  [ ! -d "/var/lib/agents/$name" ] || rmdir "/var/lib/agents/$name"
+  if id "$account" >/dev/null 2>&1; then userdel "$account"; fi
+  # Connections that have not signed in yet. They still hold the old account number, which the next agent can get. SSH calls
+  # later ones "unknown", so nobody can keep this busy.
+  kill_all -U 0 -f "^sshd-session: $account( |\$)"
+}
+
+case $verb:$# in add:[34] | remove:2 | start:[23] | end:[23]) [[ $name =~ ^[a-z][a-z0-9]{0,19}$ ]] || fail "a name is 1 to 20 small letters and digits, and starts with a letter" ;; esac
+# One at a time. So an `add` that fails takes away only what it made itself, nothing starts or ends while its account is being
+# removed, and two starts cannot both take the same terminal.
+case $verb in add | remove | start | end) exec 9> /run/marrow-agent.lock; flock 9 ;; esac
+case $verb:$# in
+  add:[34])
+    size=$3 key=
+    [[ $size =~ ^[1-9][0-9]*[MG]$ ]] || fail "a size is a number and M or G, for example 2G"
+    if [ $# = 4 ]; then
+      [[ $4 =~ ^(ssh-ed25519 [A-Za-z0-9+/]+=*)( [^[:cntrl:]]*)?$ ]] && key=${BASH_REMATCH[1]} && ssh-keygen -l -f /dev/stdin <<< "$key" >/dev/null 2>&1 ||
+        fail "a key is one line that starts with ssh-ed25519"
+    fi
+    ! id "$account" >/dev/null 2>&1 || fail "there is an agent called $name already"
+    trap 'trap - ERR; echo "marrow-agent: this failed, so $name is removed again: $BASH_COMMAND" >&2; remove; exit 1' ERR
+    # The account's home on disk is an empty folder, so sshd finds no start-up files. The workspace takes its place inside the sandbox.
+    useradd --system --gid agents --no-create-home --home-dir /workspace --shell /bin/sh "$account"
+    # The whole size is set aside now, so an agent can neither use more nor fill the disk. Btrfs limits can be passed (docs/research/isolation.md).
+    image=/var/lib/marrow/agents/$name.img
+    # The options are there because mkfs hands the space back first, and ext4 would do it later when it fills its tables with zeros.
+    fallocate -l "$size" "$image"; mkfs.ext4 -q -m 0 -E nodiscard,assume_storage_prezeroed=1 "$image"
+    # A unit and not a line in /etc/fstab, because Debian's weekly trim of those would hand the free space back to the disk.
+    unit "var-lib-agents-$name.mount" <<< "[Mount]
+What=$image
+Where=/var/lib/agents/$name
+Type=ext4
+Options=loop,nosuid,nodev"
+    for way in "run-$name.service" "tab-$name@.service" ${key:+"bridge-$name@.service"}; do
+      unit "marrow-agent-$way" <<< "# Its settings are in marrow-agent-.service.d and marrow-agent-${way%%-*}-.service.d."
+    done
+    [ -z "$key" ] || unit "marrow-agent-bridge-$name.socket" <<< "# Its settings are in marrow-agent-bridge-.socket.d.
+[Install]
+WantedBy=sockets.target"
+    systemctl daemon-reload; systemctl start "var-lib-agents-$name.mount"
+    chmod 700 "/var/lib/agents/$name"; install -d -m 700 -o "$account" -g agents "/var/lib/agents/$name/"{home,tmp}
+    if [ -n "$key" ]; then
+      systemctl enable -q --now "marrow-agent-bridge-$name.socket"
+      install -m 644 /dev/stdin "/etc/marrow/agent-keys/$account" <<< "$key"
+    fi ;;
+  remove:2)
+    id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
+    remove ;;
+  start:[23] | end:[23])
+    id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
+    # In ( ), because a shell that leads a session would take the terminal for itself when it opens it.
+    ( service=marrow-agent-run-$name.service
+      if [ $# = 3 ]; then
+        [[ $3 =~ ^[0-9]+$ ]] || fail "a terminal is a number"
+        service=marrow-agent-tab-$name@$3.service
+      fi
+      if [ $verb = end ]; then exec systemctl stop "$service"; fi
+      # systemd opens the terminal as the administrator, so it must be one of the person's. It stays open here, or its
+      # number could pass to another terminal after this look at it.
+      if [ $# = 3 ]; then { exec 3<> "/dev/pts/$3"; } 2>/dev/null && [ "$(stat -Lc %U /dev/fd/3)" = person ] || fail "terminal $3 is not the person's"
+        [ -z "$(ps -o pid= -t "pts/$3")" ] || fail "a program uses terminal $3 already"; fi
+      systemctl start "$service" ) ;;
+  stop:1)
+    trap '' HUP INT TERM; bad= unsaved= unlocked=
+    shopt -s nullglob; failed=($stops/failed.*)
+    # Every step runs, also when one before it fails, and only the last ones wait for the disk.
+    sweep() {
+      { echo 1 > /sys/fs/cgroup/agents.slice/cgroup.kill; } 2>/dev/null || [ ! -e /sys/fs/cgroup/agents.slice ] || bad=yes
+      gid=$(getent group agents | cut -d: -f3) && uids=$(getent passwd | awk -F: -v g="$gid" '$4 == g { print $3 }' | paste -sd,) || bad=yes
+      [ -z "${uids-}" ] || (kill_all -U "$uids") || bad=yes
+    }
+    # The mark of this Stop stays locked until every step is done, also the one that can wait for the disk after Stop has ended.
+    # It goes into the folder with the lock on it, so `allow` can tell. From then on nothing new starts. Without a lock it is
+    # called failed, and only a later Stop that does every step takes it away. The time keeps a name from being used twice.
+    mark=$(mktemp "/run/marrow-agents-stop.$EPOCHREALTIME.XXXXXX") || bad=yes
+    { exec 7< "$mark" && flock 7; } || bad=yes unlocked=failed.
+    { mkdir -p $stops && mv "$mark" "$stops/$unlocked${mark##*/}"; } || bad=yes
+    # Saved in order with an `allow` from before.
+    { flock 8 && rm -f $allowed && sync ${allowed%/*}; } 8> $saving >/dev/null 2>&1 & save=$!
+    sweep; timeout -s KILL 10 systemctl stop agents.slice || bad=yes
+    for _ in $(seq 50); do kill -0 $save 2>/dev/null || break; sleep .1; done
+    if kill -0 $save 2>/dev/null || ! wait $save; then unsaved=yes; fi
+    sweep   # again, for what was let in just before Stop
+    [ -n "$bad$unsaved" ] || rm -f "${failed[@]}"
+    [ -z "$unsaved" ] || echo "marrow-agent: Stop is not saved, so it may not last through a restart" >&2
+    [ -z "$bad" ] || echo "marrow-agent: a step of Stop failed, so an agent may still run or start again" >&2
+    [ -z "$unsaved$bad" ] || exit 1 ;;
+  allow:1)
+    exec 8> $saving; flock -n 8 || fail "Stop has not finished"
+    # Only the stops from before now. One that comes while this waits for the disk stays in force.
+    shopt -s nullglob; before=($stops/*)
+    [[ " ${before[*]}" != *" $stops/failed."* ]] || fail "a Stop did not work. Stop the agents again first"
+    for mark in "${before[@]}"; do flock -n "$mark" true || fail "Stop has not finished"; done
+    touch $allowed; rm -f "${before[@]}" ;;
+  sign-in:1)   # PAM asks this when an agent has shown its key (see pam), and before SSH starts anything as the agent.
+    # First the connection joins the agents' control group, with everything that it starts later. Only then comes the look at
+    # Stop and at the key. So Stop and `remove` either end this connection or are seen here. systemd gets SSH's process by its
+    # number. That could name another process only if this one ended and 4 million others came before systemd reads it.
+    scope=marrow-agent-ssh-${PAM_USER#agent-}.$PPID.scope
+    busctl -q --timeout=5 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit \
+      'ssa(sv)a(sa(sv))' "$scope" fail 4 PIDs au 1 $PPID Slice s agents.slice KillSignal i 9 CollectMode s inactive-or-failed 0
+    for _ in $(seq 50); do [ "$(< /proc/$PPID/cgroup)" != "0::/agents.slice/$scope" ] || break; sleep .1; done
+    [ "$(< /proc/$PPID/cgroup)" = "0::/agents.slice/$scope" ] || fail "the connection is not in the agents' control group"
+    mkdir -p $stops && marks=$(ls -A $stops) && [ -z "$marks" ] || exit 1   # so an error never looks like "no marks"
+    [ -e $allowed ] && [ -e "/etc/marrow/agent-keys/$PAM_USER" ] || exit 1
+    # 8 connections for each agent leave room for the others. Two that sign in at the same moment can both be the eighth. The
+    # limit on bridges is exact (see bridge-socket.conf).
+    [ "$(pgrep -c -u "$PAM_USER" -x sshd-session)" -lt 8 ] ;;
+  *) fail "usage: marrow-agent add NAME SIZE [PUBLIC-KEY] | remove NAME | start NAME [TERMINAL] | end NAME [TERMINAL] | stop | allow" ;;
+esac
