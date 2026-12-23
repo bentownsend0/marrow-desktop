@@ -27,8 +27,8 @@ screen() { # SCALE
 }
 start() { # MODE LOG. Sets pid
   WAYLAND_DEBUG=1 "$probe" "$1" 2> "$2" & pid=$!
-  for _ in $(seq 50); do grep -q 'wl_surface.*\.commit(' "$2" && sleep 0.5 && break; sleep 0.1; done
-  kill -0 $pid 2>/dev/null && grep -q 'wl_buffer\|attach(' "$2" || fail "$1 drew nothing"
+  for _ in $(seq 100); do grep -q 'attach(' "$2" && sleep 0.5 && break; sleep 0.1; done   # the first commit has no picture yet
+  kill -0 $pid 2>/dev/null && grep -q 'attach(' "$2" || fail "$1 drew nothing"
 }
 stop() { kill "$@"; wait "$@" 2>/dev/null || true; }
 ticks() { sed 's/.*) //' "/proc/$1/stat" | awk '{ print $12 + $13 }'; }   # CPU used so far, in 1/100 s
@@ -104,9 +104,8 @@ def odd(now, at):  # Says what in this rectangle is not the lane as it was when 
         if now[(y * W + at[0] + cut) * 3:(y * W + end) * 3] != opened[(y * W + want[0] + cut) * 3:(y * W + want[0] + end - at[0]) * 3]: return f"row {y}"
     for spot, low, p, home in corners(*at[:2]):
         point, behind = now[p:p + 3], closed[p:p + 3]
-        # What labwc shows for a partly covered point today, which is too bright (problem 3 in graphics.md). Ticket 004 puts it right.
-        share = cover[spot] / 255; share = ((share + .055) / 1.055) ** 2.4 if share > .04 else share / 12.92
-        part = all(abs(a - min(255, cover[spot] + b * (1 - share))) < 4 for a, b in zip(point, behind))
+        # A partly covered point is the lane's colour and what is behind it, mixed in sRGB (vm/blood.patch).
+        part = all(abs(a - (cover[spot] + b * (255 - cover[spot]) / 255)) < 4 for a, b in zip(point, behind))
         fine = {0: point == behind, 255: point == opened[home:home + 3]}.get(cover[spot], part)
         if not fine: return f"{'a lower' if low else 'an upper'} corner at {spot}"
 closed, opened = screen("closed"), screen("open")

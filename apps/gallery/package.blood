@@ -1,0 +1,10 @@
+/// Every shared control in every state, to look at and to test.
+Package {
+    name: "gallery"
+    src: "."
+    entry: "gallery.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "marrow_ui" }
+    ]
+}

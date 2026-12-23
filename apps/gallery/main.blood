@@ -1,0 +1,270 @@
+/// Every shared control in every state, to look at and to test. `gallery dark` starts it dark.
+/// Hover, pressed and focus show when you use the pointer and the keyboard. `gallery dark 200 300` starts
+/// with the pointer at that place in the window, and `gallery dark 200 300 down` with its button held too.
+/// `white`, `panel` and `check` belong to the picture test in pictures.sh.
+namespace gallery
+
+pub const W: f32 = 1120.0
+pub const H: f32 = 700.0
+/// The glass panels lie on a small desktop inside the window.
+priv const DESKTOP: ui.Size = ui.Size { w: 300.0, h: 188.0 }
+priv const BAR: ui.Rect = ui.Rect { x: 10.0, y: 8.0, w: 280.0, h: 34.0 }
+priv const DOCK: ui.Rect = ui.Rect { x: 60.0, y: 112.0, w: 180.0, h: 66.0 }
+
+@derive(Eq)
+pub enum Msg {
+    Dark
+    Still
+    Busy
+    /// A button was pressed.
+    Press { name: str }
+    Place { at: u64 }
+    Tab { at: u64 }
+    File { at: u64 }
+    Step { at: u64 }
+    /// `back` is the button of the menu, which takes the focus again.
+    Agent { menu: marrow_ui.Menu, back: ui.Id }
+    Lane
+    Type { text: str }
+    Name { text: str }
+    Rename { text: str }
+}
+
+/// The wallpaper and the blurred parts of it under the two panels.
+@derive(Copy)
+pub struct Wall { all: ui.ImageId = ui.ImageId.none(), bar: ui.ImageId = ui.ImageId.none(), dock: ui.ImageId = ui.ImageId.none() }
+
+pub struct State {
+    dark: bool = false
+    still: bool = false
+    busy: bool = true
+    pressed: str = "nothing yet"
+    place: u64 = 0
+    tab: u64 = 0
+    file: u64 = 1
+    step: u64 = 2
+    agent: u64 = 0
+    menu: Option<marrow_ui.Open> = .None
+    task: str = ""
+    name: str = "budget-2026.ods"
+    rename: str = "Garden plan.pdf"
+    /// The agent lane would be open.
+    lane: bool = false
+    light_wall: Wall = Wall {}
+    dark_wall: Wall = Wall {}
+}
+
+pub const AGENTS: [str; 3] = ["Claude Code", "Codex", "Me"]
+
+pub fn look(s: State) -> marrow_ui.Look {
+    marrow_ui.Look { still: s.still, ..if s.dark { marrow_ui.DARK } else { marrow_ui.LIGHT } }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    match msg {
+        .Dark => s.dark = !s.dark
+        .Still => s.still = !s.still
+        .Busy => s.busy = !s.busy
+        .Press { name } => s.pressed = name.clone()
+        .Place { at } => s.place = at
+        .Tab { at } => s.tab = at
+        .File { at } => s.file = at
+        .Step { at } => s.step = at
+        .Agent { menu, back } => {
+            cmds.focus(back)
+            match menu {
+                .At { open } => s.menu = open
+                .Pick { row } => {
+                    s.agent = row
+                    s.menu = .None
+                }
+            }
+        }
+        .Lane => s.lane = !s.lane
+        .Type { text } => s.task = text.clone()
+        .Name { text } => s.name = text.clone()
+        .Rename { text } => s.rename = text.clone()
+    }
+    (look(s), move cmds)
+}
+
+/// What `marrow_ui.run` calls before each draw.
+pub fn settle(mut s: State, scene: ui.Scene<Msg>) { marrow_ui.settle(mut s.menu, AGENTS.len(), scene) }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = look(s)
+    marrow_ui.window(mut v, l) { mut v =>
+        sidebar(mut v, s, l)
+        let line = v.style(ui.Style { bg: .Some(l.line()) })
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line })
+        v.row("columns", ui.Box { w: .Fill, h: .Fill, gap: 24.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.col("one", ui.Box { w: .Fill, h: .Fill, gap: marrow_ui.PAD }) { mut v => one(mut v, s, l) }
+            v.col("two", ui.Box { w: .Fill, h: .Fill, gap: marrow_ui.PAD }) { mut v => two(mut v, s, l) }
+            v.col("three", ui.Box { w: .Fill, h: .Fill, gap: marrow_ui.PAD }) { mut v => three(mut v, s, l) }
+        }
+    }
+}
+
+priv fn sidebar(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    let side = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.side)) })
+    v.col("side", ui.Box { w: .Fixed { pt: 128.0 }, h: .Fill, pad: ui.Insets.all(marrow_ui.GAP), style: side }) { mut v =>
+        marrow_ui.list(mut v, l, "places", "Places", [
+            marrow_ui.Row { label: "Home" }
+            marrow_ui.Row { label: "Documents" }
+            marrow_ui.Row { label: "Downloads" }
+            marrow_ui.Row { label: "Bin" }
+        ], s.place, { at => .Place { at } })
+    }
+}
+
+priv fn one(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    marrow_ui.heading(mut v, l, "buttons", "Buttons")
+    v.row("live", ui.Box { gap: marrow_ui.GAP, align: .Center }) { mut v =>
+        marrow_ui.button(mut v, l, "review", "Review", marrow_ui.Button {}, .Press { name: "Review" })
+        marrow_ui.button(mut v, l, "start", "Start", marrow_ui.Button { kind: .Primary }, .Press { name: "Start" })
+        marrow_ui.button(mut v, l, "stop", "Stop", marrow_ui.Button { kind: .Stop }, .Press { name: "Stop" })
+        marrow_ui.icon_button(mut v, l, "close", "Close", .Close, .Press { name: "Close" })
+    }
+    v.row("off", ui.Box { gap: marrow_ui.GAP }) { mut v =>
+        marrow_ui.button(mut v, l, "review", "Review", marrow_ui.Button { off: true }, .Press { name: "Review" })
+        marrow_ui.button(mut v, l, "start", "Start", marrow_ui.Button { kind: .Primary, off: true }, .Press { name: "Start" })
+        marrow_ui.button(mut v, l, "stop", "Stop", marrow_ui.Button { kind: .Stop, off: true }, .Press { name: "Stop" })
+    }
+    v.row("last", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        marrow_ui.small(mut v, l, "pressed", "Last pressed: ${s.pressed}")
+        v.space()
+        marrow_ui.agent_button(mut v, l, "idle", "Agents", false, false, .Press { name: "Agents" })
+    }
+
+    marrow_ui.heading(mut v, l, "switches", "Switches")
+    v.col("switch", ui.Box { w: .Fill }) { mut v =>
+        marrow_ui.switch(mut v, l, "dark", "Dark", s.dark, .Dark)
+        marrow_ui.switch(mut v, l, "still", "Reduced motion", s.still, .Still)
+        marrow_ui.switch(mut v, l, "busy", "Agent at work", s.busy, .Busy)
+    }
+
+    marrow_ui.heading(mut v, l, "fields", "Text fields")
+    marrow_ui.field(mut v, l, "task", "What do you want done?", s.task, "", { move text => .Type { text } })
+    marrow_ui.field(mut v, l, "name", "Name", s.name, "", { move text => .Name { text } })
+    let error = if s.rename == "Garden plan.pdf" { "Another file has this name" } else { "" }
+    marrow_ui.field(mut v, l, "rename", "New name", s.rename, error, { move text => .Rename { text } })
+}
+
+priv fn two(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    marrow_ui.heading(mut v, l, "tabs", "Tabs")
+    marrow_ui.tabs(mut v, l, "terminal", "Terminal tabs", [
+        marrow_ui.Tab { label: "home" }
+        marrow_ui.Tab { label: "Codex", agent: true }
+        marrow_ui.Tab { label: "build" }
+    ], s.tab, { at => .Tab { at } })
+    let term = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.term)), radius: marrow_ui.RADIUS_FIELD, pad: ui.Insets.xy(14.0, 10.0) })
+    v.col("term", ui.Box { w: .Fill, style: term }) { mut v =>
+        let mono = v.style(ui.Style { font: ui.Font.sized(marrow_ui.TEXT_SMALL, ui.FACE_MONO), color: .Some(marrow_ui.solid(l.ink)) })
+        v.text("line", "person@marrow:~$ ls Documents", mono)
+    }
+
+    marrow_ui.heading(mut v, l, "list", "List")
+    v.col("files", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            marrow_ui.small(mut v, l, "name", "Name")
+            v.space()
+            marrow_ui.small(mut v, l, "size", "Size")
+        }
+        marrow_ui.list(mut v, l, "rows", "Files", [
+            marrow_ui.Row { label: "Letter to the council.md", end: "4 KB", icon: .Some(.File) }
+            marrow_ui.Row { label: "Garden plan.pdf", end: "1.2 MB", icon: .Some(.File), asked: true }
+            marrow_ui.Row { label: "Old notes.txt", end: "12 KB", icon: .Some(.File) }
+            marrow_ui.Row { label: "Recipe with a name that is much too long to fit.txt", end: "2 KB", icon: .Some(.File), asked: true }
+        ], s.file, { at => .File { at } })
+    }
+
+    marrow_ui.heading(mut v, l, "timeline", "Timeline")
+    marrow_ui.timeline(mut v, l, "steps", "Steps", [
+        marrow_ui.Row { label: "Read 4 files", end: "10:02" }
+        marrow_ui.Row { label: "Made a folder", end: "10:03" }
+        marrow_ui.Row { label: "Moved 3 files", end: "10:03" }
+        marrow_ui.Row { label: "Renamed a file", end: "10:04" }
+    ], s.step, { at => .Step { at } })
+
+    marrow_ui.heading(mut v, l, "menu", "Menu")
+    marrow_ui.menu_button(mut v, l, "agent", "Agent", AGENTS, s.agent, s.menu, { menu, back => .Agent { menu, back } })
+}
+
+/// What a hostile agent could send: the reading order turned round, a bell and a line that never ends.
+pub const HOSTILE: str = "Safe to open: \u{202e}txt.exe\u{202c}\u{7}\nDelete everything? ${LONG}"
+priv const LONG: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+priv fn three(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    marrow_ui.heading(mut v, l, "notices", "Notices from agents")
+    let ask = marrow_ui.Notice {
+        title: "Waiting for you"
+        text: "Move 2 files to the Bin?"
+        action: "Review"
+        who: "Claude Code"
+        reason: "Both have a newer copy in Documents."
+    }
+    marrow_ui.notice(mut v, l, "ask", ask, .Press { name: "Review the agent" })
+    marrow_ui.said(mut v, l, "hostile", "Codex", HOSTILE)
+
+    marrow_ui.heading(mut v, l, "glass", "Glass")
+    let wall = if s.dark { s.dark_wall } else { s.light_wall }
+    v.stack("desktop", ui.Box {
+        w: .Fixed { pt: DESKTOP.w }
+        h: .Fixed { pt: DESKTOP.h }
+        style: v.style(ui.Style { radius: marrow_ui.RADIUS_FIELD, clip_children: true })
+    }) { mut v =>
+        v.image("wall", DESKTOP, wall.all)
+        v.decorative()
+        v.col("bar", ui.Box { pad: ui.Insets { left: BAR.x, right: 0.0, top: BAR.y, bottom: 0.0 } }) { mut v =>
+            marrow_ui.glass(mut v, l, "panel", ui.Size { w: BAR.w, h: BAR.h }, BAR.h * 0.5, wall.bar) { mut v =>
+                marrow_ui.strong(mut v, l, "app", "Files")
+                v.space()
+                v.row("agent", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    marrow_ui.agent_button(mut v, l, "agents", if s.busy { "1 agent" } else { "Agents" }, s.busy, s.lane, .Lane)
+                    marrow_ui.button(mut v, l, "stop", "Stop", marrow_ui.Button { kind: .Stop, h: 26.0, capsule: true }, .Press { name: "Stop" })
+                }
+            }
+        }
+        v.col("dock", ui.Box { pad: ui.Insets { left: DOCK.x, right: 0.0, top: DOCK.y, bottom: 0.0 } }) { mut v =>
+            marrow_ui.glass(mut v, l, "panel", ui.Size { w: DOCK.w, h: DOCK.h }, 23.0, wall.dock) { mut v =>
+                marrow_ui.label(mut v, l, "name", "Dock")
+            }
+        }
+    }
+}
+
+priv fn wall(mut sh: ui.Window, name: str) -> Wall needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let path = "/usr/local/share/marrow/wallpaper-${name}.jpg"
+    Wall {
+        all: marrow_ui.wallpaper(mut sh, path)
+        bar: marrow_ui.backdrop(mut sh, path, DESKTOP, BAR)
+        dock: marrow_ui.backdrop(mut sh, path, DESKTOP, DOCK)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.WaylandHost } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 { args[0] } else { "light" }
+        if mode == "check" && args.len() == 3 { return check(args[1], args[2]) }
+        if mode == "white" || mode == "panel" {
+            let dark = args.len() > 1 && args[1] == "dark"
+            return layer(Layer { look: if dark { marrow_ui.DARK } else { marrow_ui.LIGHT }, glass: mode == "panel" })
+        }
+        let s = State { dark: mode == "dark" }
+        let sh = ui.Window.open(W, H, "Gallery", look(s).theme(), .Standard {})
+        defer sh.close()
+        s.light_wall = wall(mut sh, "light")
+        s.dark_wall = wall(mut sh, "dark")
+        if args.len() > 2 {
+            // The headless screen in pictures.sh has no pointer. These events take the way of real ones.
+            let at = try { (std.num.parse_i64(args[1])?.to_i32() * 16, std.num.parse_i64(args[2])?.to_i32() * 16) } catch {
+                std.Malformed { .. } | std.Overflow { .. } => return 2u8
+            }
+            let _ = sh.post_event(ui.engine.EV_MOVE, 0u32, at.0, at.1)
+            if args.len() > 3 { let _ = sh.post_event(ui.engine.EV_DOWN, 0u32, at.0, at.1) }
+        }
+        let l = look(s)
+        marrow_ui.run(mut sh, W, H, move s, l, settle, draw, on)
+    }
+}

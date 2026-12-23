@@ -1,0 +1,43 @@
+/// Input for a window without a screen, for the tests of this package and of the programs that use it.
+namespace marrow_ui
+
+/// Gives the program one input and draws the frame after it, in the order of `run`. `repeat` is for a
+/// key that is held down. Blood's own `Scene.input_with` knows neither that nor `settle`.
+pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>,
+    mut sh: ui.Window,
+    mut state: S,
+    ev: ui.Input,
+    repeat: bool,
+    settle: |mut S, ui.Scene<Msg>| -> () from { settle },
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },
+) {
+    let mods = if ev is .Key { mods, .. } { mods } else { ui.Mods {} }
+    let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut scene, ev, 0, ui.engine.InputMeta { mods, repeat })
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                settle(mut state, scene)
+                draw(state, mut scene.draft)
+                pump = drv.after_draw(mut scene)
+            }
+            .On { msg } => {
+                let cmds = on(mut state, move msg, ui.dispatch_prepare(mut scene))
+                ui.dispatch_commit(mut scene, move cmds)
+                pump = .Draw
+            }
+        }
+    }
+    ui.prepare_headless_measure(mut scene)
+    let ctx = ui.step_begin(mut scene, mut sh)
+    if (ctx.flags & ui.STEP_FLAG_NEED_DRAW) != 0 {
+        ui.swap_draw_target(mut scene)
+        settle(mut state, scene)
+        draw(state, mut scene.draft)
+        ui.swap_draw_target(mut scene)
+        ui.step_end_draw(mut scene, ctx.kind)
+    }
+    let _ = ui.step_finish(mut scene, mut sh, ui.OutlineText {}, ctx)
+}

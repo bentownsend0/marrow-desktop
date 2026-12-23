@@ -1,0 +1,133 @@
+/// WCAG 2.1 AA for the look: 4.5:1 for words, 3:1 for the outlines of controls and the focus ring.
+/// Words on glass depend on the wallpaper, so apps/gallery/pictures.sh measures them on the screen.
+namespace marrow_ui
+
+/// `ink` at `alpha` over `bg`, mixed as the screen mixes it.
+priv fn over(ink: u32, alpha: f32, bg: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let a = ((ink >> shift) & 0xff).to_f32()
+        let b = ((bg >> shift) & 0xff).to_f32()
+        out = (out << 8) | (b + (a - b) * alpha + 0.5).to_u32()
+    }
+    out
+}
+
+/// The pairs under `least`, as text, so that a failure says which.
+priv fn low(l: Look, least: f32, pairs: [(str, u32, u32)]) -> str {
+    let out: str = ""
+    for (name, a, b) in pairs {
+        let ratio = ui.tokens.contrast_ratio(a, b)
+        if ratio < least { out.push("${name} ${ratio}; ") }
+    }
+    out
+}
+
+test "words stand out from what is behind them" {
+    for l in [LIGHT, DARK] {
+        let bad = low(l, 4.5, [
+            ("ink on win", l.ink, l.win)
+            ("ink on side", l.ink, l.side)
+            ("ink on raise", l.ink, l.raise)
+            ("ink on raise, pressed", l.ink, over(l.ink, 0.12, l.raise))
+            ("ink on sel", l.ink, l.sel)
+            ("ink on agent_tint", l.ink, l.agent_tint)
+            ("ink on term", l.ink, l.term)
+            ("ink on sel, under the pointer", l.ink, over(l.ink, 0.06, l.sel))
+            ("ink on sel, pressed", l.ink, over(l.ink, 0.12, l.sel))
+            ("ink2 on win", l.ink2, l.win)
+            ("ink2 on win, pressed", l.ink2, over(l.ink, 0.12, l.win))
+            ("ink2 on side, pressed", l.ink2, over(l.ink, 0.12, l.side))
+            ("ink2 on side", l.ink2, l.side)
+            ("ink2 on raise", l.ink2, l.raise)
+            ("ink2 on sel", l.ink2, l.sel)
+            ("ink2 on agent_tint", l.ink2, l.agent_tint)
+            ("agent_ink on win", l.agent_ink, l.win)
+            ("agent_ink on sel", l.agent_ink, l.sel)
+            ("agent_ink on agent_tint", l.agent_ink, l.agent_tint)
+            ("agent_ink on win, pressed", l.agent_ink, over(l.ink, 0.12, l.win))
+            ("agent_on on agent", l.agent_on, l.agent)
+            ("agent_on on agent, pressed", l.agent_on, over(l.ink, 0.12, l.agent))
+            ("stop on win", l.stop, l.win)
+            ("stop on win, pressed", l.stop, over(l.ink, 0.12, l.win))
+            ("win on ink", l.win, l.ink)
+            ("win on ink, pressed", l.win, over(l.win, 0.12, l.ink))
+        ])
+        assert bad == ""
+    }
+}
+
+test "controls and the focus ring stand out from what is behind them" {
+    for l in [LIGHT, DARK] {
+        let bad = low(l, 3.0, [
+            ("mark on sel", l.ink, l.sel)
+            ("mark on win", l.ink, l.win)
+            ("mark on side", l.ink, l.side)
+            ("ctl on win: title bar icons, the later part of the timeline", over(l.ink, l.ctl_a, l.win), l.win)
+            ("ctl on raise", over(l.ink, l.ctl_a, l.raise), l.raise)
+            ("ctl of raise on win", over(l.ink, l.ctl_a, l.raise), l.win)
+            ("ctl of raise on agent_tint", over(l.ink, l.ctl_a, l.raise), l.agent_tint)
+            ("agent on win", l.agent, l.win)
+            ("agent on agent_tint", l.agent, l.agent_tint)
+            ("agent on sel", l.agent, l.sel)
+            ("agent on win, pressed", l.agent, over(l.ink, 0.12, l.win))
+            ("stop on win", l.stop, l.win)
+            ("stop on raise", l.stop, l.raise)
+            ("focus on win", l.focus, l.win)
+            ("focus on side", l.focus, l.side)
+            ("focus on raise", l.focus, l.raise)
+            ("focus on sel", l.focus, l.sel)
+            ("focus on agent_tint", l.focus, l.agent_tint)
+            ("focus on term", l.focus, l.term)
+        ])
+        assert bad == ""
+    }
+}
+
+test "an agent's words cannot hide, turn round or run on" {
+    assert words("Safe: \u{202e}txt.exe\u{202c}\u{7}\r\nDone\t!", 200) == "Safe: txt.exe Done !"
+    assert words("abcdef", 6) == "abcdef"
+    assert words("abcdefg", 6) == "abcdef…"
+    assert words("שלום مرحبا 日本", 200) == "שלום مرحبا 日本"
+    assert words("", 200) == ""
+}
+
+test "characters that show nothing are left out" {
+    for c in [0x7u32, 0x9f, 0xad, 0x34f, 0x61c, 0x115f, 0x17b4, 0x180e, 0x200b, 0x2066, 0x2800, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xfff9, 0xe0041] {
+        let one = std.text.from_scalar(c)
+        assert words("a${one}${one}b", 200) == "ab"
+    }
+}
+
+test "a letter keeps three marks, from any part of Unicode" {
+    // Accents, Hebrew points, an accent of the extended block, a ring round the letter, a half mark.
+    for c in [0x301u32, 0x5b0, 0x1ab0, 0x20dd, 0xfe20] {
+        let one = std.text.from_scalar(c)
+        assert words("e${one}${one}${one}${one}${one}x", 200) == "e${one}${one}${one}x"
+        // Hidden characters between the marks do not start the count again.
+        assert words("e${one}${one}\u{34f}${one}\u{200d}${one}x", 200) == "e${one}${one}${one}x"
+    }
+}
+
+test "the letters of a Korean syllable are not marks, but do not pile up" {
+    let syllable = "\u{1100}\u{1161}\u{11a8}"
+    assert words("${syllable}\u{301}\u{300}x", 200) == "${syllable}\u{301}\u{300}x"
+    let long: str = "\u{1100}"
+    for _ in 0..9u64 { long.push("\u{11a8}") }
+    assert words("${long}x", 200) == "\u{1100}\u{11a8}\u{11a8}\u{11a8}x"
+}
+
+test "every run of white space is one space" {
+    for c in [0x9u32, 0xa, 0xb, 0xc, 0xd, 0x20, 0x85, 0xa0, 0x2003, 0x2028, 0x2029, 0x3000] {
+        let one = std.text.from_scalar(c)
+        assert words("${one}a${one}${one}\u{200b}${one}b", 200) == "a b"
+    }
+}
+
+test "what is left out cannot run on either" {
+    let long: str = ""
+    for _ in 0..40u64 { long.push("\u{200b}") }
+    assert words("a${long}b", 11) == "ab"
+    assert words("a${long}b", 10) == "a…"
+    assert words("a${long}b", std.u64.MAX) == "ab"
+}

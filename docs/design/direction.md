@@ -31,15 +31,20 @@ On 23 December 2026 the owner looked at three directions and asked for a combina
 | --- | --- |
 | labwc has no blur, and an app cannot read the windows behind it. Blood's own blur works only on macOS | Glass draws a copy of the wallpaper that was blurred ahead of time. A window that passes behind the lane does not show through |
 | labwc draws title bars, so an app cannot put its own controls there | Title bars hold only the window's name and buttons |
-| Translucent panels come out too bright | Glass panels are painted opaque, wallpaper copy included, except at their rounded corners |
+| labwc draws one centred shadow per window and no light edge. The mockup moves its shadow down and gives dark windows a faint light edge | The nearest centred shadow, and no edge |
+| labwc starts a window's title right after its buttons and cannot add a gap | The title starts 77 points from the window's edge. The mockup has 86 |
+| labwc rounds only the top corners of a window | The shared window code rounds the bottom ones. They stay round when a window is maximised |
+| At 2x, labwc scales up the corner pieces of its title bar and leaves a thin line beside them | Nothing yet. The virtual machine runs at 1x, where there is no line |
+| Blood draws shadows in black only | Black, at the mockup's strength |
 | Without a GPU, a full window redraws at 30 to 38 frames a second on a large screen at 2x | Only the lane moves, for 200 ms. It hands labwc 53 frames a second there. Test at 1x until the virtual machine has a GPU |
 | A panel's place is fixed when it opens | The lane is a panel that stays still, with its content sliding inside it |
 
-labwc can place everything in this design. The [graphics test](../research/graphics.md) shows the floating bar, the Dock and the lane over a maximised window. The lane hands labwc 56 frames a second at 1x. Three runs did not detect a slowdown from a panel lying over a moving window. Rounded window corners and shadows depend on labwc's theme, so ticket 004 checks them. No part of the design needs ticket 018 first.
+labwc can place everything in this design. The [graphics test](../research/graphics.md) shows the floating bar, the Dock and the lane over a maximised window. The lane hands labwc 56 frames a second at 1x. Three runs did not detect a slowdown from a panel lying over a moving window. No part of the design needs ticket 018 first.
 
 ## Rules for every interface ticket
 
 - Icons, type and names are our own. Copy nothing from Apple.
+- The typefaces are Inter for the interface and JetBrains Mono for code. This waits for the owner's approval.
 - Text meets 4.5:1 and controls 3:1 in light and dark, measured against the real pixels behind them.
 - Everything works from the keyboard with a visible ring.
 - Agent-supplied words are shown as the agent's: "Claude Code says".

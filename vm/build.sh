@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 inside() { limactl shell --workdir / "$vm" "$@"; }
 vm=$1; to=/var/lib/marrow/vm
 provision() {
-  COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root . |
+  COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root . -C ../docs/design/mockups wallpaper-light.jpg wallpaper-dark.jpg |
     inside sudo sh -c "rm -rf $to && mkdir -p $to && tar -x -C $to"
   inside sudo $to/provision.sh
 }
@@ -19,7 +19,9 @@ if ! cmp -s marrow.yaml "$(limactl list --format '{{.Dir}}' "$vm")/lima.yaml"; t
 fi
 limactl start --tty=false "$vm"
 provision
-if inside test -e /run/marrow-restart; then
+# The machine answers in words. A call that fails says nothing, and stops the script here.
+restart=$(inside sh -c 'if test -e /run/marrow-restart; then echo yes; else echo no; fi')
+if [ "$restart" = yes ]; then
   echo "== Restarting with the full kernel"
   limactl stop "$vm"; limactl start --tty=false "$vm"; provision
 fi

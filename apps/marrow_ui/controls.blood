@@ -1,0 +1,669 @@
+/// The shared controls. Each takes the look it is drawn in. Blood draws the focus ring round the part
+/// whose `focus_for` names the control, and draws none without it.
+///
+/// A control with several choices is one stop for the Tab key: the arrow keys, Home and End move
+/// within it, and the focus ring stands on the current choice.
+namespace marrow_ui
+
+priv const CLEAR: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+/// `bg` under the pointer (`t` 0.06) or pressed (`t` 0.12).
+priv fn shade(l: Look, bg: u32, t: f32) -> ui.Color {
+    ui.Color.over_srgb(solid(bg), solid(if bg == l.ink { l.win } else { l.ink }), t)
+}
+
+/// Shows that the control beside it is under the pointer or pressed. Blood knows that only of a
+/// whole control, not of one row or tab in it.
+priv fn touch<Msg>(mut v: ui.View<Msg>, l: Look) {
+    let st = v.style(ui.Style {
+        radius: RADIUS_ROW
+        bg: .Some(CLEAR)
+        hover_bg: .Some(ui.Color.from_rgb(l.ink, 0.06))
+        pressed_bg: .Some(ui.Color.from_rgb(l.ink, 0.12))
+        inherit_hover: true
+    })
+    v.rect("touch", ui.Box { w: .Fill, h: .Fill, style: st })
+    v.decorative()
+}
+
+/// The mark of the current row or tab, next to its background, which is faint.
+priv fn mark<Msg>(mut v: ui.View<Msg>, l: Look, w: f32, h: f32) {
+    v.rect("now", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { radius: 1.5, bg: .Some(solid(l.ink)) }) })
+}
+
+// Text
+
+priv fn say<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: u32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(solid(ink)) })
+    v.text(key, text, st)
+}
+
+pub fn label<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v, key, text, TEXT, ui.FACE_REGULAR, l.ink) }
+/// Second level: sizes, dates and column names.
+pub fn small<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v, key, text, TEXT_SMALL, ui.FACE_REGULAR, l.ink2) }
+/// The name of the program in the menu bar.
+pub fn strong<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v, key, text, TEXT, ui.FACE_SEMIBOLD, l.ink) }
+pub fn heading<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v, key, text, TEXT_TITLE, ui.FACE_SEMIBOLD, l.ink) }
+
+// Icons
+
+@derive(Copy, Eq)
+pub enum Icon { Close, Down, File, Tick, Lane, LaneOpen }
+
+/// A stroked 16 point icon. It says nothing by itself: name the control it stands in.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ..ui.canvas.StrokeStyle.plain(ink) }
+        match icon {
+            .Close => {
+                c.line(ui.canvas.Pt.new(4.0, 4.0), ui.canvas.Pt.new(12.0, 12.0), st)
+                c.line(ui.canvas.Pt.new(12.0, 4.0), ui.canvas.Pt.new(4.0, 12.0), st)
+            }
+            .Down => {
+                c.line(ui.canvas.Pt.new(4.5, 6.5), ui.canvas.Pt.new(8.0, 10.0), st)
+                c.line(ui.canvas.Pt.new(8.0, 10.0), ui.canvas.Pt.new(11.5, 6.5), st)
+            }
+            .File => {
+                c.line(ui.canvas.Pt.new(4.0, 2.5), ui.canvas.Pt.new(9.0, 2.5), st)
+                c.line(ui.canvas.Pt.new(9.0, 2.5), ui.canvas.Pt.new(12.0, 5.5), st)
+                c.line(ui.canvas.Pt.new(12.0, 5.5), ui.canvas.Pt.new(12.0, 13.5), st)
+                c.line(ui.canvas.Pt.new(12.0, 13.5), ui.canvas.Pt.new(4.0, 13.5), st)
+                c.line(ui.canvas.Pt.new(4.0, 13.5), ui.canvas.Pt.new(4.0, 2.5), st)
+            }
+            .Tick => {
+                c.line(ui.canvas.Pt.new(3.5, 8.5), ui.canvas.Pt.new(6.5, 11.5), st)
+                c.line(ui.canvas.Pt.new(6.5, 11.5), ui.canvas.Pt.new(12.5, 4.5), st)
+            }
+            .Lane | .LaneOpen => {
+                c.line(ui.canvas.Pt.new(2.5, 2.75), ui.canvas.Pt.new(13.5, 2.75), st)
+                c.line(ui.canvas.Pt.new(14.25, 3.5), ui.canvas.Pt.new(14.25, 12.5), st)
+                c.line(ui.canvas.Pt.new(13.5, 13.25), ui.canvas.Pt.new(2.5, 13.25), st)
+                c.line(ui.canvas.Pt.new(1.75, 12.5), ui.canvas.Pt.new(1.75, 3.5), st)
+                c.line(ui.canvas.Pt.new(10.0, 2.75), ui.canvas.Pt.new(10.0, 13.25), st)
+                if icon is .LaneOpen {
+                    c.line(ui.canvas.Pt.new(12.1, 5.0), ui.canvas.Pt.new(12.1, 11.0), ui.canvas.StrokeStyle { width: 4.0, ..st })
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The mark of an agent: a filled dot while it works, a ring while it does not.
+priv fn pulse<Msg>(mut v: ui.View<Msg>, key: str, ink: ui.Color, busy: bool) {
+    let st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if busy { ink } else { CLEAR })
+        border: .Some(ink)
+        border_w: 2.0
+    })
+    v.rect(key, ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: st })
+    v.decorative()
+}
+
+/// Space above and below the words in a control of height `h`. Blood centres one line only in a box
+/// of up to 2.2 times the size of the words, and starts at the top of a taller one.
+priv fn above(h: f32) -> f32 { std.f32.max(0.0, (h - ROW) * 0.5) }
+
+// Buttons
+
+@derive(Copy, Eq)
+pub enum ButtonKind { Plain, Primary, Stop }
+
+@derive(Copy)
+pub struct Button {
+    kind: ButtonKind = .Plain
+    w: ui.Sizing = ui.Sizing.Hug
+    h: f32 = 32.0
+    /// Round ends, for a button in the menu bar.
+    capsule: bool = false
+    off: bool = false
+}
+
+pub fn button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, b: Button, move msg: Msg) {
+    let (bg, ink, line) = if b.off { (l.win, l.ink2, l.line()) } else {
+        match b.kind {
+            .Plain => (l.raise, l.ink, l.ctl())
+            .Primary => (l.ink, l.win, solid(l.ink))
+            .Stop => (l.win, l.stop, solid(l.stop))
+        }
+    }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(TEXT, ui.FACE_SEMIBOLD, .Center)
+        pad: ui.Insets.xy(if b.h < 28.0 { 10.0 } else { b.h * 0.4 }, above(b.h))
+        radius: if b.capsule { b.h * 0.5 } else { std.f32.round(b.h * 0.29) }
+        bg: .Some(solid(bg))
+        color: .Some(solid(ink))
+        border: .Some(line)
+        border_w: 1.0
+        hover_bg: .Some(shade(l, bg, if b.off { 0.0 } else { 0.06 }))
+        pressed_bg: .Some(shade(l, bg, if b.off { 0.0 } else { 0.12 }))
+        focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, b.w, .Fixed { pt: b.h }, st, move msg)
+    if b.off { v.describe(ui.DISABLED, "") }
+}
+
+/// A button that is only an icon. `label` is its name.
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, shape: Icon, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: ROW }, h: .Fixed { pt: ROW } }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(0.0, ui.FACE_REGULAR)
+            radius: 8.0
+            bg: .Some(CLEAR)
+            hover_bg: .Some(ui.Color.from_rgb(l.ink, 0.06))
+            pressed_bg: .Some(ui.Color.from_rgb(l.ink, 0.12))
+            focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        v.col("icon", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "shape", shape, solid(l.ink2))
+        }
+    }
+}
+
+/// The menu bar's agent button, which opens the agent lane. It is teal while an agent works, so
+/// nothing else may look like it.
+pub fn agent_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, busy: bool, open: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
+        let bg = if busy { solid(l.agent) } else { CLEAR }
+        let ink = if busy { solid(l.agent_on) } else { solid(l.ink) }
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(TEXT, ui.FACE_MEDIUM)
+            pad: ui.Insets { left: 27.0, right: 33.0, top: 0.0, bottom: 0.0 }
+            corners: .Capsule
+            bg: .Some(bg)
+            hover_bg: .Some(if busy { shade(l, l.agent, 0.06) } else { ui.Color.from_rgb(l.ink, 0.06) })
+            pressed_bg: .Some(if busy { shade(l, l.agent, 0.12) } else { ui.Color.from_rgb(l.ink, 0.12) })
+            color: .Some(ink)
+            // The fill alone is too faint on the glass of a light wallpaper.
+            border: .Some(if busy { solid(l.agent_ink) } else { l.ctl() })
+            border_w: 1.0
+            focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", label, .Hug, .Fill, st, move msg)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 11.0, right: 9.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            pulse(mut v, "pulse", if busy { ink } else { l.ctl() }, busy)
+            v.space()
+            icon(mut v, "lane", if open { .LaneOpen } else { .Lane }, ink)
+        }
+    }
+}
+
+pub fn switch<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(TEXT, ui.FACE_REGULAR)
+            pad: ui.Insets { left: 0.0, right: 48.0, top: above(32.0), bottom: above(32.0) }
+            bg: .Some(CLEAR)
+            color: .Some(solid(l.ink))
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        v.describe_switch(on)
+        touch(mut v, l)
+        v.row("overlay", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.space()
+            let glide = ui.motion.SNAP.enter
+            let track = v.style(ui.Style {
+                corners: .Capsule
+                bg: .Some(if on { solid(l.ink) } else { solid(l.raise) })
+                border: .Some(if on { solid(l.ink) } else { l.ctl() })
+                border_w: 1.0
+                transition: .Curve(glide)
+                focus_for: owner
+            })
+            v.stack("track", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 22.0 }, style: track }) { mut v =>
+                let left: f32 = if on { 17.0 } else { 3.0 }
+                let thumb = v.style(ui.Style {
+                    corners: .Capsule
+                    bg: .Some(if on { solid(l.win) } else { l.ctl() })
+                    transition: .Curve(glide)
+                })
+                v.row("rail", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, right: 0.0, top: 3.0, bottom: 3.0 } }) { mut v =>
+                    v.rect("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: thumb })
+                }
+            }
+        }
+    }
+}
+
+/// A text field under its name. `error` says what is wrong with `value`, or is empty.
+pub fn field<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str, error: str, send: |move str| -> Msg) {
+    let wrong = error != ""
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        say(mut v, "name", label, TEXT_SMALL, ui.FACE_MEDIUM, l.ink)
+        v.decorative()
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(TEXT, ui.FACE_REGULAR)
+            pad: ui.Insets.xy(8.0, above(32.0))
+            radius: RADIUS_FIELD
+            bg: .Some(solid(l.raise))
+            // Blood writes the name of an empty field in it too.
+            // shortcut: this also hides the first word of an input method, change it when Marrow gets one.
+            color: .Some(if value == "" { CLEAR } else { solid(l.ink) })
+            caret_ink: .Some(solid(l.ink))
+            border: .Some(if wrong { solid(l.stop) } else { l.ctl() })
+            border_w: if wrong { 1.5 } else { 1.0 }
+            focus_for: v.scope_id().child("box").child("text")
+        })
+        v.col("box", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let name = if wrong { "${label}, ${error}" } else { label.clone() }
+            v.field("text", name, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }, send)
+            if wrong {
+                say(mut v, "error", error, TEXT_SMALL, ui.FACE_REGULAR, l.stop)
+                v.decorative()
+            }
+        }
+    }
+}
+
+// Controls with a current choice
+
+/// `at`, or the last of `n` choices when that one has gone.
+priv fn kept(at: u64, n: u64) -> u64 { std.num.min(at, n - 1) }
+
+/// The one focus stop of a control with `n` choices of equal size, and its keys. Declared first, so
+/// what the choices look like is painted over it. A press or a drag moves to the choice under it.
+priv fn choices<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    l: Look,
+    label: str,
+    value: str,
+    at: u64,
+    n: u64,
+    across: bool,
+    send: |u64| -> Msg,
+) {
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(CLEAR) })
+    v.button_box("action", label, .Fill, .Fill, st, send(at))
+    v.describe(0u8, value)
+    let before = if at > 0 { at - 1 } else { 0 }
+    let after = std.num.min(at + 1, n - 1)
+    v.on_key(.Up, ui.Mods {}, send(before))
+    v.on_key(.Left, ui.Mods {}, send(before))
+    v.on_key(.Down, ui.Mods {}, send(after))
+    v.on_key(.Right, ui.Mods {}, send(after))
+    v.on_key(.Home, ui.Mods {}, send(0))
+    v.on_key(.End, ui.Mods {}, send(n - 1))
+    v.on_drag { ev =>
+        if ev.kind is .End | .Cancel { return .None }
+        let part = if across { (ev.x - ev.rect.x) / ev.rect.w } else { (ev.y - ev.rect.y) / ev.rect.h }
+        .Some(send(std.num.min(n - 1, (ui.clamp01(part) * n.to_f32()).to_u64())))
+    }
+    touch(mut v, l)
+}
+
+pub struct Row {
+    label: str
+    /// Shown at the right in second-level ink, such as a size.
+    end: str = ""
+    icon: Option<Icon> = .None
+    /// An agent asks about this row.
+    asked: bool = false
+}
+
+/// Rows with one current: the files in a folder, or the places in a sidebar. Here and in the controls
+/// below, the last choice is current when `at` is past the end.
+pub fn list<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, rows: [Row], at: u64, send: |u64| -> Msg) {
+    if rows.len() == 0 { return }
+    let at = kept(at, rows.len())
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW * rows.len().to_f32() } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let value = rows[at].label.clone()
+        if rows[at].end != "" { value.push(", ${rows[at].end}") }
+        if rows[at].asked { value.push(", an agent asks about this") }
+        choices(mut v, l, label, value, at, rows.len(), false, send)
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..rows.len() {
+                let now = i == at
+                let st = v.style(ui.Style {
+                    radius: RADIUS_ROW
+                    pad: ui.Insets.xy(8.0, 0.0)
+                    bg: .Some(if now { solid(l.sel) } else if rows[i].asked { solid(l.agent_tint) } else { CLEAR })
+                    border: .Some(if rows[i].asked { solid(l.agent) } else { CLEAR })
+                    border_w: 1.5
+                    clip_children: true
+                })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center, style: st }) { mut v =>
+                    if rows[i].icon is .Some(shape) { icon(mut v, "icon", shape, solid(l.ink2)) }
+                    say(mut v, "label", rows[i].label, TEXT, if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, l.ink)
+                    v.space()
+                    if rows[i].end != "" { small(mut v, l, "end", rows[i].end) }
+                }
+            }
+        }
+        // After the rows, or the next one would paint over the focus ring. The ring lies 4 points
+        // outside what it is for, so this one lies along the edge of the row.
+        v.col("focus", ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: ROW * at.to_f32(), bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.stack("row", ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+                v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => mark(mut v, l, 3.0, 14.0) }
+                v.col("inner", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+                    v.rect("ring", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: RADIUS_ROW - 4.0, focus_for: owner }) })
+                }
+            }
+        }
+    }
+}
+
+pub struct Tab {
+    label: str
+    /// An agent works in this tab.
+    agent: bool = false
+}
+
+pub fn tabs<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, tabs: [Tab], at: u64, send: |u64| -> Msg) {
+    if tabs.len() == 0 { return }
+    let at = kept(at, tabs.len())
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let value = if tabs[at].agent { "${tabs[at].label}, an agent works here" } else { tabs[at].label.clone() }
+        choices(mut v, l, label, value, at, tabs.len(), true, send)
+        v.row("tabs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..tabs.len() {
+                let now = i == at
+                let st = v.style(ui.Style {
+                    radius: RADIUS_ROW
+                    pad: ui.Insets.xy(8.0, 0.0)
+                    bg: .Some(if now { solid(l.sel) } else { CLEAR })
+                    clip_children: true
+                    focus_for: if now { owner } else { ui.NO_KEY }
+                })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fill, gap: GAP, align: .Center, justify: .Center, style: st }) { mut v =>
+                    if tabs[i].agent { pulse(mut v, "agent", solid(l.agent), true) }
+                    let ink = if tabs[i].agent { l.agent_ink } else if now { l.ink } else { l.ink2 }
+                    say(mut v, "label", tabs[i].label, TEXT, if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ink)
+                }
+            }
+        }
+        v.row("marks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..tabs.len() {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Center }) { mut v =>
+                    if i == at { mark(mut v, l, 14.0, 3.0) }
+                }
+            }
+        }
+    }
+}
+
+/// The steps of a task, oldest first, with a thumb to drag between them. Teal, because the steps
+/// are an agent's.
+pub fn timeline<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, steps: [Row], at: u64, send: |u64| -> Msg) {
+    if steps.len() == 0 { return }
+    let step: f32 = 24.0
+    let n = steps.len()
+    let at = kept(at, n)
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: step * n.to_f32() } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        choices(mut v, l, label, "${steps[at].end}, ${steps[at].label}", at, n, false, send)
+        v.col("rail", ui.Box { pad: ui.Insets { left: 8.0, right: 0.0, top: step * 0.5, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let done = v.style(ui.Style { radius: 2.0, bg: .Some(solid(l.agent)) })
+            let later = v.style(ui.Style { radius: 2.0, bg: .Some(l.ctl()) })
+            v.rect("done", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: step * at.to_f32() }, style: done })
+            v.rect("later", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: step * (n - 1 - at).to_f32() }, style: later })
+        }
+        v.col("thumb", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: step * at.to_f32() + 2.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style {
+                corners: .Capsule
+                bg: .Some(solid(l.win))
+                border: .Some(solid(l.agent))
+                border_w: 5.0
+                focus_for: owner
+            })
+            v.rect("knob", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: st })
+        }
+        v.col("steps", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 30.0, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            for i in 0..n {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: step }, gap: GAP, align: .Center }) { mut v =>
+                    let face = if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                    say(mut v, "label", steps[i].label, TEXT, face, if i > at { l.ink2 } else { l.ink })
+                    v.space()
+                    small(mut v, l, "end", steps[i].end)
+                }
+            }
+        }
+    }
+}
+
+/// An open menu: its highlighted row, its button, and what `settle` found out about that button.
+@derive(Copy, Eq)
+pub struct Open { row: u64, owner: ui.Id, place: Option<Place> = .None }
+
+/// Where a button is, in a window of `w` by `h`.
+@derive(Copy, Eq)
+pub struct Place { at: ui.Rect, w: f32, h: f32 }
+
+priv fn Open.to(o: Open, row: u64) -> Menu { .At { open: .Some(Open { row, ..o }) } }
+
+/// Finds the button of a menu that has just opened, and shuts a menu whose highlighted row has gone or
+/// whose window has another size. A program calls it from the `settle` of `run`, because only a scene
+/// knows where a control is, however it was pressed, and drawing cannot change the program's state.
+pub fn settle<Msg>(mut open: Option<Open>, rows: u64, scene: ui.Scene<Msg>) {
+    let .Some(o) = open else { return }
+    let (w, h) = (scene.draft.vw, scene.draft.vh)
+    let place: Option<Place> = if o.place is .Some(_) { o.place } else if scene.rect_of(o.owner) is .Some(at) { .Some(Place { at, w, h }) } else { .None }
+    open = if place is .Some(p) && p.w == w && p.h == h && o.row < rows { .Some(Open { place, ..o }) } else { .None }
+}
+
+/// What a menu asks for: `At` moves the highlight, opens the menu, or shuts it with `.None`.
+@derive(Copy, Eq)
+pub enum Menu { At { open: Option<Open> }, Pick { row: u64 } }
+
+/// Wider and higher than any screen, both ways from any place on it.
+priv const FAR: f32 = 20000.0
+
+/// Whether this is Enter or Space again because it is held down. One press must not open and pick.
+priv fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space) }
+
+/// A button that shows the current choice, `rows[now]`, and opens a menu of all under itself, or above
+/// where there is more room, or over itself where neither side has room for a row. A menu too high for
+/// the window shows the rows round the highlight. `name` says what it chooses. `open` is `.None` while
+/// the menu is shut, and must go through `settle` before each draw. The ring stands on the row, so on
+/// every message the program must also give the focus back to the id that comes with it: a press on a
+/// row or outside the menu took it away.
+///
+/// Two limits. A window lower than a row and the edges of the menu, about 58 points, cuts the menu off.
+/// An open menu stays where it opened if its button moves while the window keeps its size.
+pub fn menu_button<Msg>(
+    mut v: ui.View<Msg>,
+    l: Look,
+    key: str,
+    name: str,
+    rows: [str],
+    now: u64,
+    open: Option<Open>,
+    send: |Menu, ui.Id| -> Msg,
+) {
+    let n = rows.len()
+    if n == 0 { return }
+    let now = kept(now, n)
+    // Reading the size makes Blood draw again after a resize, so that `settle` runs.
+    let _ = (v.width(), v.height())
+    let open: Option<Open> = if open is .Some(o) && o.row < n { open } else { .None }
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+        let owner = v.scope_id().child("trigger").child("action")
+        let shut = Menu.At { open: .None }
+        v.stack("trigger", ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(0.0, ui.FACE_REGULAR)
+                radius: 8.0
+                bg: .Some(solid(l.raise))
+                hover_bg: .Some(shade(l, l.raise, 0.06))
+                pressed_bg: .Some(shade(l, l.raise, 0.12))
+                border: .Some(l.ctl())
+                border_w: 1.0
+                focus_for: if open is .Some(_) { ui.NO_KEY } else { owner }
+            })
+            let opened = Menu.At { open: .Some(Open { row: now, owner }) }
+            v.button_box("action", name, .Fill, .Fill, st, send(if open is .Some(_) { shut } else { opened }, owner))
+            if open is .Some(o) { v.describe(ui.EXPANDED, rows[o.row]) } else { v.describe(0u8, rows[now]) }
+            v.on_input { move ev =>
+                if held(ev) { return .Take }
+                let opens = match ev.kind {
+                    .Down { button, .. } => button == .Left
+                    .Key { key, .. } => ev.mods == ui.Mods {} && key == .Down
+                    _ => false
+                }
+                if opens && open is .None { .Send(send(opened, owner)) } else { .Pass }
+            }
+            v.row("value", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, right: 6.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                say(mut v, "text", rows[now], TEXT_SMALL, ui.FACE_REGULAR, l.ink)
+                icon(mut v, "down", .Down, solid(l.ink2))
+            }
+        }
+        if open is .Some(o) && o.place is .Some(p) {
+            let i = o.row
+            // No size, so the menu moves nothing that stands below the button.
+            let over = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.row("away", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
+                // For the whole window, because the focus stays on the button.
+                v.key(.Up, ui.Mods {}, send(o.to(if i > 0 { i - 1 } else { 0 }), owner))
+                v.key(.Down, ui.Mods {}, send(o.to(kept(i + 1, n)), owner))
+                v.key(.Home, ui.Mods {}, send(o.to(0), owner))
+                v.key(.End, ui.Mods {}, send(o.to(n - 1), owner))
+                v.key(.Enter, ui.Mods {}, send(.Pick { row: i }, owner))
+                v.key(.Space, ui.Mods {}, send(.Pick { row: i }, owner))
+                v.key(.Escape, ui.Mods {}, send(shut, owner))
+                v.key(.Tab, ui.Mods {}, send(shut, owner))
+                v.key(.Tab, ui.Mods { shift: true }, send(shut, owner))
+                v.col("across", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center }) { mut v =>
+                    v.rect("press", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: FAR }, style: v.style(ui.Style { bg: .Some(CLEAR) }) })
+                    v.on_click(send(shut, owner))
+                    v.on_input { move ev => if ev.kind is .Focus { .Send(send(o.to(i), owner)) } else { .Pass } }
+                    v.decorative()
+                }
+            }
+            // The menu keeps 8 points from the button and from the edges of the window.
+            let under = p.at.y + p.at.h + 8.0
+            let below = p.h - under - 8.0
+            let above = p.at.y - 16.0
+            let up = below < ROW * n.to_f32() + 16.0 && above > below
+            let side = if up { above } else { below }
+            let room = if side < ROW + 16.0 { p.h - 16.0 } else { side }
+            let fit = std.num.min(n, (std.f32.max(ROW, room - 16.0) / ROW).to_u64())
+            let first = std.num.min(i - std.num.min(i, fit / 2), n - fit)
+            let high = ROW * fit.to_f32() + 16.0
+            let wide = std.f32.max(0.0, std.f32.min(180.0, p.w - 16.0))
+            let x = std.f32.max(0.0, std.f32.min(p.at.x, p.w - wide - 8.0))
+            let y = std.f32.max(0.0, std.f32.min(if up { p.at.y - high - 8.0 } else { under }, p.h - high - 8.0))
+            // Boxes round this place, because a child cannot stand left of its parent or above it.
+            v.row("menu", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
+                let panel = v.style(ui.Style {
+                    pad: ui.Insets.all(8.0)
+                    radius: RADIUS_NOTICE
+                    bg: .Some(solid(l.raise))
+                    border: .Some(l.line())
+                    border_w: 1.0
+                    shadow_blur: 24.0
+                    shadow_dy: 8.0
+                    shadow_alpha: 0.24
+                    overlay: true
+                })
+                let top = ui.Insets { left: 0.0, right: 0.0, top: FAR / 2.0 + y - under, bottom: 0.0 }
+                let left = ui.Insets { left: FAR / 2.0 + x - p.at.x, right: 0.0, top: 0.0, bottom: 0.0 }
+                v.col("down", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center, pad: top }) { mut v =>
+                    v.row("along", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: high }, pad: left }) { mut v =>
+                        v.col("panel", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: panel }) { mut v =>
+                            for row in first..first + fit { item(mut v, l, rows[row], row, row == now, o, n, fit, send) }
+                        }
+                        turn(mut v, o, n, fit, send)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// For the panel and for each row, because Blood gives the wheel only to the topmost control that
+/// listens. The wheel moves the highlight, and the rows with it. A press gives a row the focus, and
+/// the message gives it back at once: a held key must not pick, and the row goes when the menu shuts.
+priv fn turn<Msg>(mut v: ui.View<Msg>, o: Open, n: u64, fit: u64, send: |Menu, ui.Id| -> Msg) {
+    v.on_input { move ev =>
+        if ev.kind is .Focus { return .Send(send(o.to(o.row), o.owner)) }
+        if ev.kind is .Wheel { dy, .. } && dy != 0.0 && fit < n {
+            return .Send(send(o.to(if dy > 0.0 { kept(o.row + 1, n) } else if o.row > 0 { o.row - 1 } else { 0 }), o.owner))
+        }
+        .Pass
+    }
+}
+
+priv fn item<Msg>(mut v: ui.View<Msg>, l: Look, label: str, row: u64, now: bool, o: Open, n: u64, fit: u64, send: |Menu, ui.Id| -> Msg) {
+    let lit = row == o.row
+    v.stack_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(TEXT, ui.FACE_REGULAR)
+            pad: ui.Insets { left: 28.0, right: 8.0, top: 0.0, bottom: 0.0 }
+            radius: 8.0
+            bg: .Some(if lit { solid(l.sel) } else { CLEAR })
+            hover_bg: .Some(if lit { shade(l, l.sel, 0.06) } else { ui.Color.from_rgb(l.ink, 0.06) })
+            pressed_bg: .Some(if lit { shade(l, l.sel, 0.12) } else { ui.Color.from_rgb(l.ink, 0.12) })
+            color: .Some(solid(l.ink))
+            focus_for: if lit { o.owner } else { ui.NO_KEY }
+        })
+        v.button_box("row", label, .Fill, .Fill, st, send(.Pick { row }, o.owner))
+        v.describe(if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if now { "current" } else { "" })
+        turn(mut v, o, n, fit, send)
+        if now {
+            // A part of a menu takes the presses that land on it, unless it says otherwise.
+            let pad = ui.Insets { left: 7.0, right: 0.0, top: 0.0, bottom: 0.0 }
+            v.row("now", ui.Box { h: .Fill, align: .Center, pad, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+                v.decorative()
+                icon(mut v, "tick", .Tick, solid(l.ink))
+            }
+        }
+    }
+}
+
+// Agents
+
+/// An agent's own words, always under its name. Both are cleaned here, so callers pass them raw.
+pub fn said<Msg>(mut v: ui.View<Msg>, l: Look, key: str, who: str, text: str) {
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(solid(l.agent)) }) })
+        v.decorative()
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 10.0, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+            let name = v.style(ui.Style { font: ui.Font.sized(TEXT_SMALL, ui.FACE_MEDIUM), color: .Some(solid(l.agent_ink)) })
+            v.text_box("who", "${words(who, 40)} says", .Fill, .Hug, name)
+            let st = v.style(ui.Style { font: ui.Font.sized(TEXT, ui.FACE_REGULAR), color: .Some(solid(l.ink)), clip_children: true })
+            v.text_box("words", words(text, MOST_WORDS), .Fill, .Hug, st)
+        }
+    }
+}
+
+/// `title`, `text` and `action`, the button, are Marrow's own words. `reason` is what the agent `who`
+/// gives as its reason, if it gives one.
+pub struct Notice { title: str, text: str, action: str, who: str = "", reason: str = "" }
+
+/// A question or a message about an agent.
+pub fn notice<Msg>(mut v: ui.View<Msg>, l: Look, key: str, n: Notice, move msg: Msg) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0)
+        radius: RADIUS_NOTICE
+        bg: .Some(solid(l.agent_tint))
+        border: .Some(solid(l.agent))
+        border_w: 1.5
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            say(mut v, "title", n.title, TEXT_NOTICE, ui.FACE_SEMIBOLD, l.ink)
+            v.text_box("line", n.text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(TEXT, ui.FACE_REGULAR), color: .Some(solid(l.ink)) }))
+            if n.reason != "" {
+                v.spacer("gap", .Fill, .Fixed { pt: 4.0 })
+                said(mut v, l, "said", n.who, n.reason)
+            }
+        }
+        button(mut v, l, "action", n.action, Button { h: 30.0 }, move msg)
+    }
+}

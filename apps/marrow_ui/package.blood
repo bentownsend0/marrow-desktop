@@ -1,0 +1,9 @@
+/// The look and the shared controls of every built-in app.
+Package {
+    name: "marrow_ui"
+    src: "."
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "image" }
+    ]
+}

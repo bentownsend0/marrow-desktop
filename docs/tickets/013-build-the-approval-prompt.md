@@ -11,6 +11,7 @@ Sensitive actions wait here for the person. This ticket builds the prompt with a
 ## Do
 
 - Show a waiting request as a one-line notice under the menu bar, with a Review button. It never takes the keyboard. Make it possible to place the notice and prompt in the agent lane, which ticket 027 does.
+- Announce the notice when it appears with `ui.Window.a11y_announce`. The program that shows it has to, because a shared control never sees the window. Blood's Linux host ignores the call so far, so check it with a screen reader.
 - When the person chooses Review, draw the prompt above everything from the control service, and hold the keyboard until it is answered or closed.
 - Show the agent account, the action and the full path of everything affected. Show the agent's reason separately, as a quote.
 - Put the keyboard on the prompt and not on a button. Escape closes it and leaves the notice.

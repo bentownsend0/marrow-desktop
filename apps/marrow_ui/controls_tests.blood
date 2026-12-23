@@ -1,0 +1,188 @@
+/// The controls when their rows go away, and the menu where the window has little room.
+namespace marrow_ui
+
+/// `rows` rows, with the last of four current in every control, and the menu's button at `left` and `top`.
+@derive(Copy)
+priv struct Few { rows: u64, left: f32 = 300.0, top: f32 = 0.0, open: Option<Open> = .None, picked: u64 = 99 }
+
+@derive(Copy)
+priv enum FewMsg { Move { at: u64 }, Choose { menu: Menu, back: ui.Id } }
+
+priv struct Desk { scene: ui.Scene<FewMsg>, sh: ui.Window, s: Few, w: f32 = 600.0, h: f32 }
+
+priv fn draw_few(s: Few, mut v: ui.View<FewMsg>) {
+    let names: Vec<str> = []
+    let rows: Vec<Row> = []
+    let parts: Vec<Tab> = []
+    for i in 0..s.rows {
+        names.push("row ${i}")
+        rows.push(Row { label: "row ${i}" })
+        parts.push(Tab { label: "row ${i}" })
+    }
+    v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("menu", ui.Box { pad: ui.Insets { left: s.left, right: 0.0, top: s.top, bottom: 0.0 } }) { mut v =>
+            menu_button(mut v, LIGHT, "menu", "Menu", names, 3, s.open, { menu, back => .Choose { menu, back } })
+        }
+        v.col("others", ui.Box { w: .Fixed { pt: 200.0 }, h: .Hug }) { mut v =>
+            list(mut v, LIGHT, "list", "List", rows, 3, { at => .Move { at } })
+            tabs(mut v, LIGHT, "tabs", "Tabs", parts, 3, { at => .Move { at } })
+            timeline(mut v, LIGHT, "steps", "Steps", rows, 3, { at => .Move { at } })
+        }
+    }
+}
+
+priv fn open(s: Few, h: f32) -> Desk {
+    let d = Desk { scene: ui.Scene.open<FewMsg>(256, 600.0, h), sh: ui.Window.headless(LIGHT.theme()), s, h }
+    d.scene.prefer(.Instant)
+    let _ = d.scene.step_with(d.s, mut d.sh, ui.OutlineText {}, draw_few)
+    d
+}
+
+priv fn settle_few(mut s: Few, scene: ui.Scene<FewMsg>) { settle(mut s.open, s.rows, scene) }
+
+/// `left` is how many rows there are after a message.
+priv fn send(mut d: Desk, ev: ui.Input, left: u64) {
+    feed(mut d.scene, mut d.sh, mut d.s, ev, false, settle_few, draw_few) { mut s, move msg, move cmds =>
+        s.rows = left
+        if msg is .Choose { menu, back } {
+            cmds.focus(back)
+            match menu {
+                .At { open } => s.open = open
+                .Pick { row } => {
+                    s.picked = row
+                    s.open = .None
+                }
+            }
+        }
+        move cmds
+    }
+}
+
+/// The control whose name starts with `label` and where it is, or nothing.
+priv fn find(d: Desk, label: str) -> Option<(ui.Id, ui.Rect)> {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return .Some((decl.id[i], d.scene.slab.shown.presented[i])) }
+    }
+    .None
+}
+
+priv fn place(d: Desk, label: str) -> Option<ui.Rect> { if find(d, label) is .Some((_, at)) { .Some(at) } else { .None } }
+
+/// Presses the control as a screen reader does, which says nothing of the place.
+priv fn activate(mut d: Desk, label: str, left: u64) {
+    let .Some((id, _)) = find(d, label) else { return }
+    send(mut d, .Activate { id }, left)
+}
+
+priv fn click(mut d: Desk, label: str) {
+    let .Some(at) = place(d, label) else { return }
+    let (x, y) = (at.x + 5.0, at.y + 5.0)
+    let left = d.s.rows
+    send(mut d, .Down { x, y }, left)
+    send(mut d, .Up { x, y }, left)
+}
+
+test "the last choice is current when the current one has gone, and an open menu shuts" {
+    let d = open(Few { rows: 4 }, 600.0)
+    for label in ["List, button, row 3", "Tabs, button, row 3", "Steps, button, , row 3", "Menu, button, row 3"] { assert place(d, label) is .Some(_) }
+    click(mut d, "Menu, button")
+    assert place(d, "Menu, button, row 3, expanded") is .Some(_) && place(d, "row 3, button") is .Some(_)
+    // The answer to this key leaves one row, with the highlight on row 2.
+    send(mut d, .Key { key: .Up }, 1)
+    assert d.s.open is .None
+    for label in ["List, button, row 0", "Tabs, button, row 0", "Steps, button, , row 0", "Menu, button, row 0"] { assert place(d, label) is .Some(_) }
+    assert place(d, "Menu, button, row 0, expanded") is .None && place(d, "row 0, button") is .None
+    // Shut means that keys open it again on the row that is left.
+    send(mut d, .Key { key: .Enter }, 1)
+    assert d.s.picked == 99 && d.s.open is .Some(o) && o.row == 0
+    send(mut d, .Key { key: .Enter }, 1)
+    assert d.s.picked == 0
+}
+
+/// What is wrong with the open menu, or nothing: its highlighted row must be in the window and beside the button.
+priv fn misplaced(d: Desk, up: bool) -> str {
+    let .Some(open) = d.s.open else { return "shut; " }
+    let .Some(row) = place(d, "row ${open.row}, button") else { return "row ${open.row} is not drawn; " }
+    if row.x < 16.0 || row.x + row.w > d.w - 16.0 || row.w < 60.0 { return "row ${open.row} is at ${row.x} across; " }
+    if row.y < 16.0 || row.y + row.h > d.h - 16.0 { return "row ${open.row} is at ${row.y}; " }
+    if up && row.y + row.h > d.s.top - 16.0 { return "row ${open.row} is not above; " }
+    if !up && row.y < d.s.top + ROW + 16.0 { return "row ${open.row} is not below; " }
+    ""
+}
+
+test "the menu opens where there is room, and its highlighted row is always in the window" {
+    for (top, h, up, shown) in [(20.0f32, 600.0f32, false, 12u64), (500.0, 600.0, true, 12), (20.0, 200.0, false, 4), (150.0, 200.0, true, 4)] {
+        let d = open(Few { rows: 12, top }, h)
+        // First from a screen reader, without the focus on the button and with it.
+        for _ in 0..2u64 {
+            activate(mut d, "Menu, button", 12)
+            assert misplaced(d, up) == ""
+            send(mut d, .Key { key: .Escape }, 12)
+            assert d.s.open is .None
+        }
+        click(mut d, "Menu, button")
+        let wrong = misplaced(d, up)
+        for key in [ui.KeyIn.Home, ui.KeyIn.Down, ui.KeyIn.Up] {
+            for _ in 0..12u64 {
+                send(mut d, .Key { key }, 12)
+                wrong.push(misplaced(d, up))
+            }
+        }
+        assert wrong == ""
+        let n: u64 = 0
+        for i in 0..12u64 { if place(d, "row ${i}, button") is .Some(_) { n += 1 } }
+        assert n == shown
+    }
+}
+
+test "the menu keeps inside a window that is too low or too narrow for it" {
+    for (left, top, w, h) in [(300.0f32, 22.0f32, 600.0f32, 70.0f32), (530.0, 20.0, 600.0, 600.0), (20.0, 400.0, 150.0, 600.0)] {
+        let d = open(Few { rows: 1, left, top }, h)
+        d.w = w
+        send(mut d, .Resize { width: w, height: h }, 1)
+        click(mut d, "Menu, button")
+        let .Some(row) = place(d, "row 0, button") else { assert false; return }
+        // The menu is 8 points larger than its rows, and stays 8 from the edges.
+        assert row.x >= 16.0 && row.x + row.w <= w - 16.0 && row.w > 60.0
+        assert row.y >= 16.0 && row.y + row.h <= h - 16.0
+        click(mut d, "row 0, button")
+        assert d.s.picked == 0 && d.s.open is .None
+    }
+}
+
+test "the wheel moves through a menu that is too high for the window" {
+    let d = open(Few { rows: 12, top: 20.0 }, 200.0)
+    click(mut d, "Menu, button")
+    let .Some(at) = place(d, "row 3, button") else { assert false; return }
+    for (dy, row) in [(15.0f32, 4u64), (15.0, 5), (-15.0, 4)] {
+        send(mut d, .Wheel { x: at.x + 5.0, y: at.y + 5.0, dx: 0.0, dy }, 12)
+        assert d.s.open is .Some(o) && o.row == row
+    }
+}
+
+test "the menu shuts for good when its row goes or the window gets another size" {
+    let d = open(Few { rows: 4, top: 20.0 }, 600.0)
+    click(mut d, "Menu, button")
+    assert place(d, "row 3, button") is .Some(_)
+    for back in [1u64, 4] {
+        activate(mut d, "List, button", back)
+        assert d.s.rows == back && place(d, "row 3, button") is .None && d.s.open is .None
+    }
+    for (width, height) in [(600.0f32, 300.0f32), (500.0, 600.0)] {
+        click(mut d, "Menu, button")
+        assert place(d, "row 3, button") is .Some(_)
+        send(mut d, .Resize { width, height }, 4)
+        assert place(d, "row 3, button") is .None && place(d, "Menu, button, row 3") is .Some(_)
+        send(mut d, .Resize { width: 600.0, height: 600.0 }, 4)
+        assert place(d, "row 3, button") is .None && d.s.open is .None
+    }
+}
+
+test "a second click on the button shuts the menu" {
+    let d = open(Few { rows: 4, top: 20.0 }, 600.0)
+    for shown in [true, false, true] {
+        click(mut d, "Menu, button")
+        assert (d.s.open is .Some(_)) == shown && (place(d, "row 3, button") is .Some(_)) == shown
+    }
+}

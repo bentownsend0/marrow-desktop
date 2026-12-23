@@ -1,0 +1,56 @@
+#!/bin/bash
+# Writes labwc's window frames in light and dark. The colours are the ones in apps/marrow_ui/look.blood.
+# "Marrow" is the light one. For dark, link ~/.local/share/themes/Marrow to Marrow-dark and run labwc --reconfigure.
+# usage: window-theme FOLDER
+set -euo pipefail
+theme() { # NAME INK SECOND_INK WINDOW CURRENT_ROW OUTLINE_ALPHA LINE_ALPHA SHADOW
+  local to=$folder/$1/labwc icon state
+  mkdir -p "$to"
+  cat > "$to/themerc" <<EOF
+border.width: 0
+window.titlebar.padding.width: 5
+window.titlebar.padding.height: 10
+window.button.width: 24
+window.button.height: 24
+window.button.spacing: 0
+window.button.hover.bg.corner-radius: 7
+window.label.text.justify: Left
+window.active.title.bg.color: $4
+window.inactive.title.bg.color: $4
+window.active.label.text.color: $2
+window.inactive.label.text.color: $3
+window.active.shadow.size: 44
+window.inactive.shadow.size: 30
+window.active.shadow.color: $8
+window.inactive.shadow.color: $8
+menu.border.width: 1
+menu.border.color: $2$7
+menu.items.bg.color: $4
+menu.items.text.color: $2
+menu.items.active.bg.color: $5
+menu.items.active.text.color: $2
+menu.items.padding.x: 13
+menu.items.padding.y: 5
+menu.separator.color: $2$7
+menu.title.bg.color: $4
+menu.title.text.color: $3
+osd.bg.color: $4
+osd.border.width: 1
+osd.border.color: $2$7
+osd.label.text.color: $2
+EOF
+  while read -r icon shape; do
+    for state in active inactive; do
+      printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 24 24" fill="none" stroke="%s" stroke-opacity="%s" stroke-width="1.5" stroke-linecap="round">%s</svg>\n' \
+        "$2" "$6" "$shape" > "$to/$icon-$state.svg"
+    done
+  done <<'EOF'
+close <path d="m3 3 6 6M9 3 3 9"/>
+iconify <path d="M2.5 6.5h7"/>
+max <rect x="2.5" y="2.5" width="7" height="7" rx="2"/>
+max_toggled <rect x="2.5" y="4.5" width="5" height="5" rx="1.5"/><path d="M5 2.5h2.5a2 2 0 0 1 2 2V7"/>
+EOF
+}
+folder=$1
+theme Marrow      '#17181c' '#535864' '#f8f9fa' '#dde3ef' .52 21 '#20263c42'
+theme Marrow-dark '#eeeff2' '#aeb3bf' '#1f2026' '#33384a' .6  26 '#00000080'

@@ -9,14 +9,14 @@ ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run shot vm-check isolation graphics kernel check check-fast
+.PHONY: vm run shot vm-check isolation graphics pictures kernel check check-fast
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
 	vm/build.sh '$(VM)'
 
 run: ## Build the program in APP and start it on the desktop with ARGS. Only for code you trust, because it runs as the person
-	$(SEND) '$(APP)' . | $(IN) marrow-run $(ARGS)
+	$(SEND) '$(APP)' . -C '$(CURDIR)/apps' marrow_ui | $(IN) marrow-run $(ARGS)
 
 shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine
 	@vm/shot.sh '$(VM)' '$(SHOT)'
@@ -37,6 +37,13 @@ graphics: ## Run the tests from docs/research/graphics.md in the virtual machine
 	@$(IN) on-desktop systemctl --user stop marrow-probe
 	$(IN) sudo systemd-run --quiet --wait --pipe --collect -p DynamicUser=yes -p StateDirectory=marrow-graphics \
 	  bash -s /opt/marrow/bin/probe /var/lib/marrow-graphics $(ONLY) < docs/research/graphics/measure.sh
+
+pictures: ## Compare the gallery and a glass panel on a headless screen with the mockup's colours. Pictures end up in /var/lib/marrow-pictures in the virtual machine
+	@$(MAKE) --no-print-directory run APP=apps/gallery ARGS=light
+	@$(IN) on-desktop systemctl --user stop marrow-gallery
+	$(SEND) . apps/gallery/pictures.sh docs/design/mockups/index.html | $(IN) sudo systemd-run --quiet --wait --pipe --collect \
+	  -p DynamicUser=yes -p StateDirectory=marrow-pictures -p WorkingDirectory=/var/lib/marrow-pictures \
+	  sh -ec 'tar -x; exec bash apps/gallery/pictures.sh /opt/marrow/bin/gallery docs/design/mockups/index.html'
 
 check: ## Run every check in the virtual machine: Blood packages, kernel tests, shell syntax and documents
 	@tools/in-vm.sh '$(VM)'

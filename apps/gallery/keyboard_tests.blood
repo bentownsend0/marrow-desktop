@@ -1,0 +1,390 @@
+/// Every control in the gallery from the keyboard alone, with its focus ring. No screen is needed.
+namespace gallery
+
+/// The gallery without a screen.
+priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
+
+priv fn open(move s: State) -> Desk { open_at(move s, H) }
+
+/// In a window of height `h`.
+priv fn open_at(move s: State, h: f32) -> Desk {
+    let d = Desk { scene: ui.Scene.open<Msg>(256, W, h), sh: ui.Window.headless(look(s).theme()), s: move s }
+    d.scene.prefer(.Instant)
+    let _ = d.scene.step_with(d.s, mut d.sh, ui.OutlineText {}, draw)
+    d
+}
+
+priv fn send(mut d: Desk, ev: ui.Input) { feed(mut d, ev, false) }
+
+/// The system sends the key again and again while it is held down.
+priv fn hold(mut d: Desk, key: ui.KeyIn) { for _ in 0..5u64 { feed(mut d, .Key { key }, true) } }
+
+priv fn feed(mut d: Desk, ev: ui.Input, repeat: bool) {
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, repeat, settle, draw) { mut s, move msg, move cmds =>
+        let (_, out) = on(mut s, move msg, move cmds)
+        move out
+    }
+}
+
+priv fn tap(mut d: Desk, key: ui.KeyIn) { send(mut d, .Key { key }) }
+
+/// What a screen reader says for the control with the focus, such as "Dark, switch, checked".
+priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
+
+/// The highlighted row of the menu, or nothing while it is shut.
+priv fn lit(d: Desk) -> Option<u64> { if d.s.menu is .Some(open) { .Some(open.row) } else { .None } }
+
+/// Tabs to the first control whose name starts with `label`.
+priv fn go(mut d: Desk, label: str) -> bool {
+    for _ in 0..20u64 {
+        tap(mut d, .Tab)
+        if name(d).starts_with(label) { return true }
+    }
+    false
+}
+
+/// Where the first control is whose name starts with `label`.
+priv fn place(d: Desk, label: str) -> ui.Rect {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return d.scene.slab.shown.presented[i] }
+    }
+    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+priv fn press(mut d: Desk, x: f32, y: f32) {
+    send(mut d, .Down { x, y })
+    send(mut d, .Up { x, y })
+}
+
+/// Presses the middle of that control with the pointer.
+priv fn click(mut d: Desk, label: str) {
+    let at = place(d, label)
+    press(mut d, at.x + at.w * 0.5, at.y + at.h * 0.5)
+}
+
+/// Whether something of colour `ink` with this alpha fills `at`.
+priv fn filled(d: Desk, at: ui.Rect, ink: ui.Color) -> bool {
+    for q in d.sh.core.fb.quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        let c = std.simd.f16x4.to_array(q.fill)
+        let off = (r[0] - at.x).abs() + (r[1] - at.y).abs() + (r[2] - at.w).abs() + (r[3] - at.h).abs()
+        let odd = (c[0].to_f32() - ink.r * ink.a).abs() + (c[1].to_f32() - ink.g * ink.a).abs() + (c[2].to_f32() - ink.b * ink.a).abs() + (c[3].to_f32() - ink.a).abs()
+        if off < 0.01 && odd < 0.005 { return true }
+    }
+    false
+}
+
+/// What is wrong with the focus ring, or nothing. It must be 2 points wide, 2 points away from the
+/// control, in the look's colour, no panel may cut it off and nothing may be painted over it.
+priv fn ring(d: Desk) -> str {
+    let anchor = d.scene.slab.shown.focus_anchor
+    if anchor == ui.NO_NODE { return "${name(d)}: none; " }
+    let at = d.scene.slab.shown.presented[anchor.to_u64()]
+    let ink = marrow_ui.solid(look(d.s).focus)
+    for i in 0..d.sh.core.fb.quads.len() {
+        let q = d.sh.core.fb.quads[i]
+        let r = std.simd.f32x4.to_array(q.rect)
+        let fill = std.simd.f16x4.to_array(q.second_ink)
+        if (r[0] - at.x + 4.0).abs() > 0.01 || (r[1] - at.y + 4.0).abs() > 0.01 { continue }
+        if (r[2] - at.w - 8.0).abs() > 0.01 || (r[3] - at.h - 8.0).abs() > 0.01 { continue }
+        if std.simd.f16x4.to_array(q.border)[0].to_f32() != 2.0 { continue }
+        let off = (fill[0].to_f32() - ink.r).abs() + (fill[1].to_f32() - ink.g).abs() + (fill[2].to_f32() - ink.b).abs()
+        if off > 0.005 || fill[3].to_f32() != 1.0 { return "${name(d)}: colour; " }
+        let c = std.simd.f32x4.to_array(q.clip)
+        if c[2] > 0.0 && (r[0] < c[0] || r[1] < c[1] || r[0] + r[2] > c[0] + c[2] || r[1] + r[3] > c[1] + c[3]) {
+            return "${name(d)}: cut off; "
+        }
+        for over in d.sh.core.fb.quads[i + 1..] {
+            let o = std.simd.f32x4.to_array(over.rect)
+            let ink = std.simd.f16x4.to_array(over.fill)[3].to_f32() + std.simd.f16x4.to_array(over.second_ink)[3].to_f32()
+            let apart = o[0] >= r[0] + r[2] || r[0] >= o[0] + o[2] || o[1] >= r[1] + r[3] || r[1] >= o[1] + o[3]
+            let inside = o[0] >= at.x && o[1] >= at.y && o[0] + o[2] <= at.x + at.w && o[1] + o[3] <= at.y + at.h
+            if ink > 0.0 && !apart && !inside { return "${name(d)}: painted over; " }
+        }
+        return ""
+    }
+    "${name(d)}: not drawn; "
+}
+
+/// The order of the Tab key: down each column, from left to right. Buttons that are off are not in it.
+priv const STOPS: [str; 19] = [
+    "Places, button, Home"
+    "Review, button"
+    "Start, button"
+    "Stop, button"
+    "Close, button"
+    "Agents, button"
+    "Dark, switch"
+    "Reduced motion, switch"
+    "Agent at work, switch, checked"
+    "What do you want done?, text field"
+    "Name, text field, budget-2026.ods"
+    "New name, Another file has this name, text field, Garden plan.pdf"
+    "Terminal tabs, button, home"
+    "Files, button, Garden plan.pdf, 1.2 MB, an agent asks about this"
+    "Steps, button, 10:03, Moved 3 files"
+    "Agent, button, Claude Code"
+    "Review, button"
+    "1 agent, button"
+    "Stop, button"
+]
+
+test "Tab stops once at every control that is on, and each shows a whole focus ring" {
+    for dark in [false, true] {
+        let d = open(State { dark })
+        let wrong: str = ""
+        for i in 0..STOPS.len() {
+            tap(mut d, .Tab)
+            if !dark { assert name(d) == STOPS[i] }
+            wrong.push(ring(d))
+        }
+        assert wrong == ""
+        tap(mut d, .Tab)
+        assert name(d) == STOPS[0]
+    }
+}
+
+test "Shift and Tab go the other way" {
+    let d = open(State {})
+    tap(mut d, .Tab)
+    for i in 0..STOPS.len() {
+        send(mut d, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        assert name(d) == STOPS[STOPS.len() - 1 - i] && ring(d) == ""
+    }
+}
+
+test "buttons and switches work with Space and with Enter" {
+    for key in [ui.KeyIn.Space, ui.KeyIn.Enter] {
+        let d = open(State {})
+        for (label, pressed) in [
+            ("Review", "Review"), ("Start", "Start"), ("Stop", "Stop"), ("Close", "Close"), ("Agents", "Agents")
+            ("Steps", ""), ("Review", "Review the agent"), ("1 agent", ""), ("Stop", "Stop")
+        ] {
+            d.s.pressed = ""
+            assert go(mut d, label)
+            tap(mut d, key)
+            assert d.s.pressed == pressed
+        }
+        assert d.s.lane && place(d, "1 agent, button, expanded").w > 0.0
+        assert go(mut d, "Dark")
+        tap(mut d, key)
+        assert go(mut d, "Reduced motion")
+        tap(mut d, key)
+        assert go(mut d, "Agent at work")
+        tap(mut d, key)
+        assert d.s.dark && d.s.still && !d.s.busy
+    }
+}
+
+test "a press on a button that is off does nothing" {
+    let d = open(State {})
+    click(mut d, "Review, button")
+    assert d.s.pressed == "Review"
+    for label in ["Review", "Start", "Stop"] {
+        assert place(d, "${label}, button, dimmed").w > 0.0
+        d.s.pressed = ""
+        click(mut d, "${label}, button, dimmed")
+        assert d.s.pressed == ""
+    }
+}
+
+test "text fields take text and say what is wrong with it" {
+    let d = open(State {})
+    assert go(mut d, "What do you want done?")
+    send(mut d, .Commit { text: "Tidy up" })
+    tap(mut d, .Backspace)
+    assert d.s.task == "Tidy u"
+    assert go(mut d, "Name")
+    tap(mut d, .End)
+    send(mut d, .Commit { text: "x" })
+    assert d.s.name == "budget-2026.odsx"
+    assert go(mut d, "New name, Another file has this name")
+    tap(mut d, .End)
+    send(mut d, .Commit { text: "x" })
+    assert name(d) == "New name, text field, Garden plan.pdfx"
+}
+
+test "arrow keys, Home and End move the current choice and stop at the ends" {
+    let d = open(State {})
+    assert go(mut d, "Places")
+    for (key, at) in [(ui.KeyIn.Up, 0u64), (ui.KeyIn.Down, 1u64), (ui.KeyIn.End, 3u64), (ui.KeyIn.Down, 3u64), (ui.KeyIn.Home, 0u64)] {
+        tap(mut d, key)
+        assert d.s.place == at && ring(d) == ""
+    }
+    assert go(mut d, "Terminal tabs")
+    for (key, at) in [(ui.KeyIn.Left, 0u64), (ui.KeyIn.Right, 1u64), (ui.KeyIn.End, 2u64), (ui.KeyIn.Right, 2u64), (ui.KeyIn.Home, 0u64)] {
+        tap(mut d, key)
+        assert d.s.tab == at && ring(d) == ""
+    }
+    tap(mut d, .Right)
+    assert name(d) == "Terminal tabs, button, Codex, an agent works here"
+    assert go(mut d, "Files")
+    for (key, at) in [(ui.KeyIn.Down, 2u64), (ui.KeyIn.End, 3u64), (ui.KeyIn.Down, 3u64), (ui.KeyIn.Home, 0u64), (ui.KeyIn.Up, 0u64)] {
+        tap(mut d, key)
+        assert d.s.file == at && ring(d) == ""
+    }
+    assert name(d) == "Files, button, Letter to the council.md, 4 KB"
+    assert go(mut d, "Steps")
+    for (key, at) in [(ui.KeyIn.Up, 1u64), (ui.KeyIn.Home, 0u64), (ui.KeyIn.Up, 0u64), (ui.KeyIn.End, 3u64), (ui.KeyIn.Down, 3u64)] {
+        tap(mut d, key)
+        assert d.s.step == at && ring(d) == ""
+    }
+}
+
+test "the menu opens on the current choice, moves and picks from the keyboard" {
+    for (way, pick) in [(ui.KeyIn.Down, ui.KeyIn.Enter), (ui.KeyIn.Space, ui.KeyIn.Space), (ui.KeyIn.Enter, ui.KeyIn.Enter)] {
+        let d = open(State { agent: 1 })
+        assert go(mut d, "Agent, button")
+        tap(mut d, way)
+        assert lit(d) == .Some(1) && ring(d) == "" && name(d) == "Agent, button, Codex, expanded"
+        assert place(d, "Codex, button, current, selected").w > 0.0
+        tap(mut d, .Down)
+        tap(mut d, .Down)
+        assert lit(d) == .Some(2) && ring(d) == "" && name(d) == "Agent, button, Me, expanded"
+        tap(mut d, .Home)
+        tap(mut d, .Up)
+        assert lit(d) == .Some(0) && ring(d) == ""
+        tap(mut d, .End)
+        tap(mut d, pick)
+        assert lit(d) == .None && d.s.agent == 2 && name(d) == "Agent, button, Me" && ring(d) == ""
+    }
+}
+
+test "a held Enter or Space opens the menu or picks from it, but not both, and a held arrow moves on" {
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+        let d = open(State {})
+        assert go(mut d, "Agent, button")
+        tap(mut d, key)
+        hold(mut d, key)
+        assert lit(d) == .Some(0) && d.s.agent == 0
+        tap(mut d, .Down)
+        hold(mut d, .Up)
+        hold(mut d, .Down)
+        assert lit(d) == .Some(2)
+        tap(mut d, key)
+        hold(mut d, key)
+        assert lit(d) == .None && d.s.agent == 2
+        // Nor does a press that comes in between, on a row or outside the menu.
+        tap(mut d, key)
+        let row = place(d, "Codex, button")
+        let end = place(d, "Claude Code, button")
+        for at in [(row.x + 50.0, row.y + 5.0), (5.0, 600.0)] {
+            send(mut d, .Down { x: at.0, y: at.1 })
+            hold(mut d, key)
+            send(mut d, .Up { x: end.x + 50.0, y: end.y + 5.0 })
+            assert lit(d) == .Some(2) && d.s.agent == 2
+        }
+    }
+}
+
+test "after a press on a row that ends somewhere else, and a new window size, Enter opens the menu again" {
+    let d = open(State {})
+    click(mut d, "Agent, button")
+    let row = place(d, "Codex, button")
+    send(mut d, .Down { x: row.x + 50.0, y: row.y + 5.0 })
+    send(mut d, .Move { x: 5.0, y: 600.0 })
+    send(mut d, .Up { x: 5.0, y: 600.0 })
+    assert lit(d) == .Some(0)
+    send(mut d, .Resize { width: W, height: H - 50.0 })
+    assert lit(d) == .None && name(d) == "Agent, button, Claude Code"
+    tap(mut d, .Enter)
+    assert lit(d) == .Some(0)
+}
+
+test "Escape, Tab, Shift and Tab, and a press elsewhere shut the menu and the button keeps the focus" {
+    let d = open(State {})
+    let start = place(d, "Start, button")
+    assert go(mut d, "Agent, button")
+    for way in 0..4u64 {
+        tap(mut d, .Enter)
+        tap(mut d, .Down)
+        assert lit(d) == .Some(1)
+        match way {
+            0 => tap(mut d, .Escape)
+            1 => tap(mut d, .Tab)
+            2 => send(mut d, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+            _ => press(mut d, start.x + 5.0, start.y + 5.0)
+        }
+        assert lit(d) == .None && d.s.agent == 0 && name(d) == "Agent, button, Claude Code" && ring(d) == ""
+    }
+    // The press that shuts the menu does nothing else.
+    assert d.s.pressed == "nothing yet"
+}
+
+test "the menu works with the pointer, and the button has the focus after it" {
+    let d = open(State {})
+    click(mut d, "Agent, button")
+    assert lit(d) == .Some(0)
+    // On the edge of the menu, between its border and its rows.
+    let row = place(d, "Claude Code, button")
+    press(mut d, row.x + 50.0, row.y - 4.0)
+    assert lit(d) == .Some(0)
+    // A press on a row that ends somewhere else picks nothing, and the keys still work.
+    let codex = place(d, "Codex, button")
+    send(mut d, .Down { x: codex.x + 50.0, y: codex.y + 5.0 })
+    send(mut d, .Move { x: 5.0, y: 600.0 })
+    send(mut d, .Up { x: 5.0, y: 600.0 })
+    assert lit(d) == .Some(0) && d.s.agent == 0
+    tap(mut d, .Down)
+    assert lit(d) == .Some(1) && ring(d) == ""
+    tap(mut d, .Escape)
+    assert lit(d) == .None && name(d) == "Agent, button, Claude Code"
+    // Enter picks the row with the highlight, not the one the press began on.
+    click(mut d, "Agent, button")
+    send(mut d, .Down { x: codex.x + 50.0, y: codex.y + 5.0 })
+    send(mut d, .Move { x: 5.0, y: 600.0 })
+    send(mut d, .Up { x: 5.0, y: 600.0 })
+    tap(mut d, .Enter)
+    assert lit(d) == .None && d.s.agent == 0
+    click(mut d, "Agent, button")
+    click(mut d, "Codex, button")
+    assert lit(d) == .None && d.s.agent == 1 && name(d) == "Agent, button, Codex"
+    // On the tick of the current row.
+    click(mut d, "Agent, button")
+    let now = place(d, "Codex, button, current")
+    press(mut d, now.x + 12.0, now.y + 13.0)
+    assert lit(d) == .None && d.s.agent == 1
+    click(mut d, "Agent, button")
+    click(mut d, "Agent, button")
+    assert lit(d) == .None && name(d) == "Agent, button, Codex"
+}
+
+test "a control shows that the pointer is over it or presses it" {
+    let d = open(State { busy: false })
+    let ink = look(d.s).ink
+    for label in ["Close, button", "Agents, button", "Places, button", "Dark, switch", "Terminal tabs", "Files, button", "Steps, button"] {
+        let at = place(d, label)
+        let (x, y) = (at.x + at.w * 0.5, at.y + 5.0)
+        assert !filled(d, at, ui.Color.from_rgb(ink, 0.06))
+        send(mut d, .Move { x, y })
+        assert filled(d, at, ui.Color.from_rgb(ink, 0.06))
+        send(mut d, .Down { x, y })
+        assert filled(d, at, ui.Color.from_rgb(ink, 0.12))
+        send(mut d, .Move { x: 1.0, y: 690.0 })
+        send(mut d, .Up { x: 1.0, y: 690.0 })
+    }
+}
+
+test "a row that is current and asked about looks current" {
+    let d = open(State {})
+    let list = place(d, "Files, button")
+    let row = ui.Rect { h: marrow_ui.ROW, y: list.y + marrow_ui.ROW, ..list }
+    assert filled(d, row, marrow_ui.solid(look(d.s).sel)) && !filled(d, row, marrow_ui.solid(look(d.s).agent_tint))
+    let mark = ui.Rect { x: row.x + 2.0, y: row.y + 6.0, w: 3.0, h: 14.0 }
+    assert filled(d, mark, marrow_ui.solid(look(d.s).ink))
+}
+
+test "a press or a drag moves to the choice under the pointer, without a ring" {
+    let d = open(State {})
+    assert go(mut d, "Steps")
+    let .Some(at) = d.scene.rect_of(d.scene.focused()) else { assert false; return }
+    send(mut d, .Down { x: at.x + 50.0, y: at.y + 6.0 })
+    assert d.s.step == 0 && d.scene.slab.shown.focus_anchor == ui.NO_NODE
+    send(mut d, .Move { x: at.x + 50.0, y: at.y + 60.0 })
+    assert d.s.step == 2
+    send(mut d, .Move { x: at.x + 50.0, y: at.y + 900.0 })
+    assert d.s.step == 3
+    send(mut d, .Up { x: at.x + 50.0, y: at.y + 900.0 })
+    assert d.s.step == 3
+}

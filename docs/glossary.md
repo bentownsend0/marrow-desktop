@@ -10,6 +10,9 @@ One line per term. Use these names in code, tickets, specs and interface text.
 | Compositor | The program that puts windows on the screen and routes keyboard and pointer input. | window manager, display server |
 | Panel | A desktop surface fixed to a screen edge, such as the menu bar or the Dock. | widget, bar |
 | Built-in app | An app that ships with Marrow and is written in Blood: Files, Terminal or Settings. | system app, core app |
+| Look | The colours of the whole desktop, light or dark. Every shared control takes them from one place. | theme, skin, palette |
+| Gallery | The program that shows every shared control in every state. It is for testing and does not ship. | storybook, demo, kitchen sink |
+| Glass | A panel you can partly see the wallpaper through, such as the menu bar and the Dock. | blur, acrylic, frosted |
 | Agent lane | The panel that slides in from the right and lists tasks. It hides when not needed. | sidebar, notification center, drawer |
 | Task | Something the person wants done, with its windows, files and timeline kept together. The control service files every request under one. An outside agent gets one task per connection. | job, project, session |
 | Timeline | The steps of one task, which the person can drag through to see the folder as it was. | history, scrubber |

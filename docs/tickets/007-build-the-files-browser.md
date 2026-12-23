@@ -12,6 +12,7 @@ The test task happens mostly here. This ticket covers looking at files. Ticket 0
 
 - Show a sidebar, a list view and an icon view.
 - Open files and folders, and preview text and images. A file marked as written by an agent opens only as a preview and never runs.
+- Open with Enter or a double click, scroll the shared list so that it can hold 10,000 files, and add a folder icon to the shared icons.
 - Keep list, read and search in a library that ticket 020 can call.
 - Write a script that makes a folder of 10,000 empty files, with names from 1 to 200 characters long.
 

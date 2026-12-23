@@ -1,0 +1,240 @@
+/// The picture test. pictures.sh photographs the gallery, and a glass panel that lies half over a
+/// black and half over a white screen. `check` then compares the colours with the mockup's.
+namespace gallery
+
+/// The headless screen, and the glass panel in the middle of it.
+priv const SCREEN: ui.Size = ui.Size { w: 1280.0, h: 800.0 }
+priv const PANEL: ui.Rect = ui.Rect { x: 440.0, y: 367.0, w: 400.0, h: 66.0 }
+priv const RADIUS: f32 = 23.0
+
+/// A layer over the whole screen: the glass panel alone, or, without `glass`, a white right half.
+@derive(Copy)
+pub struct Layer { look: marrow_ui.Look, glass: bool }
+
+pub fn layer(s: Layer) -> u8 needs { ui.WindowHost, ui.WaylandHost } {
+    let place = ui.WaylandOptions {
+        layer: .Some(if s.glass { .Overlay } else { .Background })
+        top: .Some(0)
+        right: .Some(0)
+        bottom: .Some(0)
+        left: .Some(0)
+        exclusive_zone: -1
+        keyboard: .None
+    }
+    let sh = ui.Window.open_layer(SCREEN.w, SCREEN.h, "layer", s.look.theme(), .FloatingPanel {}, place)
+    defer sh.close()
+    marrow_ui.run(mut sh, SCREEN.w, SCREEN.h, s, s.look, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) })
+}
+
+priv fn draw_layer(s: Layer, mut v: ui.View<Msg>) {
+    let at = if s.glass { PANEL } else { ui.Rect { x: 640.0, y: 0.0, w: 640.0, h: 800.0 } }
+    v.col("at", ui.Box { pad: ui.Insets { left: at.x, right: 0.0, top: at.y, bottom: 0.0 } }) { mut v =>
+        if s.glass {
+            marrow_ui.glass(mut v, s.look, "panel", ui.Size { w: at.w, h: at.h }, RADIUS, ui.ImageId.none()) { mut v => v.space() }
+        } else {
+            let white = v.style(ui.Style { bg: .Some(marrow_ui.solid(0xffffff)) })
+            v.rect("white", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: white })
+        }
+    }
+}
+
+/// Checks the pictures in `folder` and the look against the style sheet of the mockup. Returns the exit code.
+pub fn check(folder: str, mockup: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let wrong: Vec<str> = []
+    try {
+        let css = std.sys.Fs.read_text(mockup)?
+        for l in [marrow_ui.LIGHT, marrow_ui.DARK] {
+            let name = if l.dark { "dark" } else { "light" }
+            for w in values(l, css)? { wrong.push("${name} look: the mockup has no ${w}") }
+            for w in window_colours(l, picture("${folder}/gallery-${name}.png")?) { wrong.push("${name} gallery: ${w}") }
+            let still = picture("${folder}/gallery-${name}.png")?
+            let menu = picture("${folder}/menu-${name}.png")?
+            // Right of the names: the row Codex, which the keys moved to, and the one above it.
+            if at(menu, 700, 642) != l.sel || at(menu, 700, 616) != l.raise { wrong.push("${name} menu: the second row is not highlighted") }
+            for (state, ink) in [("hover", 0.06f32), ("pressed", 0.12)] {
+                // The left end of the button Review, which the pointer is on.
+                let there = at(picture("${folder}/${state}-${name}.png")?, 236, 142)
+                if at(still, 236, 142) != l.raise || !near(there, over(l.ink, ink, l.raise)) { wrong.push("${name} ${state}: the button has the colour ${there}") }
+            }
+            for w in panel_colours(l, picture("${folder}/panel-${name}.png")?) { wrong.push("${name} panel: ${w}") }
+            let wall = marrow_ui.frosted("/usr/local/share/marrow/wallpaper-${name}.jpg", SCREEN, ui.Rect { x: 0.0, y: 0.0, w: SCREEN.w, h: SCREEN.h })?
+            for w in words_on_glass(l, wall) { wrong.push("${name} glass: ${w}") }
+        }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => wrong.push("a picture, a wallpaper or the mockup cannot be read")
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => wrong.push("a picture or a wallpaper is not a picture")
+        std.NotFound { .. } => wrong.push("the mockup lacks a rule that the look comes from")
+    }
+    for w in wrong { std.sys.Stdio.eprintln("FAILED: ${w}") }
+    if wrong.len() == 0 { 0u8 } else { 1u8 }
+}
+
+priv fn picture(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    image.decode(std.sys.Fs.read_regular_bounded(path, 16777216)?, image.Caps.default())?
+}
+
+/// The values of the look that the rules for its theme in the mockup do not have.
+priv fn values(l: marrow_ui.Look, css: str) -> Vec<str> fails { std.NotFound } {
+    let theme = if l.dark { "[data-theme=dark]" } else { "" }
+    let rules = "${rule(css, "\n.stage${theme}{")?}${rule(css, "\n.d4${theme}{")?}${rule(css, "\n.d4${theme} .glass::after{")?}"
+    let out: Vec<str> = []
+    for (name, c) in [
+        ("ink", l.ink), ("ink2", l.ink2), ("win", l.win), ("side", l.side), ("raise", l.raise), ("sel", l.sel)
+        ("agent", l.agent), ("agent-ink", l.agent_ink), ("agent-on", l.agent_on), ("agent-tint", l.agent_tint)
+        ("stop", l.stop), ("focus", l.focus), ("term", l.term)
+    ] {
+        let hex = "#"
+        hex.push_hex_u64(c.to_u64(), 6)
+        if hex == "#ffffff" { hex = "#fff" }
+        if !rules.contains("--${name}:${hex};") { out.push("--${name}:${hex}") }
+    }
+    for (name, c, a) in [
+        ("--line:", l.ink, l.line_a), ("--ctl:", l.ink, l.ctl_a), ("--glass:", l.glass, l.glass_a)
+        ("--lane:", l.lane, l.lane_a), ("0 0 0 1px ", 0xffffff, l.edge_a)
+    ] {
+        let cent = (a * 100.0 + 0.5).to_u32()
+        let short = if cent % 10 == 0 { cent / 10 } else { cent }
+        let want = "${name}rgba(${c >> 16},${(c >> 8) & 0xff},${c & 0xff},.${short})"
+        if !rules.contains(want) { out.push(want) }
+    }
+    out
+}
+
+/// What stands between `open` and the end of that rule.
+priv fn rule(css: str, open: str) -> str fails { std.NotFound } {
+    css.split_once(open)?.after.split_once("}")?.before.clone()
+}
+
+priv fn at(p: image.Image, x: u32, y: u32) -> u32 {
+    let i = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4
+    (p.pixels[i].to_u32() << 16) | (p.pixels[i + 1].to_u32() << 8) | p.pixels[i + 2].to_u32()
+}
+
+/// `top` at `alpha` over `under`, mixed as a browser mixes it.
+priv fn over(top: u32, alpha: f32, under: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let a = ((top >> shift) & 0xff).to_f32()
+        let b = ((under >> shift) & 0xff).to_f32()
+        out = (out << 8) | (b + (a - b) * alpha + 0.5).to_u32()
+    }
+    out
+}
+
+/// Mixing rounds each part of a colour, so a mixed one may be one off.
+priv fn near(a: u32, b: u32) -> bool {
+    for shift in [16u32, 8u32, 0u32] {
+        let (x, y) = ((a >> shift) & 0xff, (b >> shift) & 0xff)
+        if x > y + 1 || y > x + 1 { return false }
+    }
+    true
+}
+
+/// Every flat colour must be in the picture as it is in the mockup, and the title bar must have the window's.
+priv fn window_colours(l: marrow_ui.Look, p: image.Image) -> Vec<str> {
+    let out: Vec<str> = []
+    let mid = p.w / 2
+    let top: u32 = 0
+    while top < p.h && at(p, mid, top) != l.win { top += 1 }
+    if top + 44 >= p.h { return ["there is no window"] }
+    let line = over(l.ink, l.line_a, l.win)
+    let below = at(p, mid, top + 44)
+    if at(p, mid, top + 43) != l.win || !near(line, below) { out.push("the title bar is not 44 points of the window's colour with a line below") }
+    // A stroke that lies between two rows of points is too faint, whatever its colour.
+    let left: u32 = 0
+    while left < p.w && at(p, left, top + 22) != l.win { left += 1 }
+    for (i, name) in [(0u32, "close"), (1u32, "minimise"), (2u32, "maximise")] {
+        let best: f32 = 0.0
+        for y in top + 10..top + 34 {
+            for x in left + 5 + i * 24..left + 29 + i * 24 { best = std.num.max(best, ui.tokens.contrast_ratio(at(p, x, y), l.win)) }
+        }
+        if best < 3.0 { out.push("the ${name} icon has a contrast of ${best}") }
+    }
+    let flat: [(str, u32, u32); 10] = [
+        ("win", l.win, 100000), ("side", l.side, 10000), ("raise", l.raise, 1000), ("sel", l.sel, 1000), ("term", l.term, 1000)
+        ("agent", l.agent, 100), ("agent_tint", l.agent_tint, 1000), ("ink", l.ink, 500), ("stop", l.stop, 50), ("focus", l.focus, 50)
+    ]
+    for (name, c, least) in flat {
+        let n: u32 = 0
+        for y in top..p.h { for x in 0..p.w { if at(p, x, y) == c { n += 1 } } }
+        if n < least { out.push("only ${n} points have the colour ${name}") }
+    }
+    out
+}
+
+/// How much of the point at `x`, `y` a rounded rectangle covers, from 0 to 1.
+priv fn covered(r: ui.Rect, radius: f32, x: u32, y: u32) -> f32 {
+    let n: f32 = 0.0
+    for i in 0..256u32 {
+        let px = x.to_f32() + ((i % 16).to_f32() + 0.5) / 16.0 - r.x
+        let py = y.to_f32() + ((i / 16).to_f32() + 0.5) / 16.0 - r.y
+        let dx = std.num.max(std.num.max(radius - px, px - r.w + radius), 0.0)
+        let dy = std.num.max(std.num.max(radius - py, py - r.h + radius), 0.0)
+        if dx * dx + dy * dy <= radius * radius { n += 1.0 }
+    }
+    n / 256.0
+}
+
+/// The panel is the mockup's tint with a bright edge of one point, mixed into black on the left and into
+/// white on the right. Its shadow does not show on black. On white it may darken what the panel leaves free.
+priv fn panel_colours(l: marrow_ui.Look, p: image.Image) -> Vec<str> {
+    let inner = ui.Rect { x: PANEL.x + 1.0, y: PANEL.y + 1.0, w: PANEL.w - 2.0, h: PANEL.h - 2.0 }
+    let odd: u32 = 0
+    let partly: u32 = 0
+    let worst: f32 = 0.0
+    let first = ""
+    for y in PANEL.y.to_u32()..(PANEL.y + PANEL.h).to_u32() {
+        for x in PANEL.x.to_u32()..640u32 {
+            let whole = covered(PANEL, RADIUS, x, y)
+            let fill = covered(inner, RADIUS - 1.0, x, y)
+            let rim = whole - fill
+            // Blood takes the cover of a point from its distance to the edge, which is a little off in a curve.
+            let slack: f32 = if fill == 1.0 || (rim == 1.0) || whole == 0.0 { 1.5 } else { 9.0 }
+            if slack > 2.0 { partly += 1 }
+            let black = at(p, x, y)
+            let white = at(p, 1279 - x, y)
+            for shift in [16u32, 8u32, 0u32] {
+                let tint = l.glass_a * ((l.glass >> shift) & 0xff).to_f32()
+                let want = fill * tint + rim * (l.edge_a * 255.0 + (1.0 - l.edge_a) * tint)
+                let clear = 1.0 - fill * l.glass_a - rim * (l.edge_a + (1.0 - l.edge_a) * l.glass_a)
+                let on_black = ((black >> shift) & 0xff).to_f32() - want
+                let on_white = ((white >> shift) & 0xff).to_f32() - want - 255.0 * clear
+                let shade = 0.2 * 255.0 * (1.0 - whole)
+                let off = std.num.max(std.num.max(on_black, -on_black), std.num.max(on_white, -on_white - shade))
+                worst = std.num.max(worst, off - slack)
+                if off > slack {
+                    odd += 1
+                    if first == "" { first = "at ${x}, ${y} it is ${on_black} off over black and ${on_white} over white" }
+                }
+            }
+        }
+    }
+    if partly < 40 { return ["it has no smooth rounded corners"] }
+    if odd > 0 { [first.clone(), "${odd} values are wrong, by up to ${worst} more than allowed"] } else { [] }
+}
+
+/// Words and outlines on the menu bar or the Dock, wherever on the wallpaper these lie.
+priv fn words_on_glass(l: marrow_ui.Look, wall: image.Image) -> Vec<str> {
+    let ink: f32 = 99.0
+    let ctl: f32 = 99.0
+    let focus: f32 = 99.0
+    let stop: f32 = 99.0
+    let agent: f32 = 99.0
+    for y in 0..wall.h {
+        for x in 0..wall.w {
+            let glass = over(l.glass, l.glass_a, at(wall, x, y))
+            ink = std.num.min(ink, ui.tokens.contrast_ratio(l.ink, glass))
+            ctl = std.num.min(ctl, ui.tokens.contrast_ratio(over(l.ink, l.ctl_a, glass), glass))
+            focus = std.num.min(focus, ui.tokens.contrast_ratio(l.focus, glass))
+            stop = std.num.min(stop, ui.tokens.contrast_ratio(l.stop, glass))
+            agent = std.num.min(agent, ui.tokens.contrast_ratio(l.agent_ink, glass))
+        }
+    }
+    let out: Vec<str> = []
+    if ink < 4.5 { out.push("words have a contrast of ${ink}") }
+    if ctl < 3.0 { out.push("outlines have a contrast of ${ctl}") }
+    if focus < 3.0 { out.push("the focus ring has a contrast of ${focus}") }
+    if stop < 3.0 { out.push("the outline of Stop has a contrast of ${stop}") }
+    if agent < 3.0 { out.push("the outline of the agent button has a contrast of ${agent}") }
+    out
+}

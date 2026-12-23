@@ -1,0 +1,120 @@
+/// The look every built-in app shares: colours, sizes and times.
+/// The values are the `.stage`, `.d1` and `.d4` rules of docs/design/mockups/index.html.
+namespace marrow_ui
+
+/// Colours are 0xRRGGBB. The two alphas mix `ink` into what lies behind.
+@derive(Copy, Eq)
+pub struct Look {
+    dark: bool
+    /// Reduced motion: every change happens at once.
+    still: bool = false
+    ink: u32
+    /// Second level of text.
+    ink2: u32
+    win: u32
+    side: u32
+    /// Buttons and fields that stand on `win`.
+    raise: u32
+    /// The current row.
+    sel: u32
+    /// Teal means an agent, and nothing else may use it.
+    agent: u32
+    agent_ink: u32
+    agent_on: u32
+    agent_tint: u32
+    stop: u32
+    /// The focus ring. Blood draws it, with this colour set in vm/blood.patch.
+    focus: u32
+    term: u32
+    /// The tint of the menu bar and the Dock, and of the agent lane.
+    glass: u32
+    glass_a: f32
+    lane: u32
+    lane_a: f32
+    /// The bright edge of a glass panel.
+    edge_a: f32
+    /// Lines between things.
+    line_a: f32
+    /// Outlines of controls.
+    ctl_a: f32
+}
+
+pub const LIGHT: Look = Look {
+    dark: false
+    ink: 0x17181c
+    ink2: 0x535864
+    win: 0xf8f9fa
+    side: 0xeceef2
+    raise: 0xffffff
+    sel: 0xdde3ef
+    agent: 0x0a7f86
+    agent_ink: 0x07656b
+    agent_on: 0xffffff
+    agent_tint: 0xe0f0f0
+    stop: 0xa8231c
+    focus: 0x1d4fd7
+    term: 0xf2f3f5
+    glass: 0xfafafc
+    glass_a: 0.62
+    lane: 0xf3f4f8
+    lane_a: 0.8
+    edge_a: 0.34
+    line_a: 0.13
+    ctl_a: 0.52
+}
+
+pub const DARK: Look = Look {
+    dark: true
+    ink: 0xeeeff2
+    ink2: 0xaeb3bf
+    win: 0x1f2026
+    side: 0x191a1f
+    raise: 0x2a2b33
+    sel: 0x33384a
+    agent: 0x4fd1c5
+    agent_ink: 0x74ddd3
+    agent_on: 0x06282a
+    agent_tint: 0x17393b
+    stop: 0xff9d94
+    focus: 0x9db8ff
+    term: 0x15161a
+    glass: 0x1a1b22
+    glass_a: 0.62
+    lane: 0x181920
+    lane_a: 0.8
+    edge_a: 0.13
+    line_a: 0.15
+    ctl_a: 0.6
+}
+
+// Type sizes. Weights are Blood's faces: regular 400, medium 500, semibold 600.
+pub const TEXT_SMALL: f32 = 12.0
+pub const TEXT: f32 = 13.0
+pub const TEXT_NOTICE: f32 = 14.0
+pub const TEXT_TITLE: f32 = 15.0
+
+// Spacing.
+pub const GAP: f32 = 8.0
+pub const PAD: f32 = 14.0
+pub const ROW: f32 = 26.0
+
+// Corner sizes. A button's corner follows from its height.
+pub const RADIUS_ROW: f32 = 7.0
+pub const RADIUS_FIELD: f32 = 9.0
+pub const RADIUS_NOTICE: f32 = 13.0
+pub const RADIUS_CARD: f32 = 17.0
+/// Also `cornerRadius` in vm/files/labwc/rc.xml.
+pub const RADIUS_WINDOW: f32 = 18.0
+pub const RADIUS_LANE: f32 = 24.0
+
+/// The agent lane opens and closes in 200 ms. With reduced motion `run` drops all motion.
+pub const SLIDE: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }
+    exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 }
+}
+
+pub fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn Look.theme(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
+pub fn Look.line(l: Look) -> ui.Color { ui.Color.from_rgb(l.ink, l.line_a) }
+pub fn Look.ctl(l: Look) -> ui.Color { ui.Color.from_rgb(l.ink, l.ctl_a) }

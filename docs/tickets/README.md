@@ -9,7 +9,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [001: Build the virtual machine](completed/001-build-the-virtual-machine.md) | finished |
 | [002: Test Blood graphics in the virtual machine](completed/002-test-blood-graphics-in-the-virtual-machine.md) | finished |
 | [003: Choose the visual direction](completed/003-choose-the-visual-direction.md) | finished |
-| [004: Add design tokens and shared controls](004-add-design-tokens-and-shared-controls.md) | 001, 002, 003 |
+| [004: Add design tokens and shared controls](completed/004-add-design-tokens-and-shared-controls.md) | finished |
 | [005: Build the menu bar](005-build-the-menu-bar.md) | 004 |
 | [006: Build the Dock and wallpaper](006-build-the-dock-and-wallpaper.md) | 004 |
 | [007: Build the Files browser](007-build-the-files-browser.md) | 024 |

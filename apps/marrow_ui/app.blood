@@ -1,0 +1,69 @@
+/// Opening a window and running it, the same way in every built-in app.
+namespace marrow_ui
+
+/// Runs `sh` until it closes: a window, or a panel from `ui.Window.open_layer`.
+/// Returns the program's exit code. `on` answers with the look to use from now on, so a change of
+/// light, dark or motion shows at once and keeps the focus where it was. `settle` runs before each
+/// draw, for state that depends on where things are, such as an open menu.
+///
+/// This is `ui.Window.run_with` plus those two steps, which its closures cannot do.
+@inline
+pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut sh: ui.Window,
+    w: f32,
+    h: f32,
+    move state: S,
+    move look: Look,
+    settle: |mut S, ui.Scene<Msg>| -> () from { settle },
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> (Look, ui.Cmds<Msg>) from { on },
+) -> u8 needs { ui.WindowHost } {
+    if !sh.is_open() { return 2u8 }
+    let scene = ui.Scene.new<Msg>(w, h)
+    wear(mut sh, mut scene, look)
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
+    let done = false
+    defer { if !done { drv.abort(mut scene) } }
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                settle(mut state, scene)
+                draw(state, mut scene.draft)
+                let (next_drv, next_pump) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16u64)
+                drv = move next_drv
+                pump = move next_pump
+            }
+            .On { msg } => {
+                let (next, cmds) = on(mut state, move msg, ui.dispatch_prepare(mut scene))
+                ui.dispatch_commit(mut scene, move cmds)
+                if next != look { wear(mut sh, mut scene, next) }
+                look = next
+                pump = .Draw
+            }
+        }
+    }
+    done = true
+    0u8
+}
+
+priv fn wear<Msg>(mut sh: ui.Window, mut scene: ui.Scene<Msg>, l: Look) needs { ui.WindowHost } {
+    let _ = sh.set_theme(l.theme())
+    scene.prefer(if l.still { .Instant } else { .Full })
+}
+
+/// The background of a window, with the line under its title bar. labwc rounds the top corners, and
+/// this the bottom ones.
+@inline
+pub fn window<Msg>(mut v: ui.View<Msg>, l: Look, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(solid(l.win))
+        radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: RADIUS_WINDOW, bl: RADIUS_WINDOW })
+        clip_children: true
+    })
+    v.col("window", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        let line = v.style(ui.Style { bg: .Some(l.line()) })
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v => body(mut v) }
+    }
+}

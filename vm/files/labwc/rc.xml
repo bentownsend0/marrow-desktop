@@ -1,1 +1,16 @@
-<labwc_config/>
+<?xml version="1.0"?>
+<!-- The theme "Marrow" comes from files/window-theme. A person's own choice in ~/.local/share/themes goes first.
+     Font sizes are in points of 1/72 inch: 10 of them are the 13 pixels of the design. -->
+<labwc_config>
+  <theme>
+    <name>Marrow</name>
+    <titlebar><layout>close,iconify,max:</layout></titlebar>
+    <cornerRadius>18</cornerRadius>
+    <dropShadows>yes</dropShadows>
+    <font place="ActiveWindow"><name>Inter SemiBold</name><size>10</size></font>
+    <font place="InactiveWindow"><name>Inter SemiBold</name><size>10</size></font>
+    <font place="MenuHeader"><name>Inter</name><size>10</size></font>
+    <font place="MenuItem"><name>Inter</name><size>10</size></font>
+    <font place="OnScreenDisplay"><name>Inter</name><size>10</size></font>
+  </theme>
+</labwc_config>
