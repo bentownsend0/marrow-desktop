@@ -113,7 +113,8 @@ echo "== Control service"
 chmod 711 "$tmp"; install -d -o dev "$tmp/control"; cp -r control/. "$tmp/control"; chown -R dev "$tmp/control"
 runuser -u dev -- env -C "$tmp/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/control/marrow-control"
 install -m 755 "$tmp/control/marrow-control" /usr/local/libexec/
-install -d /usr/local/lib/marrow-reader
+# systemd makes the other folders, but not the two that marrow-reader@.service hides. Without them no reader starts.
+install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
 install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
 install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-reader.socket files/control/marrow-reader@.service $units/
 # The sockets are not started again, because the agents that run now would lose the way to them.
