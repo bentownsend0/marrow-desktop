@@ -1,0 +1,69 @@
+namespace control.bridge
+
+// The bridge. An agent starts it inside its sandbox and speaks MCP with it on standard input
+// and output. MCP looks the same on a socket, so the bridge copies bytes and reads nothing.
+
+const CONTROL: str = "/run/marrow/control.sock"
+const NONE: i32 = -1i32
+// Time for the agent to read the last answers after the service has closed.
+const DRAIN_MS: u64 = 10_000u64
+
+pub fn carry() needs { std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
+    copy(0i32, 1i32, std.os.into_raw(move std.os.unix_connect(CONTROL)?), DRAIN_MS)?
+}
+
+// Ends when the service closes the connection, or when nobody is left to read the output.
+fn copy(from: i32, output: i32, service: i32, drain_ms: u64) needs { control.sys.Sys } fails { std.os.Errno } {
+    let input = from
+    let up = std.bytes.Bytes.new()
+    let down = std.bytes.Bytes.new()
+    // A pipe that is ready for writing takes this much without a wait.
+    let chunk: [u8; 4096] = [0u8; 4096]
+    let limit: Option<u64> = .None
+    while true {
+        let timeout: i32 = match limit {
+            .None => -1i32
+            .Some(at) => {
+                let now = control.sys.now_ms()
+                if now >= at { return }
+                (at - now).to_i32()
+            }
+        }
+        let fds: [std.os.PollFd; 4] = [
+            std.os.PollFd { fd: if up.is_empty() { input } else { NONE }, events: std.os.POLLIN, revents: 0i16 },
+            std.os.PollFd { fd: if up.is_empty() { NONE } else { service }, events: std.os.POLLOUT, revents: 0i16 },
+            // This also tells when the service has closed, so it is watched while an answer waits for the agent.
+            std.os.PollFd { fd: if down.is_empty() || limit is .None { service } else { NONE }, events: if down.is_empty() { std.os.POLLIN } else { 0i16 }, revents: 0i16 },
+            std.os.PollFd { fd: output, events: if down.is_empty() { 0i16 } else { std.os.POLLOUT }, revents: 0i16 },
+        ]
+        control.sys.wait(mut fds, timeout)?
+        if fds[0].revents != 0i16 {
+            let got = control.sys.Sys.read(input, mut chunk)?.to_u64()
+            up.push_bytes(chunk[0..got])
+            if got == 0 {
+                input = NONE
+                let _ = control.sys.Sys.shutdown(service, 1i32)
+            }
+        }
+        if fds[1].revents != 0i16 {
+            let sent: Option<u64> = try { .Some(control.sys.send(service, up)?) } catch { std.os.Errno { .. } => .None }
+            if sent is .Some(sent) { up.consume(sent) } else {
+                // The service has closed, but its last answer may still be on the way.
+                up.clear()
+                input = NONE
+            }
+        }
+        if fds[3].revents != 0i16 {
+            if down.is_empty() { return }
+            down.consume(control.sys.Sys.write(output, down)?.to_u64())
+        }
+        if fds[2].revents != 0i16 {
+            if !down.is_empty() {
+                limit = .Some(control.sys.now_ms() + drain_ms)
+            } else if control.sys.receive(service, mut chunk)? is .Some(got) {
+                if got == 0 { return }
+                down.push_bytes(chunk[0..got])
+            }
+        }
+    }
+}

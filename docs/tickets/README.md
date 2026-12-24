@@ -15,12 +15,12 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [007: Build the Files browser](007-build-the-files-browser.md) | 024 |
 | [008: Build Terminal](008-build-terminal.md) | 012, 024 |
 | [009: Build Settings](009-build-settings.md) | 024 |
-| [010: Start the control service](010-start-the-control-service.md) | 012 |
+| [010: Start the control service](completed/010-start-the-control-service.md) | finished |
 | [011: Add actions for the built-in apps](011-add-actions-for-the-built-in-apps.md) | 008, 022, 025 |
 | [012: Isolate agent accounts](completed/012-isolate-agent-accounts.md) | finished |
 | [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
-| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031 |
+| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033 |
 | [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
 | [017: Test malformed input to the control service](017-test-malformed-input-to-the-control-service.md) | 010 |
 | [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
@@ -38,6 +38,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [030: Take and restore snapshots](030-take-and-restore-snapshots.md) | 014, 028 |
 | [031: Give and take away direct access](031-give-and-take-away-direct-access.md) | 019, 025, 026, 030 |
 | [032: Block merging when checks fail](032-block-merging-when-checks-fail.md) | 016 |
+| [033: Limit each agent](033-limit-each-agent.md) | 010 |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 

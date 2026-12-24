@@ -1,0 +1,191 @@
+namespace control.service
+
+// The control service. It runs as the person and never reads what an agent sends. For each
+// connection it asks the kernel which account called, starts a message reader and hands the
+// connection to it. What a reader asks counts as a request from that account because of the
+// channel it arrives on, not because of anything the reader says. systemd gives the
+// listening socket as descriptor 0.
+
+const READERS: str = "/run/marrow/reader.sock"
+const CGROUPS: str = "/sys/fs/cgroup/agents.slice"
+const EACH: u64 = 8u64
+const TOTAL: u64 = 64u64
+const START_MS: u64 = 10_000u64
+// A connection keeps its place this long, so that an agent cannot make systemd start
+// readers without a pause. systemd stops a socket for good above 100 starts a second.
+const HOLD_MS: u64 = 1_000u64
+const NONE: i32 = -1i32
+
+struct Connection {
+    uid: u32
+    name: str
+    opened: u64
+    agent: i32
+    // The private channel to this connection's reader. It is NONE once the connection ended.
+    channel: i32
+    // Ends the reader's processes. The reader gets the connection only after this is open.
+    kill: i32 = NONE
+    heard: std.bytes.Bytes
+}
+
+@derive(Copy)
+enum Heard { Part, Whoami, Wrong }
+
+pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
+    std.os.fcntl_nonblocking(0i32, true)?
+    let listener = std.os.from_raw(0i32)
+    defer std.os.close_quiet(move listener)
+    let all: Vec<Connection> = Vec.new()
+    let fds: Vec<std.os.PollFd> = Vec.new()
+    while true {
+        let now = control.sys.now_ms()
+        fds.clear()
+        fds.push(std.os.PollFd { fd: 0i32, events: std.os.POLLIN, revents: 0i16 })
+        let timeout = -1i32
+        for c in mut all {
+            if c.channel != NONE && c.kill == NONE && now >= c.opened + START_MS { end(mut c, "its reader did not start") }
+            if c.kill == NONE { timeout = 1000i32 }
+            // poll skips a descriptor below zero, and reports a hang-up even when asked for nothing.
+            fds.push(std.os.PollFd { fd: c.channel, events: std.os.POLLIN, revents: 0i16 })
+            fds.push(std.os.PollFd { fd: c.agent, events: 0i16, revents: 0i16 })
+        }
+        control.sys.wait(mut fds.items.slice_mut(0, fds.len()), timeout)?
+        for i in 0..all.len() {
+            if fds[2 * i + 2].revents != 0i16 {
+                end(mut all[i], "")
+            } else if fds[2 * i + 1].revents != 0i16 {
+                hear(mut all[i])
+            }
+        }
+        let after = control.sys.now_ms()
+        all.retain({ c => c.channel != NONE || after < c.opened + HOLD_MS })
+        if fds[0].revents != 0i16 { accept(listener, mut all)? }
+    }
+}
+
+fn accept(listener: std.os.Fd, mut all: Vec<Connection>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
+    let caller = try { std.os.unix_accept(listener)? } catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.ECONNABORTED => return
+        _ => ?
+    }
+    let uid: Option<u32> = try { .Some(std.os.unix_peer(caller)?.uid()) } catch { std.os.Errno { .. } => .None }
+    let agent = std.os.into_raw(move caller)
+    if uid is .Some(uid) && has_room(all, uid) && agent_name(accounts(), uid) is .Some(name) {
+        let channel = try { std.os.into_raw(move std.os.unix_connect_nonblocking(READERS)?) } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("Cannot start a message reader for ${name}: error ${code}")
+                NONE
+            }
+        }
+        // A failed one keeps its place too, so that an agent cannot repeat it without a pause and fill the journal.
+        let kept = if channel == NONE { NONE } else { agent }
+        all.push(Connection { uid, name: name.clone(), opened: control.sys.now_ms(), agent: kept, channel, heard: std.bytes.Bytes.new() })
+        if channel != NONE { return }
+    }
+    let _ = control.sys.Sys.close(agent)
+}
+
+fn hear(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    let chunk: [u8; 64] = [0u8; 64]
+    let got = try { control.sys.receive(c.channel, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
+    let .Some(got) = got else { return }
+    if got == 0 {
+        end(mut c, "")
+        return
+    }
+    c.heard.push_bytes(chunk[0..got])
+    if c.kill == NONE {
+        hand_over(mut c)
+        return
+    }
+    match request(c.heard) {
+        .Part => ()
+        .Wrong => end(mut c, "its reader asked for something else")
+        .Whoami => {
+            c.heard.clear()
+            // The agent may have been removed since it connected.
+            if agent_name(accounts(), c.uid) != .Some(c.name.clone()) {
+                end(mut c, "this agent was removed")
+                return
+            }
+            let reply = std.bytes.of_str("${c.name}\n")
+            let sent = try { control.sys.send(c.channel, reply)? } catch { std.os.Errno { .. } => 0u64 }
+            if sent != reply.len() { end(mut c, "its reader does not read") }
+        }
+    }
+}
+
+// The reader's first line names its own unit. It has read nothing from the agent yet.
+fn hand_over(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    if c.heard.len() <= 64 && std.bytes.find_byte_opt(c.heard, 10u8) is .None { return }
+    let .Some(path) = kill_path(c.heard) else {
+        end(mut c, "its reader did not name its unit")
+        return
+    }
+    c.heard.clear()
+    c.kill = try { std.os.into_raw(move std.sys.Fs.open(path, std.sys.OpenHow.WriteOnly)?) } catch {
+        std.sys.IoError { .. } => NONE
+    }
+    if c.kill == NONE {
+        end(mut c, "its reader could not be ended later")
+        return
+    }
+    try { let _ = control.sys.Sys.send_fd(c.channel, c.agent)? } catch {
+        std.os.Errno { .. } => end(mut c, "its reader did not take the connection")
+    }
+}
+
+// Closes the connection and ends its reader together.
+fn end(mut c: Connection, why: str) needs { std.sys.Stdio, control.sys.Sys } {
+    if c.channel == NONE { return }
+    if why != "" { std.sys.Stdio.eprintln("Closed a connection from ${c.name}: ${why}") }
+    let _ = control.sys.Sys.shutdown(c.agent, 2i32)
+    if c.kill != NONE {
+        // This fails only when the reader's group is already gone.
+        let _ = control.sys.Sys.write(c.kill, "1") ?? 0i64
+        let _ = control.sys.Sys.close(c.kill)
+    }
+    let _ = control.sys.Sys.close(c.agent)
+    let _ = control.sys.Sys.close(c.channel)
+    c.agent = NONE
+    c.channel = NONE
+    c.kill = NONE
+}
+
+fn has_room(all: Vec<Connection>, uid: u32) -> bool {
+    let same = 0u64
+    for c in all { if c.uid == uid { same += 1 } }
+    all.len() < TOTAL && same < EACH
+}
+
+fn accounts() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/etc/passwd") ?? "" }
+
+// The agent whose account has this number. Any other account may not connect.
+fn agent_name(passwd: str, uid: u32) -> Option<str> {
+    for line in passwd.lines() {
+        let fields = line.split(":")
+        if fields.len() == 7 && fields[2] == "${uid}" {
+            if !fields[0].starts_with("agent-") { return .None }
+            let name: str = fields[0]["agent-".len()..fields[0].len()]
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
+fn kill_path(heard: [u8]) -> Option<str> {
+    if heard.len() < 2 || heard[heard.len() - 1] != 10u8 { return .None }
+    let name = heard[0..heard.len() - 1]
+    for b in name {
+        if b != 45u8 && (b < 48u8 || b > 57u8) { return .None }
+    }
+    let text = std.text.from_utf8_slice(name) ?? ""
+    .Some("${CGROUPS}/marrow-reader@${text}.service/cgroup.kill")
+}
+
+// A reader may have one question open at a time, so anything after one is wrong too.
+fn request(heard: [u8]) -> Heard {
+    let whoami = std.bytes.of_str("whoami\n")
+    if heard.len() > whoami.len() || !std.bytes.eq(heard, whoami[0..heard.len()]) { return .Wrong }
+    if heard.len() == whoami.len() { .Whoami } else { .Part }
+}

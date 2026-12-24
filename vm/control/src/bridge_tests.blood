@@ -1,0 +1,55 @@
+namespace control.bridge
+
+fn pair() -> (i32, i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    (std.os.into_raw(move a), std.os.into_raw(move b))
+}
+
+fn next(fd: i32) -> str needs { control.sys.Sys } fails { std.os.Errno } {
+    let got: [u8; 64] = [0u8; 64]
+    match control.sys.receive(fd, mut got)? {
+        .None => "nothing yet"
+        .Some(n) => std.text.from_utf8_slice(got[0..n]) ?? ""
+    }
+}
+
+test "the bridge carries both ways and ends when the service does" {
+    provide { std.os.Libc, control.sys.Sys } {
+        let (agent, ours) = pair()?
+        let (bridge, service) = pair()?
+        let _ = control.sys.send(agent, std.bytes.of_str("question"))?
+        let _ = control.sys.send(service, std.bytes.of_str("answer"))?
+        let _ = control.sys.Sys.shutdown(agent, 1i32)
+        let _ = control.sys.Sys.shutdown(service, 1i32)
+        copy(ours, ours, bridge, DRAIN_MS)?
+        assert next(service)? == "question"
+        assert next(service)? == ""
+        assert next(agent)? == "answer"
+        for fd in [agent, ours, bridge, service] { let _ = control.sys.Sys.close(fd) }
+    }
+}
+
+test "the last answer arrives after the service has closed" {
+    provide { std.os.Libc, control.sys.Sys } {
+        let (agent, ours) = pair()?
+        let (bridge, service) = pair()?
+        let _ = control.sys.send(agent, std.bytes.of_str("too long"))?
+        let _ = control.sys.send(service, std.bytes.of_str("refused"))?
+        let _ = control.sys.Sys.close(service)
+        copy(ours, ours, bridge, DRAIN_MS)?
+        assert next(agent)? == "refused"
+        for fd in [agent, ours, bridge] { let _ = control.sys.Sys.close(fd) }
+    }
+}
+
+test "an agent that does not read cannot keep the bridge after the service has closed" {
+    provide { std.os.Libc, control.sys.Sys } {
+        let (agent, ours) = pair()?
+        let (bridge, service) = pair()?
+        while control.sys.send(ours, std.bytes.of_str("full"))? != 0 { () }
+        let _ = control.sys.send(service, std.bytes.of_str("answer"))?
+        let _ = control.sys.Sys.close(service)
+        copy(ours, ours, bridge, 50u64)?
+        for fd in [agent, ours, bridge] { let _ = control.sys.Sys.close(fd) }
+    }
+}

@@ -98,6 +98,16 @@ runuser -u dev -- bash -euo pipefail -c '
   [ "$(git rev-parse HEAD)" = "$2" ]
   git apply' - "$BLOOD_SOURCE_URL" "$BLOOD_SOURCE_COMMIT" < blood.patch   # correct colours, see docs/research/graphics.md
 
+echo "== Control service"
+chmod 711 "$tmp"; install -d -o dev "$tmp/control"; cp -r control/. "$tmp/control"; chown -R dev "$tmp/control"
+runuser -u dev -- env -C "$tmp/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/control/marrow-control"
+install -m 755 "$tmp/control/marrow-control" /usr/local/libexec/
+install -d /usr/local/lib/marrow-reader
+install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
+install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-reader.socket files/control/marrow-reader@.service $units/
+# The sockets are not started again, because the agents that run now would lose the way to them.
+systemctl daemon-reload; systemctl enable -q --now marrow-control.socket; systemctl try-restart marrow-control.service
+
 echo "== Desktop"
 # Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11.
 if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$DEBIAN_SNAPSHOT" ]; then

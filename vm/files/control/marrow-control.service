@@ -1,0 +1,19 @@
+[Unit]
+Description=Marrow control service
+Requires=marrow-control.socket marrow-reader.socket
+After=marrow-control.socket marrow-reader.socket
+# If it ever crashes several times, the next connection still starts it again.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=person
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/local/libexec/marrow-control
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

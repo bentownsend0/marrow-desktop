@@ -85,7 +85,7 @@ if c.syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise OSError(ctypes
     [[ $found == *"/dev/null"* ]] || { echo find is broken >&2; exit 1; }
     # A tab has one more device, its own terminal. ps names it, because tty only works on standard input.
     tty=$(ps -o tty= -p $$)
-    ! grep -vxE "/dev/${tty// /}|/workspace|/tmp|/var/tmp|/dev/(shm|mqueue|null|zero|full|u?random|tty|ptmx)|/sys/kernel/security/(apparmor|tomoyo)/.*|/sys/fs/cgroup/memory.pressure" <<< "$found" || exit 0
+    ! grep -vxE "/dev/${tty// /}|/workspace|/tmp|/var/tmp|/dev/(shm|mqueue|null|zero|full|u?random|tty|ptmx)|/run/marrow/control.sock|/sys/kernel/security/(apparmor|tomoyo)/.*|/sys/fs/cgroup/memory.pressure" <<< "$found" || exit 0
     echo only its own >&2; exit 1'
   echo "setsid sleep 987.$$ >/dev/null 2>&1 &"
   echo 'echo "finished as $(id -un)"'
@@ -99,7 +99,7 @@ if sudo marrow-agent add $in 64M 2>/dev/null; then won=1; fi; if wait $first; th
 [ $won = 1 ] && id agent-$in >/dev/null && sudo mountpoint -q /var/lib/agents/$in || fail "two that add the same agent at once: $won of them worked"; ok "adding an agent twice at once makes one"
 sudo marrow-agent add $tab 64M; made+=($tab); sudo marrow-agent add $ssh 64M "$(cat "$tmp/key.pub")"; made+=($ssh)
 for name in $in $ssh $tab; do sudo install -m 755 "$tmp/tries" /var/lib/agents/$name/home/tries; done
-# Until ticket 010 there is no bridge, so this one takes its place for the test.
+# This takes the bridge's place for the test. check-control.sh tests the real one.
 bridge() { sudo mkdir -p "$dropin"; printf '[Service]\nExecStart=\nExecStart=/bin/bash -c "%s"\n' "$1" | sudo tee "$dropin/check.conf" >/dev/null; sudo systemctl daemon-reload; }
 bridge 'read -r line; echo $$line; env; ./tries > result'
 start() { printf '#!/bin/bash\n%s\n' "$1" | sudo install -m 755 /dev/stdin /var/lib/agents/$in/home/start; "${as_person[@]}" start $in; }
@@ -198,7 +198,10 @@ import os, pty, subprocess, sys
 _, end = pty.openpty()
 sys.exit(subprocess.run(["sudo", "-u", "person", "sudo", "-n", "marrow-agent", "start", sys.argv[1], os.path.basename(os.ttyname(end))]).returncode)' $tab
 "${as_person[@]}" end $in; ! pgrep -a -u agent-$in -f '^sleep 981' || fail "ending an agent left this"; ok "the person can start and end an agent"
-refused "a tab on a terminal that a program uses" "a program uses terminal [0-9]+ already" sudo -u person script -qec "sudo -n marrow-agent start $tab \$(basename \$(tty))" /dev/null
+# On a terminal, sudo 1.9.16 sometimes keeps waiting after its command has ended (about once in 1000 times), so this may try again.
+refused "a tab on a terminal that a program uses" "a program uses terminal [0-9]+ already" bash -c '
+for _ in 1 2 3; do code=0; said=$(timeout -k 1 5 sudo -u person script -qec "$1" /dev/null 2>&1) || code=$?; [ $code = 124 ] || break; done; echo "$said"; exit $code
+' - "sudo -n marrow-agent start $tab \$(basename \$(tty))"
 sudo -u person python3 -c '
 import os, pty, subprocess, sys
 _, end = pty.openpty(); number = os.path.basename(os.ttyname(end))

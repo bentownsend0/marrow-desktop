@@ -1,0 +1,44 @@
+namespace control.sys
+
+// Calls on descriptor numbers. A connection keeps three of them in a list, which
+// std.os.Fd does not allow, and std's poll takes at most 16.
+pub extern service Sys {
+    fn send_fd(channel: i32, fd: i32) -> i32 fails { std.os.Errno } = "marrow_send_fd"
+    fn recv_fd(channel: i32) -> i32 fails { std.os.Errno } = "marrow_recv_fd"
+    fn poll(mut fds: [std.os.PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn send(fd: i32, buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn shutdown(fd: i32, how: i32) -> i32 = "shutdown"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+const MSG_DONTWAIT: i32 = 64i32
+
+pub fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000u64 }
+
+// Waits until a descriptor is ready or `timeout_ms` passes. Below zero means no limit.
+pub fn wait(mut fds: [std.os.PollFd], timeout_ms: i32) needs { Sys } fails { std.os.Errno } {
+    try { let _ = Sys.poll(mut fds, timeout_ms)? } catch {
+        std.os.Errno { code } if code == std.os.EINTR => {
+            for f in mut fds { f.revents = 0i16 }
+        }
+        _ => ?
+    }
+}
+
+// What one read gave: `.None` means nothing is there yet, 0 means the other end is done.
+pub fn receive(fd: i32, mut buf: [u8]) -> Option<u64> needs { Sys } fails { std.os.Errno } {
+    try { .Some(Sys.recv(fd, mut buf, MSG_DONTWAIT)?.to_u64()) } catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => .None
+        _ => ?
+    }
+}
+
+pub fn send(fd: i32, buf: [u8]) -> u64 needs { Sys } fails { std.os.Errno } {
+    try { Sys.send(fd, buf, MSG_DONTWAIT | std.os.MSG_NOSIGNAL)?.to_u64() } catch {
+        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => 0u64
+        _ => ?
+    }
+}

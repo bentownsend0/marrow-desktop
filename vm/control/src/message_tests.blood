@@ -1,0 +1,72 @@
+namespace control.message
+
+const META: str = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+
+fn reply(line: str) -> str {
+    match answer(std.bytes.of_str(line)) {
+        .Silent => "silent"
+        .Reply { text } => text
+        .Whoami { id } => "whoami ${id.encode()}"
+    }
+}
+
+fn request(id: str, method: str, rest: str) -> str {
+    reply("{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\",\"params\":{${META}${rest}}}")
+}
+
+fn code(answered: str) -> str fails { std.json.Bad, NotFound } {
+    let v = std.json.Value.parse_bytes(std.bytes.of_str(answered))?
+    v.get("error")?.get("code")?.encode()
+}
+
+test "whoami needs the control service, and keeps the kind of id" {
+    assert request("7", "tools/call", ",\"name\":\"whoami\",\"arguments\":{}") == "whoami 7"
+    assert request("\"a\\\"b\"", "tools/call", ",\"name\":\"whoami\"") == "whoami \"a\\\"b\""
+    let sent = whoami(.Str { value: "a\"b" }, "claude")
+    let v = std.json.Value.parse_bytes(std.bytes.of_str(sent))?
+    assert text(v, "id") == "a\"b"
+    assert text(v.get("result")?.get("content")?.at(0)?, "text") == "claude"
+    assert text(v.get("result")?, "resultType") == "complete"
+}
+
+test "discover and list say what there is" {
+    let found = std.json.Value.parse_bytes(std.bytes.of_str(request("1", "server/discover", "")))?
+    assert found.get("result")?.get("supportedVersions")?.encode() == "[\"2026-07-28\"]"
+    assert found.get("result")?.get("capabilities")?.encode() == "{\"tools\":{}}"
+    let listed = std.json.Value.parse_bytes(std.bytes.of_str(request("1", "tools/list", "")))?
+    assert text(listed.get("result")?.get("tools")?.at(0)?, "name") == "whoami"
+}
+
+test "what is not a good request gets the right error" {
+    for bad in ["", "{", "whoami", "\u{0}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"x\"} x"] {
+        assert code(reply(bad))? == "-32700"
+    }
+    let deep: str = "[".repeat(5000)
+    assert code(reply(deep))? == "-32700"
+    for bad in ["1", "[]", "{}", "{\"id\":1,\"method\":\"tools/list\"}", "{\"jsonrpc\":\"2.0\",\"id\":1}",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"tools/list\"}", "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"tools/list\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"tools/list\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":[]}"] {
+        assert code(reply(bad))? == "-32600"
+    }
+    let named = std.json.Value.parse_bytes(std.bytes.of_str(reply("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":[]}")))?
+    assert named.get("id")?.encode() == "7"
+    assert code(request("1", "resources/list", ""))? == "-32601"
+    assert code(request("1", "tools/call", ",\"name\":\"shell\""))? == "-32602"
+    assert code(request("1", "tools/call", ",\"name\":\"whoami\",\"arguments\":{\"name\":\"other\"}"))? == "-32602"
+    assert code(request("1", "tools/call", ",\"name\":\"whoami\",\"arguments\":[]"))? == "-32602"
+    assert code(reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"))? == "-32602"
+    assert code(too_long())? == "-32600"
+}
+
+test "another version is told which one works" {
+    for old in ["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{${META.replace("2026-07-28", "2025-06-18")}}}"] {
+        let v = std.json.Value.parse_bytes(std.bytes.of_str(reply(old)))?
+        assert v.get("error")?.encode() == "{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\"],\"requested\":\"2025-06-18\"}}"
+    }
+}
+
+test "a notification gets no answer" {
+    assert reply("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}") == "silent"
+    assert reply("{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"whoami\"}}") == "silent"
+}

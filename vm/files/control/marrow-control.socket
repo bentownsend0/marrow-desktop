@@ -1,0 +1,12 @@
+[Unit]
+Description=Where agents connect to Marrow
+
+[Socket]
+ListenStream=/run/marrow/control.sock
+SocketGroup=agents
+SocketMode=0660
+# Above this limit systemd would close the socket for good. It has another limit that only makes callers wait.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

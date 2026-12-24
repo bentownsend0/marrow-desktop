@@ -1,0 +1,61 @@
+namespace control.service
+
+const PASSWD: str = "root:x:0:0:root:/root:/bin/bash\nagent-one:x:997:984::/var/lib/agents/one:/bin/sh\nagent-agent-x:x:99:984::/x:/bin/sh\nperson:x:1000:1000:agent-one:/home/person:/bin/bash\nagent-bad:997\n"
+
+test "only an agent account has an agent's name" {
+    assert agent_name(PASSWD, 997u32) == .Some("one")
+    assert agent_name(PASSWD, 99u32) == .Some("agent-x")
+    assert agent_name(PASSWD, 0u32) == .None
+    assert agent_name(PASSWD, 1000u32) == .None
+    assert agent_name(PASSWD, 9u32) == .None
+    assert agent_name("", 997u32) == .None
+}
+
+test "a reader can only name a reader's unit" {
+    assert kill_path(std.bytes.of_str("12-345-1000\n")) == .Some("/sys/fs/cgroup/agents.slice/marrow-reader@12-345-1000.service/cgroup.kill")
+    for bad in ["", "\n", "1", "1\n2\n", "../x\n", "1/2\n", "1.service\n"] {
+        assert kill_path(std.bytes.of_str(bad)) == .None
+    }
+}
+
+test "a reader can ask for one thing" {
+    assert request(std.bytes.of_str("whoami\n")) is .Whoami
+    assert request(std.bytes.of_str("who")) is .Part
+    for bad in ["whoami\nwhoami\n", "whoami two\n", "x", "\n", "WHOAMI\n"] {
+        assert request(std.bytes.of_str(bad)) is .Wrong
+    }
+}
+
+test "one agent cannot take every place" {
+    let all: Vec<Connection> = Vec.new()
+    for i in 0..TOTAL {
+        let uid = (100 + i / EACH).to_u32()
+        assert has_room(all, uid)
+        all.push(Connection { uid, name: "", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new() })
+        if i == EACH - 1 { assert !has_room(all, 100u32) }
+    }
+    assert !has_room(all, 999u32)
+}
+
+test "a connection goes to another process whole" {
+    provide { std.os.Libc, control.sys.Sys } {
+        let (channel, reader) = pair()?
+        let (agent, ours) = pair()?
+        let _ = control.sys.Sys.send_fd(channel, ours)?
+        let given = control.sys.Sys.recv_fd(reader)?
+        let _ = control.sys.Sys.close(ours)
+        assert control.sys.send(given, std.bytes.of_str("hi"))? == 2
+        let got: [u8; 4] = [0u8; 4]
+        assert control.sys.receive(agent, mut got)? == .Some(2)
+        // A message without a connection is refused.
+        assert control.sys.send(channel, std.bytes.of_str("x"))? == 1
+        let none = try { control.sys.Sys.recv_fd(reader)? } catch { std.os.Errno { .. } => NONE }
+        assert none == NONE
+        for fd in [channel, reader, agent, given] { let _ = control.sys.Sys.close(fd) }
+    }
+}
+
+fn pair() -> (i32, i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    (std.os.into_raw(move a), std.os.into_raw(move b))
+}

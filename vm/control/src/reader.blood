@@ -1,0 +1,88 @@
+namespace control.reader
+
+// The message reader: one process for one connection. It is the only part of Marrow that
+// reads what an agent sends, so it can do nothing except answer that agent and ask the
+// control service a question. systemd gives it that service as descriptor 0.
+
+const SERVICE: i32 = 0i32
+const LIMIT_MS: u64 = 30_000u64
+
+// `unit` is the part of this reader's unit name that differs from the others.
+pub fn read(unit: str) needs { control.sys.Sys } fails { std.os.Errno } {
+    write(SERVICE, "${unit}\n")?
+    let agent = control.sys.Sys.recv_fd(SERVICE)?
+    let pending = std.bytes.Bytes.new()
+    let started = 0u64
+    let last_read = 0u64
+    let chunk: [u8; 4096] = [0u8; 4096]
+    loop {
+        let end = std.bytes.find_byte(pending, 0, pending.len(), 10u8)
+        if end > control.message.MAX_BYTES {
+            write(agent, "${control.message.too_long()}\n")?
+            return
+        }
+        if end < pending.len() {
+            match control.message.answer(pending.view_of()[0..end]) {
+                .Silent => ()
+                .Reply { text } => write(agent, "${text}\n")?
+                .Whoami { id } => write(agent, "${control.message.whoami(id, ask()?)}\n")?
+            }
+            pending.consume(end + 1)
+            // What is left came with the last read, however long the answer took.
+            started = last_read
+            continue
+        }
+        if !ready(agent, std.os.POLLIN, if pending.is_empty() { .None } else { .Some(started + LIMIT_MS) })? {
+            write(agent, "${control.message.too_slow()}\n")?
+            return
+        }
+        if control.sys.receive(agent, mut chunk)? is .Some(got) {
+            if got == 0 { return }
+            last_read = control.sys.now_ms()
+            if pending.is_empty() { started = last_read }
+            pending.push_bytes(chunk[0..got])
+        }
+    }
+}
+
+// The control service knows whose connection this is. Nothing here can tell it that.
+fn ask() -> str needs { control.sys.Sys } fails { std.os.Errno } {
+    write(SERVICE, "whoami\n")?
+    let name = std.bytes.Bytes.new()
+    let byte: [u8; 1] = [0u8]
+    loop {
+        if !ready(SERVICE, std.os.POLLIN, .Some(control.sys.now_ms() + LIMIT_MS))? { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        if control.sys.receive(SERVICE, mut byte)? is .Some(got) {
+            if got == 0 { fail std.os.Errno { code: std.os.EPIPE } }
+            if byte[0] == 10u8 { return name.to_str() ?? "" }
+            name.push_byte(byte[0])
+        }
+    }
+}
+
+fn write(fd: i32, text: str) needs { control.sys.Sys } fails { std.os.Errno } {
+    let bytes = std.bytes.of_str(text)
+    let limit = control.sys.now_ms() + LIMIT_MS
+    loop (at: u64 = 0) {
+        if at == bytes.len() { return }
+        if !ready(fd, std.os.POLLOUT, .Some(limit))? { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        continue(at + control.sys.send(fd, bytes[at..bytes.len()])?)
+    }
+}
+
+// Whether `fd` became ready before the clock reached `limit`.
+fn ready(fd: i32, events: i16, limit: Option<u64>) -> bool needs { control.sys.Sys } fails { std.os.Errno } {
+    loop {
+        let timeout: i32 = match limit {
+            .None => -1i32
+            .Some(at) => {
+                let now = control.sys.now_ms()
+                if now >= at { return false }
+                (at - now).to_i32()
+            }
+        }
+        let fds: [std.os.PollFd; 1] = [std.os.PollFd { fd, events, revents: 0i16 }]
+        control.sys.wait(mut fds, timeout)?
+        if fds[0].revents != 0i16 { return true }
+    }
+}

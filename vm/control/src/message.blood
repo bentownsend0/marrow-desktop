@@ -1,0 +1,186 @@
+namespace control.message
+
+// Turns one MCP message into an answer. MCP 2026-07-28 has no handshake, so each request
+// carries its version and stands alone.
+
+pub const VERSION: str = "2026-07-28"
+pub const MAX_BYTES: u64 = 65536u64
+const PARSE: i64 = -32700
+const REQUEST: i64 = -32600
+const METHOD: i64 = -32601
+const PARAMS: i64 = -32602
+const UNSUPPORTED: i64 = -32022
+
+pub enum Answer {
+    // A notification gets no answer.
+    Silent,
+    Reply { text: str },
+    // Only the control service knows the name. `id` is for the reply.
+    Whoami { id: std.json.Value },
+}
+
+pub fn answer(line: [u8]) -> Answer {
+    let message: std.json.Value = try { std.json.Value.parse_bytes(line)? } catch {
+        std.json.Bad { .. } => return .Reply { text: error(.None, PARSE, "This is not JSON") }
+    }
+    let method = text(message, "method")
+    let given = message.get_view("id")
+    let known: Option<std.json.Value> = match given {
+        .Some(id) if is_id(id) => .Some(id.to_owned())
+        _ => .None
+    }
+    if method == "" || text(message, "jsonrpc") != "2.0" { return bad_request(known) }
+    let .Some(id) = given else { return .Silent }
+    if !is_id(id) { return bad_request(.None) }
+
+    let params: std.json.Value = message.get("params") ?? .Null
+    // An older client starts with this and has to learn which version works.
+    if method == "initialize" { return unsupported(id, text(params, "protocolVersion")) }
+
+    let meta: std.json.Value = params.get("_meta") ?? .Null
+    let version = text(meta, "io.modelcontextprotocol/protocolVersion")
+    let capabilities: std.json.Value = meta.get("io.modelcontextprotocol/clientCapabilities") ?? .Null
+    if version == "" || !capabilities.is_object() {
+        return .Reply { text: error(.Some(id.to_owned()), PARAMS, "_meta must have a protocolVersion and clientCapabilities") }
+    }
+    if version != VERSION { return unsupported(id, version) }
+
+    if method == "server/discover" { return .Reply { text: discover(id) } }
+    if method == "tools/list" { return .Reply { text: tools(id) } }
+    if method != "tools/call" {
+        return .Reply { text: error(.Some(id.to_owned()), METHOD, "Marrow does not have this method") }
+    }
+    let no_arguments = match params.get_view("arguments") {
+        .Some(given) => given.is_object() && given.len() == 0
+        .None => true
+    }
+    if text(params, "name") != "whoami" || !no_arguments {
+        return .Reply { text: error(.Some(id.to_owned()), PARAMS, "The only tool is whoami, and it takes no arguments") }
+    }
+    .Whoami { id: id.to_owned() }
+}
+
+pub fn whoami(id: std.json.Value, name: str) -> str {
+    let w = begin(id)
+    w.field_array("content", { mut w =>
+        w.object({ mut w =>
+            w.field_str("type", "text")
+            w.field_str("text", name)
+        })
+    })
+    w.field_bool("isError", false)
+    finish(move w)
+}
+
+pub fn too_long() -> str { error(.None, REQUEST, "A message must not be longer than ${MAX_BYTES} bytes") }
+
+pub fn too_slow() -> str { error(.None, REQUEST, "The rest of the message did not come in time") }
+
+fn discover(id: std.json.Value) -> str {
+    let w = begin(id)
+    w.field_array("supportedVersions", { mut w => w.str(VERSION) })
+    w.field_object("capabilities", { mut w => w.field_object("tools", { mut _w => () }) })
+    cacheable(mut w)
+    finish(move w)
+}
+
+fn tools(id: std.json.Value) -> str {
+    let w = begin(id)
+    w.field_array("tools", { mut w =>
+        w.object({ mut w =>
+            w.field_str("name", "whoami")
+            w.field_str("description", "Returns the name that Marrow knows this agent by.")
+            w.field_object("inputSchema", { mut w =>
+                w.field_str("type", "object")
+                w.field_bool("additionalProperties", false)
+            })
+        })
+    })
+    cacheable(mut w)
+    finish(move w)
+}
+
+fn cacheable(mut w: std.json.Writer) {
+    w.field_u64("ttlMs", 3_600_000u64)
+    w.field_str("cacheScope", "public")
+}
+
+// Starts a result. `finish` ends it.
+fn begin(id: std.json.Value) -> std.json.Writer {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field("id", id)
+    w.key("result")
+    w.begin_object()
+    w.field_str("resultType", "complete")
+    w
+}
+
+fn finish(move w: std.json.Writer) -> str {
+    w.field_object("_meta", { mut w =>
+        w.field_object("io.modelcontextprotocol/serverInfo", { mut w =>
+            w.field_str("name", "marrow")
+            w.field_str("version", "0.1.0")
+        })
+    })
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+fn unsupported(id: std.json.Value, asked: str) -> Answer {
+    let w = std.json.Writer.new()
+    w.object({ mut w =>
+        w.field_str("jsonrpc", "2.0")
+        w.field("id", id)
+        w.field_object("error", { mut w =>
+            w.field_i64("code", UNSUPPORTED)
+            w.field_str("message", "Unsupported protocol version")
+            w.field_object("data", { mut w =>
+                w.field_array("supported", { mut w => w.str(VERSION) })
+                w.field_str("requested", asked)
+            })
+        })
+    })
+    .Reply { text: w.finish() }
+}
+
+fn bad_request(id: Option<std.json.Value>) -> Answer {
+    .Reply { text: error(id, REQUEST, "This is not a JSON-RPC 2.0 request") }
+}
+
+fn error(id: Option<std.json.Value>, code: i64, why: str) -> str {
+    let w = std.json.Writer.new()
+    w.object({ mut w =>
+        w.field_str("jsonrpc", "2.0")
+        w.field_opt("id", id)
+        w.field_object("error", { mut w =>
+            w.field_i64("code", code)
+            w.field_str("message", why)
+        })
+    })
+    w.finish()
+}
+
+fn is_id(id: std.json.Value) -> bool {
+    match id {
+        .Str { .. } => true
+        .Number { value } => {
+            for b in std.bytes.of_str(value.text) {
+                if b != 45u8 && (b < 48u8 || b > 57u8) { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+// The text in `key`, or nothing if it is missing or is not text.
+fn text(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_view(key) else { return "" }
+    match found {
+        .Str { value } => value.clone()
+        _ => ""
+    }
+}

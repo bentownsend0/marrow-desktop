@@ -1,0 +1,9 @@
+/// The control service, the message reader and the bridge. vm/provision.sh builds and installs it.
+Package {
+    name: "control"
+    entry: "control.main"
+    ffi: Ffi {
+        symbols: ["marrow_*", "poll", "recv", "send", "read", "write", "shutdown", "close"]
+        common: Link { c_sources: ["src/fd.c"] }
+    }
+}

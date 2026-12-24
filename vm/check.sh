@@ -56,7 +56,10 @@ why=$(ssh_with "$host" 'timeout 20 bash -c "echo > /dev/tcp/snapshot.debian.org/
 [[ $why == *"No route to host"* ]] || fail "port 80 of a web server: ${why:-reached}"; ok "public addresses can be reached over HTTPS only"
 
 limactl shell --workdir / "$vm" bash -s < check-inside.sh
-limactl shell --workdir / "$vm" bash -c "$(cat check-agents.sh)" </dev/null
+# These are long, and SSH sometimes refuses a long command, so the machine reads them from the connection first.
+for script in check-agents.sh check-control.sh; do
+  limactl shell --workdir / "$vm" bash -c 'script=$(cat); [ -n "$script" ] && exec bash -c "$script" </dev/null' < $script
+done
 
 make -s -C .. shot VM="$vm" SHOT="$tmp/desktop.png"
 [ "$(python3 -I picture.py "$tmp/desktop.png")" = "1280 800" ]

@@ -1,0 +1,46 @@
+# One process for each connection of an agent. It reads what the agent sends, so it gets nothing that is worth taking over.
+[Unit]
+Description=Message reader for one connection
+# As for agents: marrow-agent stop puts a file in the folder and takes the other file away.
+AssertPathExists=/var/lib/marrow/agents/allowed
+AssertDirectoryNotEmpty=!/run/marrow-agents-stopped
+BindsTo=marrow-control.service
+After=marrow-control.service
+CollectMode=inactive-or-failed
+
+[Service]
+# Stop ends everything in this group.
+Slice=agents.slice
+# An account that exists only while this process does.
+DynamicUser=yes
+User=mr-%i
+# Lets the control service end this reader, and nothing else.
+ExecStartPre=+/usr/bin/chown person /sys/fs/cgroup/agents.slice/%n/cgroup.kill
+ExecStart=/usr/local/libexec/marrow-control reader %i
+StandardInput=socket
+# The agent decides what goes wrong here, so it does not get to write in the journal.
+StandardOutput=null
+StandardError=null
+KillSignal=SIGKILL
+# The only files are the program and what it needs to start. The folder is empty, and only ExecStart gets it as its root.
+# TemporaryFileSystem=/ would hide chown too. systemd adds the rest, and /dev/shm would even be shared with other readers.
+RootDirectory=/usr/local/lib/marrow-reader
+RootDirectoryStartOnly=yes
+BindLogSockets=no
+InaccessiblePaths=+/dev +/sys +/tmp +/var/tmp
+BindReadOnlyPaths=/usr/local/libexec/marrow-control /usr/lib/aarch64-linux-gnu/libc.so.6 /usr/lib/ld-linux-aarch64.so.1:/lib/ld-linux-aarch64.so.1
+PrivatePIDs=yes
+ProcSubset=pid
+PrivateIPC=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+SystemCallArchitectures=native
+SystemCallFilter=openat read fstat newfstatat faccessat close write sendto recvfrom recvmsg ppoll madvise mremap sigaltstack rt_sigaction rt_sigprocmask
+SystemCallErrorNumber=EPERM
+MemoryMax=32M
+TasksMax=4
+LimitNOFILE=16
