@@ -22,6 +22,8 @@ make vm-check  # check that the machine and its agent accounts are closed off as
 
 `make run APP=apps/gallery ARGS=light` (or `dark`) shows the gallery: every shared control in every state. The controls, colours and sizes are in [apps/marrow_ui](apps/marrow_ui). `make run` and `make check` copy that package beside each program, so a program only names `marrow_ui` in its `deps`.
 
+`make run APP=apps/menu_bar ARGS=light` starts the menu bar. It shows the menus of the built-in app in front, and Ctrl+F2 opens them. Nothing starts it at login yet.
+
 `make kernel` builds the experimental kernel and boots it in QEMU inside the virtual machine. `make isolation` and `make graphics` repeat the [isolation](docs/research/isolation.md) and [graphics](docs/research/graphics.md) tests.
 
 ## Checks
@@ -30,4 +32,4 @@ make vm-check  # check that the machine and its agent accounts are closed off as
 
 Checking or building a program with an interface takes about 4 GB of memory, and the virtual machine has 6 GB. Run only one of `make run`, `make check`, `make pictures` and `make graphics` at a time.
 
-`make pictures` compares pictures of the gallery and of a glass panel with the colours in the mockup. It needs the desktop's own compositor and theme, so it is not part of `make check`. Run it after a change to [apps/marrow_ui](apps/marrow_ui), [vm/blood.patch](vm/blood.patch) or the window theme.
+`make pictures` compares pictures of the gallery, a glass panel and the menu bar with the colours in the mockup. It also checks that a maximised window does not cover the bar, and that its menus work from the keyboard under labwc. It needs the desktop's own compositor and theme, so it is not part of `make check`. Run it after a change to [apps/marrow_ui](apps/marrow_ui), [apps/menu_bar](apps/menu_bar), [vm/blood.patch](vm/blood.patch) or the window theme.

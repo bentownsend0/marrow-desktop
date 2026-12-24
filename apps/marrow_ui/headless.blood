@@ -9,6 +9,7 @@ pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
     mut state: S,
     ev: ui.Input,
     repeat: bool,
+    menus: |S| -> ui.Menu<Msg> from {},
     settle: |mut S, ui.Scene<Msg>| -> () from { settle },
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },
@@ -21,6 +22,7 @@ pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
             .Draw => {
                 settle(mut state, scene)
                 draw(state, mut scene.draft)
+                shortcuts(mut scene.draft, menus(state))
                 pump = drv.after_draw(mut scene)
             }
             .On { msg } => {
@@ -36,6 +38,7 @@ pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
         ui.swap_draw_target(mut scene)
         settle(mut state, scene)
         draw(state, mut scene.draft)
+        shortcuts(mut scene.draft, menus(state))
         ui.swap_draw_target(mut scene)
         ui.step_end_draw(mut scene, ctx.kind)
     }

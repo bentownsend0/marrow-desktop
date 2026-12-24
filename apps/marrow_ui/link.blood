@@ -1,0 +1,183 @@
+/// How an app gives its menus to the menu bar, and hears what the person picked (docs/adr/0008).
+/// Neither side trusts the other's bytes, and neither ever waits for the other.
+namespace marrow_ui
+
+/// Most bytes of one message from an app, without its length.
+pub const MOST_TOLD: u64 = 16384
+
+/// `Open` comes only from the bar's own program, when the person presses the key for the menus.
+@derive(Copy, Eq)
+pub enum Says { Back, Front, Open }
+
+/// What an app tells the bar. The newest one replaces all earlier ones.
+pub struct Told { says: Says, serial: u32, nodes: Vec<ui.MenuNode> }
+
+/// Where the menu bar listens. Only the person's own programs can open this folder.
+pub fn bar_path() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) && dir.starts_with("/") { .Some("${dir}/marrow-menu-bar") } else { .None }
+}
+
+/// A connection to the menu bar, if it runs and has room for one more now. Another program that listens in its
+/// place gets nothing.
+pub fn call_bar() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let .Some(path) = bar_path() else { return .None }
+    // `std.sys.Unix.connect` waits while the bar is too busy to answer.
+    let fd = try { std.os.unix_connect_nonblocking(path)? } catch { std.os.Errno { .. } => return .None }
+    if own_exe() is .Some(own) && exe_of(fd, own) is .Some(exe) && exe == "${folder_of(own)}menu_bar" { return .Some(move fd) }
+    std.sys.Net.close_quiet(move fd)
+    .None
+}
+
+/// The file of this program, from the kernel.
+pub fn own_exe() -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_link("/proc/self/exe")?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The file of the program at the other end, from the kernel, or `.None` when another account runs it or it is not in
+/// the folder of `own`. That comes first, because a file elsewhere can be on a disk that never answers. A program can
+/// give itself a view of the disk in which its own file has the name of another, so the file at that name must be the same one.
+pub fn exe_of(fd: std.os.Fd, own: str) -> Option<str> needs { std.sys.Fs, std.sys.Unix } {
+    try {
+        let who = std.sys.Unix.peer(fd)?
+        if std.os.current_euid() != .Some(who.uid()) { return .None }
+        let link = "/proc/${who.pid() ?? 0i32}/exe"
+        let exe = std.sys.Fs.read_link(link)?
+        if folder_of(exe) != folder_of(own) { return .None }
+        let runs = std.sys.Fs.open(link, .Read)?
+        defer { std.sys.Fs.close_quiet(move runs) }
+        let id = std.sys.Fs.stat_fd(runs)?.file_id()
+        if id is .Some(_) && id == std.sys.Fs.stat(exe)?.file_id() { .Some(exe) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// "/opt/marrow/bin/" for "/opt/marrow/bin/files".
+pub fn folder_of(path: str) -> str { path[0..path.len - file_of(path).len] }
+
+pub fn file_of(path: str) -> str {
+    let last: str = ""
+    for part in path.split("/") { last = part.clone() }
+    last
+}
+
+/// A message to the bar: its length, what the app says, the serial of its menus, and `Menu.encode`.
+pub fn tell(says: Says, serial: u32, menus: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = if menus.len() + 5 > MOST_TOLD { 0 } else { menus.len() }
+    out.push_u32_le((n + 5).to_u32())
+    out.push_byte(if says == .Open { 2u8 } else if says == .Front { 1u8 } else { 0u8 })
+    out.push_u32_le(serial)
+    out.push_bytes(menus[0..n])
+    out
+}
+
+/// Takes the first message off `got`, or gives `.None` until all of it is there.
+pub fn told(mut got: std.bytes.Bytes) -> Option<Told> fails { ui.MenuDecodeError } {
+    if got.len() < 4 { return .None }
+    let n = std.bytes.load_u32_le(got.view_of(), 0).to_u64()
+    if n > MOST_TOLD { fail .TooLarge { have: n, max: MOST_TOLD } }
+    if n < 5 { fail .Truncated { at: n } }
+    if got.len() < n + 4 { return .None }
+    let says: Says = match got.view_of()[4] { 0u8 => .Back, 1u8 => .Front, 2u8 => .Open, tag => fail .UnknownTag { tag } }
+    let serial = std.bytes.load_u32_le(got.view_of(), 5)
+    let nodes: Vec<ui.MenuNode> = if n == 5 { [] } else { ui.decode_menu(got.view_range(9, n + 4))? }
+    drop_front(mut got, n + 4)
+    .Some(Told { says, serial, nodes })
+}
+
+/// What the bar sends for a pick: the serial of the menus that the person saw, and the id in them.
+pub fn pick(serial: u32, id: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(serial)
+    out.push_u32_le(id)
+    out
+}
+
+priv fn drop_front(mut b: std.bytes.Bytes, n: u64) {
+    let left = b.len() - n
+    b.copy_within(0, n, left)
+    b.truncate(left)
+}
+
+/// The app's end. `run` keeps one for each window.
+priv linear struct Link {
+    fd: Option<std.os.Fd> = .None
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    menus: std.bytes.Bytes = std.bytes.Bytes.new()
+    scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+    serial: u32 = 0u32
+    front: bool = false
+    /// The `turn` of the menus in `menus`.
+    turn: u64 = 0
+    /// The bar does not know the newest state yet.
+    due: bool = false
+    retry: u64 = 0
+}
+
+priv fn hang_up(move k: Link) needs { std.sys.Net } {
+    let Link { fd, .. } = move k
+    if move fd is .Some(fd) { std.sys.Net.close(move fd) ?? () }
+}
+
+/// Tells the bar what changed, and gives the id of a pick, or 0. When the bar is not there it tries
+/// again after a second, so the order in which the programs start does not matter. The menus are looked at only
+/// when `turn` is new.
+priv fn share<Msg>(mut k: Link, menu: ui.Menu<Msg>, turn: u64, front: bool) -> u32 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    // The serial changes with the menus and not when the bar hears of it, or a pick from the old ones would count.
+    if turn != k.turn {
+        k.turn = turn
+        if !menu.matches_wire(k.menus.view_of(), mut k.scratch) {
+            k.menus = menu.encode_bytes()
+            k.serial = if k.serial == 0xffffffffu32 { 1u32 } else { k.serial + 1u32 }
+            k.due = true
+        }
+    }
+    if front != k.front {
+        k.front = front
+        k.due = true
+    }
+    if k.fd is .None {
+        let now = std.sys.Clock.now()
+        if now < k.retry { return 0u32 }
+        k.retry = now + 1000000000
+        if std.mem.replace(mut k.fd, call_bar()) is .Some(old) { std.sys.Net.close(move old) ?? () }
+        k.out.clear()
+        k.got.clear()
+        k.due = true
+    }
+    // A message that is still on its way goes out whole first.
+    if k.out.len() == 0 && k.due {
+        k.due = false
+        k.out = tell(if front { .Front } else { .Back }, k.serial, k.menus.view_of())
+    }
+    let picked: u32 = 0u32
+    let alive = if k.fd is .Some(fd) {
+        let sent = send_some(fd, mut k.out)
+        let heard = hear_some(fd, mut k.got, 8)
+        // One in each turn, because a pick can change what the next one means.
+        if k.got.len() == 8 {
+            if std.bytes.load_u32_le(k.got.view_of(), 0) == k.serial { picked = std.bytes.load_u32_le(k.got.view_of(), 4) }
+            k.got.clear()
+        }
+        sent && heard
+    } else { true }
+    if !alive && std.mem.replace(mut k.fd, .None) is .Some(fd) { std.sys.Net.close(move fd) ?? () }
+    picked
+}
+
+/// Sends what the socket takes now. `false` when the other side has gone.
+pub fn send_some(fd: std.os.Fd, mut out: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    if out.len() == 0 { return true }
+    try {
+        drop_front(mut out, std.sys.Net.send_from(fd, out, 0)?)
+        true
+    } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+}
+
+/// Reads what is there now, until `into` holds `most` bytes. `false` when the other side has gone.
+pub fn hear_some(fd: std.os.Fd, mut into: std.bytes.Bytes, most: u64) -> bool needs { std.sys.Net } {
+    if into.len() >= most { return true }
+    try {
+        std.sys.Net.recv_upto(fd, mut into, most - into.len())? > 0
+    } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+}

@@ -3,13 +3,14 @@ namespace marrow_ui
 
 /// A glass panel. `behind` is a blurred copy of the wallpaper under it, from `backdrop`, or
 /// `ui.ImageId.none()` for the tint alone.
+/// `shadow` is for a panel that has not drawn its shadow yet in another window at the same place.
 /// It does not cut off what stands in it, because the focus ring of a button in the bar needs its full height.
 @inline
-pub fn glass<Msg>(mut v: ui.View<Msg>, l: Look, key: str, size: ui.Size, radius: f32, behind: ui.ImageId, body: |mut ui.View<Msg>| -> ()) {
+pub fn glass<Msg>(mut v: ui.View<Msg>, l: Look, key: str, size: ui.Size, radius: f32, behind: ui.ImageId, shadow: bool, body: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box {
         w: .Fixed { pt: size.w }
         h: .Fixed { pt: size.h }
-        style: v.style(ui.Style { radius, shadow_blur: 26.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
+        style: v.style(ui.Style { radius, shadow_blur: 26.0, shadow_dy: 8.0, shadow_alpha: if shadow { 0.2 } else { 0.0 } })
     }) { mut v =>
         if behind != ui.ImageId.none() {
             // An image has no corners of its own: what holds it cuts them.
@@ -44,13 +45,22 @@ pub fn wallpaper(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs,
 /// colour, when the wallpaper covers a screen of size `screen`. It fails
 /// as `wallpaper` does. Call it again when the wallpaper or the screen changes, never while drawing.
 pub fn backdrop(mut sh: ui.Window, path: str, screen: ui.Size, panel: ui.Rect) -> ui.ImageId needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
-    try {
-        let part = frosted(path, screen, panel)?
-        sh.upload_image(part.pixels, part.w.to_u64(), part.h.to_u64())
-    } catch {
+    let part = blurred(path, screen, panel)
+    hang(mut sh, part)
+}
+
+/// `backdrop` in two steps, for a picture that more than one window shows. Blurring again for each window made a menu
+/// appear 50 milliseconds later.
+pub fn blurred(path: str, screen: ui.Size, panel: ui.Rect) -> Option<image.Image> needs { std.sys.Fs, std.sys.Stdio } {
+    try { return .Some(frosted(path, screen, panel)?) } catch {
         std.sys.IoError { .. } => no_picture(path)
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => no_picture(path)
     }
+    .None
+}
+
+pub fn hang(mut sh: ui.Window, part: Option<image.Image>) -> ui.ImageId needs { ui.WindowHost } {
+    if part is .Some(p) { sh.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64()) } else { ui.ImageId.none() }
 }
 
 priv fn no_picture(path: str) -> ui.ImageId needs { std.sys.Stdio } {

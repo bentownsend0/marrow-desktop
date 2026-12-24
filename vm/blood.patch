@@ -157,6 +157,32 @@
          ui_gpu_enable_transparency(s->gpu);
      }
      uint64_t handle = ui_host_table_alloc(&g_shells, s);
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -20,7 +20,7 @@
+ typedef struct {
+     uint32_t layer, anchors;
+     int32_t top, right, bottom, left, zone;
+-    uint32_t keyboard, output;
++    uint32_t keyboard, output, only_zone;
+ } LayerRequest;
+ static _Thread_local LayerRequest staged_layer;
+ static _Thread_local bool has_staged_layer;
+@@ -880,6 +880,14 @@
+         zwlr_layer_surface_v1_get_version(surface) < ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION))
+         keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+     zwlr_layer_surface_v1_set_keyboard_interactivity(surface, keyboard);
++    if (r->only_zone && r->zone > 0 && !s->ignores_mouse && (r->anchors & ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP)) {
++        struct wl_region *strip = wl_compositor_create_region(s->wl_comp);
++        if (strip) {
++            wl_region_add(strip, 0, 0, INT32_MAX, r->zone);
++            wl_surface_set_input_region(s->wl_surf, strip);
++            wl_region_destroy(strip);
++        }
++    }
+ }
+ 
+ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
 @@ -145,13 +145,10 @@
@@ -192,10 +218,10 @@
 -    if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) != WGPUStatus_Success) return;
 +    if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) != WGPUStatus_Success) return false;
      WGPUTextureFormat pick = WGPUTextureFormat_Undefined;
-     for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
+-    for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
 -        if (caps.formats[i] == WGPUTextureFormat_BGRA8UnormSrgb || caps.formats[i] == WGPUTextureFormat_RGBA8UnormSrgb) pick = caps.formats[i];
 -    }
--    for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
+     for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
          if (srgb_of(caps.formats[i]) != caps.formats[i]) pick = caps.formats[i];
      }
 -    if (pick == WGPUTextureFormat_Undefined && caps.formatCount > 0) pick = caps.formats[0];
@@ -292,3 +318,48 @@
      }
      bool ok = write_png(path, px, g->px_w, g->px_h);
      free(px);
+--- a/pkg/ui/window/wayland.blood
++++ b/pkg/ui/window/wayland.blood
+@@ -15,6 +15,8 @@
+ /// `exclusive_zone`: reserve a positive distance including margins, use 0 to
+ /// avoid other panels or -1 to ignore them. `output` is a zero-based index in
+ /// registry order; absent or unavailable lets the compositor choose.
++/// `only_zone`: presses outside a positive exclusive zone at the top edge go to
++/// the window under it, for a bar that draws its shadow there.
+ @derive(Copy, Eq, Show)
+ pub struct WaylandOptions {
+     pub layer: Option<ui.WaylandLayer> = .None
+@@ -25,6 +27,7 @@
+     pub exclusive_zone: i32 = 0
+     pub keyboard: ui.WaylandKeyboard = .OnDemand
+     pub output: Option<u32> = .None
++    pub only_zone: bool = false
+ }
+ 
+ @repr(C, nopad) @derive(Copy)
+@@ -38,6 +41,7 @@
+     zone: i32
+     keyboard: u32
+     output: u32
++    only_zone: u32
+ }
+ 
+ /// Native extension for `Window.open_layer` and `Window.uses_layer_shell`.
+@@ -72,6 +76,7 @@
+         left: options.left ?? 0
+         zone: if options.exclusive_zone < -1 { -1 } else { options.exclusive_zone }
+         output: options.output ?? std.u32.MAX
++        only_zone: if options.only_zone { 1 } else { 0 }
+     }
+ }
+ 
+--- a/pkg/ui/window/wayland_tests.blood
++++ b/pkg/ui/window/wayland_tests.blood
+@@ -21,6 +21,7 @@
+     assert bar.zone == 32 && bar.output == 0
+     let lower = layer_request(.OverlayHud {}, WaylandOptions { bottom: .Some(8), exclusive_zone: -2 })
+     assert lower.anchors == 2 && lower.bottom == 8 && lower.zone == -1
++    assert bar.only_zone == 0 && layer_request(.FloatingPanel {}, WaylandOptions { only_zone: true }).only_zone == 1
+ }
+ 
+ test "Wayland options leave headless windows alone" {

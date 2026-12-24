@@ -1,0 +1,38 @@
+/// The time and the network, as the machine has them.
+namespace menu_bar
+
+/// Such as "Wed 23 Dec", a wider space, and "14:52".
+pub fn clock(t: std.time.DateTime) -> str {
+    let day = "${std.time.weekday_short(std.time.weekday(t.date))} ${t.date.day.to_u64()} ${std.time.month_short(t.date.month)}"
+    "${day}\u{2002}${two(t.time.hour.to_u64())}:${two(t.time.minute.to_u64())}"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+priv fn clock_now() -> str needs { std.sys.Clock } fails { std.sys.IoError } { clock(std.time.local(std.sys.Clock.wall())?) }
+
+/// Whether the machine has a way out to other networks: a route for all addresses that is up, in the
+/// text of /proc/net/route or /proc/net/ipv6_route. This says nothing about what answers there.
+pub fn online(v4: str, v6: str) -> bool {
+    for line in v4.split("\n") {
+        let f: Vec<str> = []
+        for part in line.split("\t") { f.push(part.trim().clone()) }
+        if f.len() > 7 && f[1] == "00000000" && f[7] == "00000000" && up(f[3]) { return true }
+    }
+    for line in v6.split("\n") {
+        let f: Vec<str> = []
+        for part in line.split(" ") { if part != "" { f.push(part.clone()) } }
+        // Linux always has such a route to "lo", which refuses everything. One with a source is only for some addresses.
+        if f.len() > 9 && f[0] == "00000000000000000000000000000000" && f[1] == "00" && f[3] == "00" && f[9] != "lo" && up(f[8]) { return true }
+    }
+    false
+}
+
+/// Whether these flags of a route, a number in base 16, have RTF_UP and not RTF_REJECT.
+priv fn up(flags: str) -> bool {
+    ((std.num.parse_u64_radix(flags, 16) ?? 0) & 0x201) == 1
+}
+
+priv fn online_now() -> bool needs { std.sys.Fs } {
+    online(std.sys.Fs.read_text("/proc/net/route") ?? "", std.sys.Fs.read_text("/proc/net/ipv6_route") ?? "")
+}

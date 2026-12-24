@@ -1,0 +1,244 @@
+/// The floating menu bar at the top of the screen. `menu_bar dark` is dark, and `menu_bar open` opens
+/// the menus of the bar that runs, for the key in vm/files/labwc/rc.xml.
+///
+/// The bar must not take the keyboard from the app in front, and an open menu needs it. A panel cannot
+/// change that later, so there are two: the bar, and one over the whole screen that shows the same bar
+/// with the open menu. Only one of them runs at a time.
+namespace menu_bar
+
+priv const LEFT: f32 = 10.0
+priv const TOP: f32 = 8.0
+priv const HIGH: f32 = 34.0
+/// The strip that no window covers: the bar, and the same space above and below it.
+priv const STRIP: i32 = 50
+/// The shadow ends here.
+priv const DEEP: f32 = 84.0
+
+@derive(Eq)
+pub enum Msg {
+    /// `back` is the title of the menu, which takes the focus.
+    Menu { menu: marrow_ui.Menu, back: ui.Id }
+    /// Something in the state is new.
+    Fresh
+    /// The other panel's turn.
+    Swap
+}
+
+pub struct State {
+    look: marrow_ui.Look
+    /// Whether this is the panel over the whole screen.
+    over: bool = false
+    /// Its menu has the focus.
+    begun: bool = false
+    behind: ui.ImageId = ui.ImageId.none()
+    /// The width of the screen, and the one that `behind` was made for.
+    wide: f32 = 0.0
+    made: f32 = 0.0
+    app: App = App {}
+    menu: Option<marrow_ui.Open> = .None
+    picked: Option<Pick> = .None
+    clock: str = ""
+    online: bool = false
+    /// When the clock and the network were last looked at.
+    looked: u64 = 0
+}
+
+pub fn menus(_s: State) -> ui.Menu<Msg> { ui.Menu.new<Msg>() }
+
+pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
+    s.wide = scene.draft.vw
+    // The button stands at the same place on both panels, and only the sizes differ.
+    if s.over && !s.begun && s.menu is .Some(o) && o.place is .Some(p) {
+        s.menu = .Some(marrow_ui.Open { place: .Some(marrow_ui.Place { w: scene.draft.vw, h: scene.draft.vh, ..p }), ..o })
+    }
+    let lines = marrow_ui.lines(s.app.titles, s.menu)
+    marrow_ui.settle(mut s.menu, lines, scene)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let size = ui.Size { w: std.f32.max(0.0, v.width() - 2.0 * LEFT), h: HIGH }
+    v.col("place", ui.Box { pad: ui.Insets { left: LEFT, right: 0.0, top: TOP, bottom: 0.0 } }) { mut v =>
+        // The bar below this one has the shadow already.
+        marrow_ui.glass(mut v, l, "bar", size, HIGH * 0.5, s.behind, !s.over) { mut v =>
+            marrow_ui.icon(mut v, "logo", .Marrow, marrow_ui.solid(l.ink))
+            v.row("app", ui.Box { w: .Hug, h: .Hug, gap: marrow_ui.GAP, align: .Center }) { mut v =>
+                if s.app.name != "" { marrow_ui.strong(mut v, l, "name", s.app.name) }
+                marrow_ui.menu_bar(mut v, l, "menus", s.app.titles, if s.over { s.menu } else { .None }, { menu, back => .Menu { menu, back } })
+            }
+            // Tickets 014 and 026 put the agent indicator and Stop here, before the network.
+            v.space()
+            marrow_ui.network(mut v, l, "network", s.online)
+            marrow_ui.label(mut v, l, "clock", s.clock)
+        }
+    }
+}
+
+/// The row of titles in `draw`, for `first_menu`.
+priv fn titles_id() -> ui.Id { ui.Id.root().child("place").child("bar").child("panel").child("app").child("menus") }
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    match msg {
+        .Menu { menu, back } => {
+            cmds.focus(back)
+            match menu {
+                .At { open } => s.menu = open
+                .Pick { row } => {
+                    s.menu = .None
+                    s.picked = .Some(Pick { peer: s.app.peer, serial: s.app.serial, id: row })
+                }
+            }
+        }
+        .Fresh => ()
+        .Swap => cmds.quit()
+    }
+    (s.look, move cmds)
+}
+
+/// What the running panel must do next. `fresh` says that the state has changed.
+priv fn next(mut s: State, fresh: bool) -> Option<Msg> {
+    let ready = s.menu is .Some(o) && o.place is .Some(_)
+    if s.over {
+        if s.menu is .Some(o) && !s.begun {
+            s.begun = true
+            return .Some(.Menu { menu: .At { open: s.menu }, back: o.owner })
+        }
+        if s.menu is .None { return .Some(.Swap) }
+    } else if ready || s.wide != s.made { return .Some(.Swap) }
+    if fresh { .Some(.Fresh) } else { .None }
+}
+
+/// Shows `app` from now on. An open menu shuts unless it is still the same one, or a press that began on one line
+/// could end on another.
+priv fn wear(mut s: State, move app: App) {
+    if app.peer != s.app.peer || app.serial != s.app.serial { s.menu = .None }
+    s.app = move app
+}
+
+/// Looks at everything outside the bar that it shows. `true` when something has changed.
+priv fn look_round(mut s: State, mut d: Door) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let fresh = false
+    if !s.over && s.picked is .Some(k) {
+        d.pick(k)
+        s.picked = .None
+    }
+    d.turn(now, s.menu is .Some(_))
+    if d.changed(s.app) {
+        wear(mut s, d.app())
+        fresh = true
+    }
+    // Just after another app came to the front, the bar still shows the one before. Then the key waits for the new one.
+    // While a menu is open the key does nothing, also not later when that menu has shut.
+    if s.menu is .Some(_) { d.asked = 0 }
+    if d.asked != 0 && now - d.asked >= SETTLE && (d.front || d.shown == 0) {
+        d.asked = 0
+        if s.app.titles.len() > 0 {
+            s.menu = .Some(marrow_ui.first_menu(titles_id()))
+            fresh = true
+        }
+    }
+    if s.looked == 0 || now - s.looked >= 1000000000 {
+        s.looked = now
+        let (clock, online) = (clock_now() ?? "", online_now())
+        if clock != s.clock || online != s.online { fresh = true }
+        s.clock = clock
+        s.online = online
+    }
+    fresh
+}
+
+/// One of the two panels, until it is the turn of the other.
+priv fn panel(mut sh: ui.Window, mut s: State, mut d: Door, h: f32) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost } {
+    let (wide, look) = (s.wide, s.look)
+    let _ = marrow_ui.run_with(mut sh, wide, h, mut s, look, menus, settle, draw, on) { mut s, _, _, _ =>
+        let fresh = look_round(mut s, mut d)
+        (0u32, next(mut s, fresh))
+    }
+}
+
+priv fn screen(sh: ui.Window) -> ui.Size needs { ui.WindowHost } {
+    if sh.window_display() is .Some(m) {
+        let frame = std.simd.f32x4.to_array(m.frame)
+        ui.Size { w: frame[2], h: frame[3] }
+    } else { ui.Size { w: 1280.0, h: 800.0 } }
+}
+
+priv fn show(mut d: Door, l: marrow_ui.Look) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost, ui.WaylandHost } {
+    let strip = ui.WaylandOptions { top: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: STRIP, only_zone: true, keyboard: .None }
+    let bar = ui.Window.open_layer(1280.0, DEEP, "Menu bar", l.theme(), .FloatingPanel {}, strip)
+    defer bar.close()
+    let whole = ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(0), right: .Some(0), bottom: .Some(0), left: .Some(0), exclusive_zone: -1, keyboard: .Exclusive }
+    let s = State { look: l }
+    loop {
+        let all = screen(bar)
+        s.wide = all.w
+        s.made = all.w
+        let at = ui.Rect { x: LEFT, y: TOP, w: all.w - 2.0 * LEFT, h: HIGH }
+        let under = marrow_ui.blurred("/usr/local/share/marrow/wallpaper-${if l.dark { "dark" } else { "light" }}.jpg", all, at)
+        let old = s.behind
+        s.behind = marrow_ui.hang(mut bar, under)
+        bar.release_image(old)
+        while s.wide == s.made {
+            panel(mut bar, mut s, mut d, DEEP)
+            if !bar.is_open() { return 1u8 }
+            if s.menu is .Some(_) {
+                let over = ui.Window.open_layer(all.w, all.h, "Menus", l.theme(), .FloatingPanel {}, whole)
+                let own = s.behind
+                s.behind = marrow_ui.hang(mut over, under)
+                s.over = true
+                s.begun = false
+                panel(mut over, mut s, mut d, all.h)
+                over.close()
+                s.over = false
+                s.menu = .None
+                s.behind = own
+            }
+        }
+    }
+}
+
+/// Asks the bar that runs to open its menus, and waits until it says that it will.
+priv fn ask() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    let .Some(fd) = marrow_ui.call_bar() else { return false }
+    defer { std.sys.Net.close_quiet(move fd) }
+    let out = marrow_ui.tell(.Open, 0u32, b"")
+    let got = std.bytes.Bytes.new()
+    for _ in 0..100u64 {
+        let there = marrow_ui.send_some(fd, mut out) && marrow_ui.hear_some(fd, mut got, 8)
+        if got.len() == 8 { return true }
+        if !there { return false }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 { args[0] } else { "light" }
+        if mode == "open" {
+            // The bar can be busy for a moment.
+            for _ in 0..5u64 {
+                if ask() { return 0u8 }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            std.sys.Stdio.eprintln("the menu bar does not run, or does not answer")
+            return 1u8
+        }
+        let .Some(path) = marrow_ui.bar_path() else {
+            std.sys.Stdio.eprintln("XDG_RUNTIME_DIR is not set")
+            return 1u8
+        }
+        try {
+            let d = open_door(path, std.sys.Fs.read_link("/proc/self/exe")?)?
+            defer { d.shut() }
+            show(mut d, if mode == "dark" { marrow_ui.DARK } else { marrow_ui.LIGHT })
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln(if kind is .Exists { "a menu bar runs already" } else { "cannot listen at ${path}" })
+                1u8
+            }
+        }
+    }
+}

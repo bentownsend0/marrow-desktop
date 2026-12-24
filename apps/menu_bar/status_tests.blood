@@ -1,0 +1,26 @@
+/// The words of the clock, and what counts as a network.
+namespace menu_bar
+
+priv const HEAD: str = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+priv const NONE: str = "00000000000000000000000000000000"
+
+test "the clock says the day, the date and the time in two digits each" {
+    let t = std.time.DateTime { date: std.time.date(2026, 12u8, 23u8)?, time: std.time.TimeOfDay { hour: 14u8, minute: 52u8, second: 9u8, nano: 0u32 } }
+    assert clock(t) == "Wed 23 Dec\u{2002}14:52"
+    let early = std.time.DateTime { date: std.time.date(2027, 1u8, 2u8)?, time: std.time.TimeOfDay { hour: 0u8, minute: 5u8, second: 59u8, nano: 0u32 } }
+    assert clock(early) == "Sat 2 Jan\u{2002}00:05"
+}
+
+test "only a route for all addresses that is up counts as a network" {
+    let near = "eth0\t0005A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"
+    let far = "eth0\t00000000\t0205A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0  \n"
+    assert online("${HEAD}${far}${near}", "") && !online("${HEAD}${near}", "") && !online(HEAD, "") && !online("", "")
+    // Down, a route that refuses, and flags that are no number.
+    assert !online(far.replace("0003", "0002"), "") && !online(far.replace("0003", "0201"), "") && !online(far.replace("0003", "up"), "")
+    let six = "${NONE} 00 ${NONE} 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003     eth0\n"
+    let lo = "${NONE} 00 ${NONE} 00 ${NONE} ffffffff 00000001 00000000 00200200       lo\n"
+    assert online("", "${lo}${six}") && !online("", lo) && !online("", six.replace(" 00 fe", " 40 fe").replace("${NONE} 00 ", "${NONE} 40 "))
+    // A route for one's own addresses only, as a tunnel has.
+    assert !online("", six.replace("${NONE} 00 fe", "20010db8000000000000000000000000 20 fe"))
+    assert !online("\t\t\t\t\t\t\t\t\t\n0 0 0", "nonsense \n")
+}

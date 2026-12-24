@@ -7,13 +7,17 @@ priv const SCREEN: ui.Size = ui.Size { w: 1280.0, h: 800.0 }
 priv const PANEL: ui.Rect = ui.Rect { x: 440.0, y: 367.0, w: 400.0, h: 66.0 }
 priv const RADIUS: f32 = 23.0
 
-/// A layer over the whole screen: the glass panel alone, or, without `glass`, a white right half.
-@derive(Copy)
-pub struct Layer { look: marrow_ui.Look, glass: bool }
+/// What a layer over the whole screen shows: the glass panel alone, a white right half, or the wallpaper,
+/// which ticket 006 will draw on the real desktop.
+@derive(Copy, Eq)
+pub enum Shows { Panel, White, Wallpaper }
 
-pub fn layer(s: Layer) -> u8 needs { ui.WindowHost, ui.WaylandHost } {
+@derive(Copy)
+pub struct Layer { look: marrow_ui.Look, shows: Shows, wall: ui.ImageId = ui.ImageId.none() }
+
+pub fn layer(move s: Layer) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
     let place = ui.WaylandOptions {
-        layer: .Some(if s.glass { .Overlay } else { .Background })
+        layer: .Some(if s.shows == .Panel { .Overlay } else { .Background })
         top: .Some(0)
         right: .Some(0)
         bottom: .Some(0)
@@ -23,14 +27,21 @@ pub fn layer(s: Layer) -> u8 needs { ui.WindowHost, ui.WaylandHost } {
     }
     let sh = ui.Window.open_layer(SCREEN.w, SCREEN.h, "layer", s.look.theme(), .FloatingPanel {}, place)
     defer sh.close()
-    marrow_ui.run(mut sh, SCREEN.w, SCREEN.h, s, s.look, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) })
+    let l = s.look
+    if s.shows == .Wallpaper { s.wall = marrow_ui.wallpaper(mut sh, "/usr/local/share/marrow/wallpaper-${if l.dark { "dark" } else { "light" }}.jpg") }
+    marrow_ui.run_with(mut sh, SCREEN.w, SCREEN.h, mut s, l, { _ => ui.Menu.new<Msg>() }, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) }, { _, _, _, _ => (0u32, .None) })
 }
 
 priv fn draw_layer(s: Layer, mut v: ui.View<Msg>) {
-    let at = if s.glass { PANEL } else { ui.Rect { x: 640.0, y: 0.0, w: 640.0, h: 800.0 } }
+    if s.shows == .Wallpaper {
+        v.image("wallpaper", SCREEN, s.wall)
+        v.decorative()
+        return
+    }
+    let at = if s.shows == .Panel { PANEL } else { ui.Rect { x: 640.0, y: 0.0, w: 640.0, h: 800.0 } }
     v.col("at", ui.Box { pad: ui.Insets { left: at.x, right: 0.0, top: at.y, bottom: 0.0 } }) { mut v =>
-        if s.glass {
-            marrow_ui.glass(mut v, s.look, "panel", ui.Size { w: at.w, h: at.h }, RADIUS, ui.ImageId.none()) { mut v => v.space() }
+        if s.shows == .Panel {
+            marrow_ui.glass(mut v, s.look, "panel", ui.Size { w: at.w, h: at.h }, RADIUS, ui.ImageId.none(), true) { mut v => v.space() }
         } else {
             let white = v.style(ui.Style { bg: .Some(marrow_ui.solid(0xffffff)) })
             v.rect("white", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: white })
@@ -58,6 +69,12 @@ pub fn check(folder: str, mockup: str) -> u8 needs { std.sys.Fs, std.sys.Stdio }
             }
             for w in panel_colours(l, picture("${folder}/panel-${name}.png")?) { wrong.push("${name} panel: ${w}") }
             let wall = marrow_ui.frosted("/usr/local/share/marrow/wallpaper-${name}.jpg", SCREEN, ui.Rect { x: 0.0, y: 0.0, w: SCREEN.w, h: SCREEN.h })?
+            let other = if l.dark { marrow_ui.LIGHT } else { marrow_ui.DARK }
+            for w in menu_bar(
+                l, other, picture("${folder}/bar-alone-${name}.png")?, picture("${folder}/bar-${name}.png")?
+                picture("${folder}/bar-menu-${name}.png")?, picture("${folder}/bar-pick-${name}.png")?
+                picture("${folder}/bar-back-${name}.png")?, picture("${folder}/bar-click-${name}.png")?, picture("${folder}/bar-max-${name}.png")?
+            ) { wrong.push("${name} menu bar: ${w}") }
             for w in words_on_glass(l, wall) { wrong.push("${name} glass: ${w}") }
         }
     } catch {
@@ -211,6 +228,38 @@ priv fn panel_colours(l: marrow_ui.Look, p: image.Image) -> Vec<str> {
     }
     if partly < 40 { return ["it has no smooth rounded corners"] }
     if odd > 0 { [first.clone(), "${odd} values are wrong, by up to ${worst} more than allowed"] } else { [] }
+}
+
+/// The menu bar with the gallery, one picture for each step in pictures.sh.
+priv fn menu_bar(
+    l: marrow_ui.Look, other: marrow_ui.Look, alone: image.Image, app: image.Image, menu: image.Image, pick: image.Image, back: image.Image, click: image.Image, max: image.Image,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    // From the left end to the right one, the least contrast that each part needs with the glass beside it.
+    for (name, from, to, least) in [("logo", 24u32, 40u32, 3.0f32), ("app", 54, 102, 4.5), ("menus", 110, 245, 4.5), ("network", 1108, 1128, 3.0), ("clock", 1136, 1258, 4.5)] {
+        let best: f32 = 0.0
+        for y in 14..36u32 {
+            for x in from..to { best = std.num.max(best, ui.tokens.contrast_ratio(at(app, x, y), at(app, from - 3, y))) }
+        }
+        if best < least { out.push("the ${name} has a contrast of ${best}") }
+    }
+    // The menu hangs from its title, over the window.
+    if at(menu, 200, 140) != l.raise { out.push("the key does not open the menu") }
+    // Under the last text field, where the window is empty.
+    if at(app, 400, 780) != l.win || at(pick, 400, 780) != other.win { out.push("the line that the keyboard picked did not run") }
+    if at(back, 400, 780) != l.win { out.push("the app did not get the keyboard back") }
+    if at(click, 200, 140) != l.raise { out.push("a click on a title does not open its menu") }
+    // The strip looks as it does without a window, except where the words are, and the window starts below it.
+    let covered: u32 = 0
+    for y in 0..50u32 {
+        for x in 0..1280u32 {
+            if (x < 40 || x > 250) && (x < 1100 || x > 1262) && at(max, x, y) != at(alone, x, y) { covered += 1 }
+        }
+    }
+    if covered > 0 { out.push("a maximised window changes ${covered} points of its strip") }
+    // The bar's shadow falls on the window there.
+    if at(max, 640, 50) == at(alone, 640, 50) || at(max, 640, 90) != l.win || at(max, 4, 400) != l.side { out.push("the window is not maximised below it") }
+    out
 }
 
 /// Words and outlines on the menu bar or the Dock, wherever on the wallpaper these lie.

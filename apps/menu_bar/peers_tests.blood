@@ -1,0 +1,256 @@
+/// Who the bar lets in, what it calls them, and whose menus it shows.
+namespace menu_bar
+
+test "a program is called by its file in Marrow's folder, and no other program is let in" {
+    let own = "/opt/marrow/bin/menu_bar"
+    assert name_of("/opt/marrow/bin/files", own) == .Some("Files") && name_of(own, own) == .Some("Menu bar")
+    for exe in [
+        "/opt/marrow/bin/files (deleted)", "/opt/marrow/bin/sub/files", "/opt/marrow/files", "/tmp/files", "files", ""
+        "/opt/marrow/bin/", "/opt/marrow/bin/Files", "/opt/marrow/bin/fi\u{202e}les", "/opt/marrow/bin/../files", "/opt/marrow/bin"
+    ] { assert name_of(exe, own) is .None }
+    assert name_of("menu_bar", "menu_bar") is .None
+}
+
+/// The menus of an app as it sends them: one title with one line.
+priv fn says(what: marrow_ui.Says, serial: u32, title: str) -> std.bytes.Bytes {
+    let m = ui.Menu.new<u32>()
+    m.menu(title) { mut m => m.item("New", 7u32) }
+    marrow_ui.tell(what, serial, m.encode_bytes().view_of())
+}
+
+priv fn tell(fd: std.os.Fd, what: marrow_ui.Says, serial: u32, title: str) needs { std.sys.Net } {
+    assert marrow_ui.send_some(fd, mut says(what, serial, title))
+}
+
+/// What the bar shows, such as "Files 2 File".
+priv fn shows(d: Door) -> str {
+    let app = d.app()
+    if app.peer == 0 { "nothing" } else { "${app.name} ${app.serial} ${if app.titles.len() > 0 { app.titles[0].label } else { "-" }}" }
+}
+
+/// Whether the bar has ended this connection.
+priv fn ended(fd: std.os.Fd) -> bool needs { std.sys.Net } { !marrow_ui.hear_some(fd, mut std.bytes.Bytes.new(), 64) }
+
+priv fn some_door(folder: str) -> Door needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    open_door("${folder}/bar", "/opt/marrow/bin/menu_bar")?
+}
+
+test "the bar shows the app that is in front, through the moment between two apps" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let d = some_door(dir.path())?
+        defer { d.shut() }
+        let (files, one) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move files) }
+        let (notes, two) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move notes) }
+        seat(mut d, move one, "Files", false)
+        seat(mut d, move two, "Notes", false)
+        d.turn(1, false)
+        assert shows(d) == "nothing" && !d.changed(App {})
+        tell(files, .Front, 1u32, "File")
+        d.turn(2, false)
+        assert shows(d) == "Files 1 File" && d.changed(App {}) && !d.changed(d.app())
+        // Another app cannot send the front one to the back, and menus of an app behind are not shown.
+        tell(notes, .Back, 1u32, "Note")
+        d.turn(3, false)
+        assert shows(d) == "Files 1 File"
+        tell(files, .Back, 1u32, "File")
+        d.turn(4, false)
+        d.turn(3 + PAUSE, false)
+        assert shows(d) == "Files 1 File"
+        // While a menu is open the front app has no keyboard, however long that takes.
+        d.turn(9 * PAUSE, true)
+        assert shows(d) == "Files 1 File"
+        tell(notes, .Front, 1u32, "Note")
+        d.turn(9 * PAUSE + 1, true)
+        assert shows(d) == "Files 1 File"
+        d.turn(9 * PAUSE + 2, false)
+        assert shows(d) == "Notes 1 Note"
+        // The last one that came to the front is shown. A new menu does not bring an app to the front.
+        tell(files, .Front, 1u32, "File")
+        tell(notes, .Front, 2u32, "Edit")
+        d.turn(9 * PAUSE + 3, false)
+        assert shows(d) == "Files 1 File"
+        tell(files, .Back, 1u32, "File")
+        tell(notes, .Back, 2u32, "Edit")
+        d.turn(9 * PAUSE + 4, false)
+        d.turn(11 * PAUSE, false)
+        assert shows(d) == "nothing"
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+test "an app that ends or sends something wrong is gone at once, also while its menu is open" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let d = some_door(dir.path())?
+        defer { d.shut() }
+        for held in [false, true] {
+            let (files, one) = std.sys.Unix.pair_nonblocking()?
+            seat(mut d, move one, "Files", false)
+            tell(files, .Front, 1u32, "File")
+            d.turn(1, false)
+            assert shows(d) == "Files 1 File"
+            std.sys.Net.close_quiet(move files)
+            d.turn(2, held)
+            assert shows(d) == "nothing" && d.peers.len() == 0
+
+            let (bad, two) = std.sys.Unix.pair_nonblocking()?
+            defer { std.sys.Net.close_quiet(move bad) }
+            seat(mut d, move two, "Bad", false)
+            tell(bad, .Front, 1u32, "File")
+            d.turn(3, false)
+            // Only the bar's own program may ask for the menus.
+            tell(bad, .Open, 0u32, "File")
+            d.turn(4, held)
+            assert shows(d) == "nothing" && d.asked == 0 && d.peers.len() == 0 && ended(bad)
+
+            let (odd, three) = std.sys.Unix.pair_nonblocking()?
+            defer { std.sys.Net.close_quiet(move odd) }
+            seat(mut d, move three, "Odd", false)
+            tell(odd, .Front, 1u32, "File")
+            d.turn(5, false)
+            // An app can say 0, 1 or 2, and not 9.
+            let wrong = std.bytes.Bytes.new()
+            wrong.push_u32_le(5u32)
+            wrong.push_byte(9u8)
+            wrong.push_u32_le(1u32)
+            assert marrow_ui.send_some(odd, mut wrong)
+            d.turn(6, held)
+            assert shows(d) == "nothing" && d.peers.len() == 0 && ended(odd)
+        }
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+test "half a message keeps nobody waiting, and a pick goes only to the app whose menu it was" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let d = some_door(dir.path())?
+        defer { d.shut() }
+        let (files, one) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move files) }
+        let (slow, two) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move slow) }
+        seat(mut d, move two, "Slow", false)
+        seat(mut d, move one, "Files", false)
+        let half = std.bytes.Bytes.new()
+        half.push_bytes(says(.Front, 1u32, "Slow").view_range(0, 12))
+        assert marrow_ui.send_some(slow, mut half)
+        tell(files, .Front, 5u32, "File")
+        d.turn(1, false)
+        assert shows(d) == "Files 5 File" && d.peers.len() == 2
+        d.pick(Pick { peer: d.app().peer, serial: 5u32, id: 7 })
+        d.turn(2, false)
+        let got = std.bytes.Bytes.new()
+        assert marrow_ui.hear_some(files, mut got, 64) && got.view_of() == marrow_ui.pick(5u32, 7u32).view_of()
+        let other = std.bytes.Bytes.new()
+        assert marrow_ui.hear_some(slow, mut other, 64) && other.len() == 0
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+/// Fills what the socket holds for the other end.
+priv fn stuff(fd: std.os.Fd) needs { std.sys.Net } {
+    loop {
+        let more = std.bytes.Bytes.new()
+        for _ in 0..4096u64 { more.push_byte(0u8) }
+        assert marrow_ui.send_some(fd, mut more)
+        if more.len() > 0 { return }
+    }
+}
+
+test "a program that says nothing, or takes no pick, loses its seat after a while" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let d = some_door(dir.path())?
+        defer { d.shut() }
+        let (quiet, one) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move quiet) }
+        let (busy, two) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move busy) }
+        stuff(two)
+        seat(mut d, move one, "Quiet", false)
+        seat(mut d, move two, "Busy", false)
+        tell(busy, .Front, 1u32, "File")
+        d.turn(PATIENCE, false)
+        assert d.peers.len() == 2
+        d.turn(PATIENCE + 1, false)
+        assert d.peers.len() == 1 && ended(quiet) && shows(d) == "Busy 1 File"
+        d.pick(Pick { peer: d.app().peer, serial: 1u32, id: 1 })
+        d.turn(2 * PATIENCE + 1, false)
+        // The next pick does not start its time again.
+        d.pick(Pick { peer: d.app().peer, serial: 1u32, id: 1 })
+        assert shows(d) == "Busy 1 File"
+        // It can take the pick now, but the person did not mean it this late.
+        let into = std.bytes.Bytes.new()
+        while marrow_ui.hear_some(busy, mut into, 65536) && into.len() > 0 { into.clear() }
+        d.turn(2 * PATIENCE + 2, false)
+        assert ended(busy)
+        assert d.peers.len() == 0 && shows(d) == "nothing"
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+test "the bar removes nothing but its own old socket" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        std.sys.Fs.close_quiet(std.sys.Fs.open("${dir.path()}/bar", .ReadWriteCreateNoFollow)?)
+        let kind = try {
+            some_door(dir.path())?.shut()
+            "opened"
+        } catch { std.sys.IoError { kind, .. } => if kind is .Invalid { "invalid" } else { "other" } }
+        assert kind == "invalid"
+        let _ = std.sys.Fs.stat("${dir.path()}/bar")?
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+test "one bar listens, has seats for 16 apps and for the key, and lets in nothing from another folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let path = "${dir.path()}/bar"
+        // This test is the program at both ends.
+        let own = std.sys.Fs.read_link("/proc/self/exe")?
+        let d = open_door(path, own)?
+        let second = try {
+            open_door(path, own)?.shut()
+            false
+        } catch { std.sys.IoError { kind, .. } => kind is .Exists }
+        assert second
+        let calls = std.Vec.new_linear<std.os.Fd>()
+        for _ in 0..20u64 {
+            let (near, far) = std.sys.Unix.pair_nonblocking()?
+            calls.push_linear(move near)
+            seat(mut d, move far, "App", false)
+        }
+        assert d.peers.len() == MOST_PEERS
+        assert ended(calls[19])
+        assert !ended(calls[0])
+        for _ in 0..6u64 {
+            let fd = std.sys.Unix.connect(path)?
+            std.sys.Net.set_nonblocking(fd, true) ?? ()
+            calls.push_linear(move fd)
+            d.turn(1, false)
+        }
+        assert d.peers.len() == MOST_PEERS + MOST_ASKING && ended(calls[24])
+        tell(calls[20], .Open, 0u32, "File")
+        d.turn(2, false)
+        let heard = std.bytes.Bytes.new()
+        assert d.asked == 2 && marrow_ui.hear_some(calls[20], mut heard, 8) && heard.len() == 8
+        assert ended(calls[20]) && d.peers.len() == MOST_PEERS + MOST_ASKING - 1
+        d.shut()
+        std.Vec.drain_with(move calls) { move fd => std.sys.Net.close_quiet(move fd) }
+
+        // A bar that stopped leaves its socket behind. A program elsewhere is not let in.
+        let next = open_door(path, "/opt/marrow/bin/menu_bar")?
+        defer { next.shut() }
+        let fd = std.sys.Unix.connect(path)?
+        defer { std.sys.Net.close_quiet(move fd) }
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        next.turn(1, false)
+        assert next.peers.len() == 0 && ended(fd)
+    } catch { std.sys.IoError { .. } => assert false }
+}

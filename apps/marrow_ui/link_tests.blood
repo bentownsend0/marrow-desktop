@@ -1,0 +1,210 @@
+/// What the menu bar accepts from a program: the limits on menus, the messages, and picks.
+namespace marrow_ui
+
+priv fn line_of(id: u32, label: str) -> ui.MenuNode { .Item { id, label: label.clone(), chord: .None, enabled: true, checked: false } }
+priv fn menu_of(label: str) -> ui.MenuNode { .SubmenuStart { label: label.clone() } }
+
+/// The menus in one line of text: "File[1 New Ctrl+N, -, 2 Save off]".
+priv fn read(all: [Title]) -> str {
+    let out: str = ""
+    for t in all {
+        out.push("${t.label}[")
+        for i in 0..t.lines.len() {
+            let line = t.lines[i]
+            if i > 0 { out.push(", ") }
+            if line.pick is .Some(id) { out.push("${id} ${line.label}") } else { out.push("-") }
+            if line.end != "" { out.push(" ${line.end}") }
+            if line.off { out.push(" off") }
+            if line.now { out.push(" now") }
+        }
+        out.push("]")
+    }
+    out
+}
+
+priv fn some_menu(label: str, checked: bool) -> ui.Menu<u32> {
+    let m = ui.Menu.new<u32>()
+    m.menu("File") { mut m =>
+        m.item(label, 7u32)
+        m.key(ui.cmd_shift("n"))
+        m.checked(checked)
+        m.line()
+        m.item("Save", 8u32)
+        m.key(ui.keys(.Delete, ui.Mods { opt: true }))
+        m.enabled(false)
+    }
+    m
+}
+
+test "menus arrive whole, with their shortcuts" {
+    assert read(titles(some_menu("New", true).nodes())) == "File[1 New Ctrl+Shift+N now, -, 2 Save Alt+Delete off]"
+}
+
+test "separators at the ends or twice, choices outside a menu, deeper menus and empty titles are left out" {
+    assert read(titles([
+        line_of(1u32, "Outside"), .Line, menu_of("File"), .Line, .Line, line_of(2u32, "New"), .Line, .Line
+        menu_of("Recent"), line_of(3u32, "Deep"), .Line, .SubmenuEnd
+        line_of(4u32, "Open"), .Line, .SubmenuEnd, .SubmenuEnd
+        menu_of("Empty"), .Line, .SubmenuEnd, menu_of(""), line_of(5u32, "Hidden"), .SubmenuEnd
+        menu_of("View"), line_of(6u32, "Zoom"), .SubmenuEnd, menu_of("Open end"), line_of(7u32, "Never")
+    ])) == "File[2 New, -, 4 Open]View[6 Zoom]"
+}
+
+test "a program cannot fill the bar or a menu, nor turn its words round" {
+    let nodes: Vec<ui.MenuNode> = []
+    for t in 0..20u64 {
+        nodes.push(menu_of("Title number ${t} is far too long"))
+        for i in 0..60u64 { nodes.push(line_of((t * 60 + i + 1).to_u32(), "A line of words that goes on and on and on and never ends")) }
+        nodes.push(.SubmenuEnd)
+    }
+    let all = titles(nodes)
+    assert all.len() == MOST_TITLES
+    // One more for the sign that something was cut off.
+    for t in all {
+        assert t.lines.len() == MOST_LINES && std.text.str_width(t.label) <= LONGEST_TITLE + 1
+        for line in t.lines { assert std.text.str_width(line.label) <= LONGEST_LINE + 1 }
+    }
+    let odd = titles([menu_of("Fi\u{202e}le"), line_of(1u32, "Ne\u{200b}w\nline"), .SubmenuEnd])
+    assert read(odd) == "File[1 New line]"
+}
+
+test "a message is taken once all of it is there, and the next one after it" {
+    let first = tell(.Front, 3u32, some_menu("New", false).encode_bytes().view_of())
+    let next = tell(.Back, 4u32, b"")
+    let got = std.bytes.Bytes.new()
+    for i in 0..first.len() {
+        assert told(mut got)? is .None
+        got.push_byte(first.view_of()[i])
+    }
+    got.push_bytes(next.view_of())
+    assert told(mut got)? is .Some(t) && t.says == .Front && t.serial == 3u32 && read(titles(t.nodes)) == "File[1 New Ctrl+Shift+N, -, 2 Save Alt+Delete off]"
+    assert told(mut got)? is .Some(t) && t.says == .Back && t.serial == 4u32 && t.nodes.len() == 0
+    assert got.len() == 0 && told(mut got)? is .None
+}
+
+/// Whether the bar refuses these bytes, without waiting for more of them.
+priv fn refused(bytes: [u8]) -> bool {
+    let got = std.bytes.Bytes.new()
+    got.push_bytes(bytes)
+    let _ = told(mut got) ?? return true
+    false
+}
+
+test "a message that is too long, too short or no message is refused at once" {
+    let long = std.bytes.Bytes.new()
+    long.push_u32_le((MOST_TOLD + 1).to_u32())
+    assert refused(long.view_of()) && refused(b"\xff\xff\xff\xff") && refused(b"\x04\x00\x00\x00") && refused(b"\x00\x00\x00\x00")
+    assert refused(b"\x05\x00\x00\x00\x03\x01\x00\x00\x00")
+    assert refused(b"\x08\x00\x00\x00\x01\x01\x00\x00\x00abc")
+    // Every wrong byte in good menus is refused or read, and never stops the program.
+    let good = tell(.Front, 1u32, some_menu("New", false).encode_bytes().view_of())
+    for i in 0..good.len() {
+        for b in [0u8, 1u8, 127u8, 255u8] {
+            let bad = std.bytes.Bytes.new()
+            bad.push_bytes(good.view_range(0, i))
+            bad.push_byte(b)
+            bad.push_bytes(good.view_range(i + 1, good.len()))
+            let _ = refused(bad.view_of())
+        }
+    }
+}
+
+test "menus that are too large for a message leave the app with its name only" {
+    let m = ui.Menu.new<u32>()
+    m.menu("File") { mut m => for i in 0..400u64 { m.item("A line of words that is quite long, number ${i}", 1u32) } }
+    let out = tell(.Front, 1u32, m.encode_bytes().view_of())
+    assert out.len() == 9 && told(mut out)? is .Some(t) && t.nodes.len() == 0
+}
+
+/// What the bar has heard, such as "Front 2 File; ".
+priv fn heard(bar: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let _ = hear_some(bar, mut got, MOST_TOLD + 4)
+    let out: str = ""
+    loop {
+        let next = told(mut got) ?? return "refused"
+        let .Some(t) = next else { return out }
+        out.push("${if t.says == .Front { "front" } else { "back" }} ${t.serial} ${read(titles(t.nodes))}; ")
+    }
+}
+
+test "a line without a word that can be read is left out" {
+    assert read(titles([menu_of("File"), line_of(1u32, "\u{200b} "), line_of(2u32, ""), line_of(4u32, " ".repeat(900)), line_of(3u32, "Save"), .SubmenuEnd])) == "File[3 Save]"
+    // A real name can be only an ellipsis.
+    assert read(titles([menu_of("…"), line_of(1u32, "…"), .SubmenuEnd])) == "…[1 …]"
+    assert read(titles([menu_of("File"), line_of(1u32, "${" ".repeat(900)}Delete all…"), line_of(3u32, "Save"), .SubmenuEnd])) == "File[3 Save]"
+}
+
+test "a pick does nothing when its line is off or not there" {
+    let m = some_menu("New", false)
+    assert act_of(mut m, 2u32) is .None && act_of(mut m, 0u32) is .None && act_of(mut m, 3u32) is .None && act_of(mut m, 1u32) == .Some(7u32)
+}
+
+test "an app tells the bar only what changed, and takes a pick only from the menus it has now" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Env.Test, std.sys.Clock.Test } {
+        let (app, bar) = std.sys.Unix.pair_nonblocking()?
+        let k = Link { fd: .Some(move app) }
+        assert share(mut k, some_menu("New", false), 1, false) == 0u32
+        assert heard(bar) == "back 1 File[1 New Ctrl+Shift+N, -, 2 Save Alt+Delete off]; "
+        assert share(mut k, some_menu("New", false), 2, false) == 0u32 && heard(bar) == ""
+        assert share(mut k, some_menu("New", false), 2, true) == 0u32
+        assert heard(bar).starts_with("front 1 ")
+        assert share(mut k, some_menu("New", true), 3, true) == 0u32
+        assert heard(bar).starts_with("front 2 File[1 New Ctrl+Shift+N now")
+        // The person saw the menus before the change.
+        std.sys.Net.send(bar, pick(1u32, 1u32).view_of()) ?? ()
+        assert share(mut k, some_menu("New", true), 3, true) == 0u32
+        std.sys.Net.send(bar, pick(2u32, 1u32).view_of()) ?? ()
+        assert share(mut k, some_menu("New", true), 3, true) == 1u32
+        // Two at once are two picks. The first can change the menus, and then the second does nothing.
+        std.sys.Net.send(bar, pick(2u32, 1u32).view_of()) ?? ()
+        std.sys.Net.send(bar, pick(2u32, 2u32).view_of()) ?? ()
+        assert share(mut k, some_menu("New", true), 3, true) == 1u32
+        assert share(mut k, some_menu("New", false), 4, true) == 0u32
+        std.sys.Net.close(move bar) ?? ()
+        assert share(mut k, some_menu("New", false), 4, true) == 0u32 && k.fd is .None
+        assert share(mut k, some_menu("Newer", true), 5, true) == 0u32
+        hang_up(move k)
+    }
+}
+
+test "a pick from menus that have changed does nothing, also when the bar has not heard of the change yet" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Env.Test, std.sys.Clock.Test } {
+        let (app, bar) = std.sys.Unix.pair_nonblocking()?
+        let k = Link { fd: .Some(move app) }
+        assert share(mut k, some_menu("New", false), 1, true) == 0u32
+        assert heard(bar).starts_with("front 1 ")
+        // A bar that takes nothing more.
+        k.out = std.bytes.Bytes.new()
+        for _ in 0..4000000u64 { k.out.push_byte(0u8) }
+        assert share(mut k, some_menu("Newer", false), 2, true) == 0u32 && k.out.len() > 0
+        std.sys.Net.send(bar, pick(1u32, 1u32).view_of()) ?? ()
+        assert share(mut k, some_menu("Newer", false), 2, true) == 0u32
+        std.sys.Net.send(bar, pick(2u32, 1u32).view_of()) ?? ()
+        assert share(mut k, some_menu("Newer", false), 2, true) == 1u32
+        std.sys.Net.close(move bar) ?? ()
+        hang_up(move k)
+    }
+}
+
+priv fn finds_bar() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let .Some(fd) = call_bar() else { return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+test "an app says nothing to a program that is not the menu bar, and knows its own file" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", dir.path())
+        assert !finds_bar()
+        let other = std.sys.Unix.listen_with_mode("${dir.path()}/marrow-menu-bar", 4i32, 0o600u32)?
+        defer { std.sys.Net.close_quiet(move other) }
+        assert !finds_bar()
+        let near = std.sys.Unix.connect("${dir.path()}/marrow-menu-bar")?
+        defer { std.sys.Net.close_quiet(move near) }
+        assert own_exe() is .Some(_) && exe_of(near, own_exe() ?? "") == own_exe()
+        assert exe_of(near, "/opt/marrow/bin/menu_bar") is .None
+    } catch { std.sys.IoError { .. } => assert false }
+}

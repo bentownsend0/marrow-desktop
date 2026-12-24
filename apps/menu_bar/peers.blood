@@ -1,0 +1,216 @@
+/// The programs that are connected to the menu bar, and which of them is in front (docs/adr/0008).
+/// Everything they send is untrusted, and none of them can keep the bar waiting.
+namespace menu_bar
+
+priv const MOST_PEERS: u64 = 16
+/// Seats of their own for the bar's program, so that the key for the menus works with all others taken.
+priv const MOST_ASKING: u64 = 4
+/// A program that has said nothing after this long, or taken no pick, loses its seat.
+priv const PATIENCE: u64 = 2000000000
+/// Between two apps the keyboard is nowhere for a moment. The bar keeps the first one's menus that long.
+priv const PAUSE: u64 = 300000000
+/// After the key for the menus, the bar waits this long for word of another app in front. Apps look about 60 times a second.
+priv const SETTLE: u64 = 100000000
+
+/// The app that the bar shows. `peer` is 0 when that is none.
+@derive(Eq)
+pub struct App { peer: u64 = 0, name: str = "", serial: u32 = 0u32, titles: Vec<marrow_ui.Title> = [] }
+
+priv linear struct Peer {
+    fd: std.os.Fd
+    app: App
+    /// Whether it is the bar's own program, which can ask to open the menus.
+    own: bool
+    /// When it came.
+    since: u64
+    /// It has sent a whole message.
+    said: bool = false
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The pick that it has not taken yet, and since when.
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    /// Its turn among all that said they are in front, or 0 when it is not.
+    front: u64 = 0
+}
+
+pub linear struct Door {
+    listener: std.os.Fd
+    /// Locked while this bar runs, so that there is only one.
+    lock: std.os.Fd
+    /// The path of the bar's own program.
+    own: str
+    peers: Vec<Peer> = std.Vec.new_linear<Peer>()
+    count: u64 = 0
+    /// The time of this turn, in nanoseconds.
+    now: u64 = 0
+    shown: u64 = 0
+    /// The shown app is in front now, and not only a moment ago.
+    front: bool = false
+    /// When the shown app was last in front.
+    seen: u64 = 0
+    /// When the person pressed the key for the menus, or 0.
+    asked: u64 = 0
+}
+
+/// The name of the program at `exe`, or `.None` unless it lies in the same folder as `own`. The bar takes
+/// names from there and never from a message, so that a program cannot call itself something else.
+pub fn name_of(exe: str, own: str) -> Option<str> {
+    let folder = marrow_ui.folder_of(own)
+    let file = marrow_ui.file_of(exe)
+    if folder == "" || file == "" || exe != "${folder}${file}" { return .None }
+    let out: str = ""
+    for b in std.bytes.of_str(file) {
+        let small = b >= 97u8 && b <= 122u8
+        if !small && !(b >= 48u8 && b <= 57u8) && b != 95u8 && b != 45u8 { return .None }
+        let shown = if b == 95u8 { 32u32 } else if small && out == "" { b.to_u32() - 32u32 } else { b.to_u32() }
+        out.push(std.text.from_scalar(shown))
+    }
+    .Some(out)
+}
+
+/// Starts to listen at `path`. It fails with `Exists` when another menu bar does already, and with `Invalid` when
+/// something else than a socket is there.
+pub fn open_door(path: str, own: str) -> Door needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("${path}.lock", .ReadWriteCreateNoFollow)?
+    errdefer { std.sys.Fs.close_quiet(move lock) }
+    let locked = try {
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+        true
+    } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail std.sys.io(kind, path) } }
+    if !locked { fail std.sys.io(.Exists, path) }
+    // Only a bar that has stopped can have left a socket here.
+    let left = try { std.sys.Fs.stat(path)?.mode } catch { std.sys.IoError { kind, .. } => if kind is .NotFound { 0u16 } else { fail std.sys.io(kind, path) } }
+    if left != 0u16 {
+        if (left & 0xf000u16) != 0xc000u16 { fail std.sys.io(.Invalid, path) }
+        std.sys.Fs.remove(path)?
+    }
+    let listener = std.sys.Unix.listen_with_mode(path, 16i32, 0o600u32)?
+    errdefer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener, true)?
+    Door { listener: move listener, lock: move lock, own: own.clone() }
+}
+
+pub fn Door.shut(move d: Door) needs { std.sys.Net } {
+    let Door { listener, lock, peers, .. } = move d
+    std.sys.Net.close_quiet(move listener)
+    std.Vec.drain_with(move peers) { move p => hang_up(move p) }
+    std.sys.Net.close_quiet(move lock)
+}
+
+priv fn hang_up(move p: Peer) needs { std.sys.Net } {
+    let Peer { fd, .. } = move p
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Lets programs in and hears each once. `held` keeps the shown app while the person has a menu open,
+/// because then no app has the keyboard. `now` is in nanoseconds.
+pub fn Door.turn(mut d: Door, now: u64, held: bool) needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    d.now = now
+    for _ in 0..4u64 {
+        if !d.let_in() { break }
+    }
+    let first: u64 = 0
+    let front: u64 = 0
+    let there = false
+    let old = std.mem.replace(mut d.peers, std.Vec.new_linear<Peer>())
+    std.Vec.drain_with(move old) { move p =>
+        if d.serve(mut p) {
+            if p.front > first {
+                first = p.front
+                front = p.app.peer
+            }
+            if p.app.peer == d.shown { there = true }
+            d.peers.push_linear(move p)
+        } else { hang_up(move p) }
+    }
+    if held && there {
+        d.seen = now
+    } else if front != 0 {
+        d.shown = front
+        d.seen = now
+    } else if !there || now - d.seen > PAUSE {
+        d.shown = 0
+    }
+    d.front = front != 0 && front == d.shown
+}
+
+/// `false` when nobody waits at the door.
+priv fn Door.let_in(mut d: Door) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let fd = try { std.sys.Net.accept_nonblocking(d.listener)? } catch { std.sys.IoError { .. } => return false }
+    let exe = marrow_ui.exe_of(fd, d.own)
+    let own = exe is .Some(e) && e == d.own
+    let name: Option<str> = if own { .Some("") } else if exe is .Some(e) { name_of(e, d.own) } else { .None }
+    if name is .Some(name) { seat(mut d, move fd, name, own) } else { std.sys.Net.close_quiet(move fd) }
+    true
+}
+
+/// The key for the menus has seats of its own, so apps cannot take them all.
+priv fn seat(mut d: Door, move fd: std.os.Fd, name: str, own: bool) needs { std.sys.Net } {
+    let seated: u64 = 0
+    for p in d.peers { if p.own == own { seated += 1 } }
+    if seated >= if own { MOST_ASKING } else { MOST_PEERS } {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    d.count += 1
+    d.peers.push_linear(Peer { fd: move fd, own, since: d.now, app: App { peer: d.count, name: name.clone() } })
+}
+
+/// `false` when the program has gone, does something wrong, or keeps the bar waiting.
+priv fn Door.serve(mut d: Door, mut p: Peer) -> bool needs { std.sys.Net } {
+    // Before anything is sent, because a pick must not come late.
+    if p.out.len() > 0 && d.now - p.sent > PATIENCE { return false }
+    d.hear(mut p) && marrow_ui.send_some(p.fd, mut p.out) && (p.said || d.now - p.since <= PATIENCE)
+}
+
+/// Reads what the program sent. `false` when it has gone, or sent something wrong.
+priv fn Door.hear(mut d: Door, mut p: Peer) -> bool needs { std.sys.Net } {
+    let there = marrow_ui.hear_some(p.fd, mut p.got, marrow_ui.MOST_TOLD + 4)
+    loop {
+        let next = marrow_ui.told(mut p.got) ?? return false
+        let .Some(t) = next else { return there }
+        if t.says == .Open {
+            if p.own {
+                d.asked = d.now
+                let _ = marrow_ui.send_some(p.fd, mut marrow_ui.pick(0u32, 0u32))
+            }
+            // The program ends when the connection does.
+            return false
+        }
+        p.said = true
+        p.app.serial = t.serial
+        p.app.titles = marrow_ui.titles(t.nodes)
+        if t.says == .Back {
+            p.front = 0
+        } else if p.front == 0 {
+            d.count += 1
+            p.front = d.count
+        }
+    }
+}
+
+/// Whether the bar shows something else than `app` now.
+pub fn Door.changed(d: Door, app: App) -> bool {
+    for p in d.peers { if p.app.peer == d.shown { return p.app != app } }
+    app.peer != 0
+}
+
+/// The app that the bar shows now.
+pub fn Door.app(d: Door) -> App {
+    for p in d.peers { if p.app.peer == d.shown { return p.app.clone() } }
+    App {}
+}
+
+/// A line that the person picked, in the menus of an app that had this serial then.
+@derive(Copy, Eq)
+pub struct Pick { peer: u64, serial: u32, id: u64 }
+
+/// Tells the app about it in the next turn. A program that still has not taken the one before is busy, and gets no more.
+pub fn Door.pick(mut d: Door, k: Pick) {
+    for i in 0..d.peers.len() {
+        if d.peers[i].app.peer == k.peer && d.peers[i].out.len() == 0 {
+            d.peers[i].out = marrow_ui.pick(k.serial, k.id.to_u32())
+            d.peers[i].sent = d.now
+        }
+    }
+}

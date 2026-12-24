@@ -144,7 +144,7 @@ documents() { cd -- "$root/tools/docs" && blood run docs.main -- "$root"; }
 
 # The packages that use Blood's own packages. One that is not named here fails,
 # because Blood cannot find what it depends on.
-in_source=(docs/research/graphics apps/marrow_ui apps/gallery)
+in_source=(docs/research/graphics apps/marrow_ui apps/gallery apps/menu_bar)
 for dir in "${in_source[@]}"; do
   if [ ! -f "$root/$dir/package.blood" ]; then echo "no package in $dir" >&2; exit 1; fi
 done

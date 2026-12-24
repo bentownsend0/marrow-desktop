@@ -20,7 +20,7 @@ priv fn send(mut d: Desk, ev: ui.Input) { feed(mut d, ev, false) }
 priv fn hold(mut d: Desk, key: ui.KeyIn) { for _ in 0..5u64 { feed(mut d, .Key { key }, true) } }
 
 priv fn feed(mut d: Desk, ev: ui.Input, repeat: bool) {
-    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, repeat, settle, draw) { mut s, move msg, move cmds =>
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, repeat, menus, settle, draw) { mut s, move msg, move cmds =>
         let (_, out) = on(mut s, move msg, move cmds)
         move out
     }
@@ -36,7 +36,7 @@ priv fn lit(d: Desk) -> Option<u64> { if d.s.menu is .Some(open) { .Some(open.ro
 
 /// Tabs to the first control whose name starts with `label`.
 priv fn go(mut d: Desk, label: str) -> bool {
-    for _ in 0..20u64 {
+    for _ in 0..STOPS.len() {
         tap(mut d, .Tab)
         if name(d).starts_with(label) { return true }
     }
@@ -108,7 +108,7 @@ priv fn ring(d: Desk) -> str {
 }
 
 /// The order of the Tab key: down each column, from left to right. Buttons that are off are not in it.
-priv const STOPS: [str; 19] = [
+priv const STOPS: [str; 22] = [
     "Places, button, Home"
     "Review, button"
     "Start, button"
@@ -128,6 +128,9 @@ priv const STOPS: [str; 19] = [
     "Review, button"
     "1 agent, button"
     "Stop, button"
+    "File, button"
+    "View, button"
+    "Agent, button"
 ]
 
 test "Tab stops once at every control that is on, and each shows a whole focus ring" {

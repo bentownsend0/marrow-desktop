@@ -48,7 +48,7 @@ pub fn heading<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut
 // Icons
 
 @derive(Copy, Eq)
-pub enum Icon { Close, Down, File, Tick, Lane, LaneOpen }
+pub enum Icon { Close, Down, File, Tick, Lane, LaneOpen, Marrow, Network, NoNetwork }
 
 /// A stroked 16 point icon. It says nothing by itself: name the control it stands in.
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) {
@@ -84,9 +84,36 @@ pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) {
                     c.line(ui.canvas.Pt.new(12.1, 5.0), ui.canvas.Pt.new(12.1, 11.0), ui.canvas.StrokeStyle { width: 4.0, ..st })
                 }
             }
+            .Marrow => {
+                let bone = ui.canvas.StrokeStyle { width: 2.2, caps: ui.CAP_ROUND, ..st }
+                c.line(ui.canvas.Pt.new(8.0, 2.5), ui.canvas.Pt.new(8.0, 13.5), bone)
+                c.line(ui.canvas.Pt.new(3.2, 5.2), ui.canvas.Pt.new(12.8, 10.8), bone)
+                c.line(ui.canvas.Pt.new(12.8, 5.2), ui.canvas.Pt.new(3.2, 10.8), bone)
+                // A dot in the middle.
+                c.line(ui.canvas.Pt.new(8.0, 8.0), ui.canvas.Pt.new(8.01, 8.0), ui.canvas.StrokeStyle { width: 5.2, caps: ui.CAP_ROUND, ..st })
+            }
+            .Network | .NoNetwork => {
+                // One computer joined to two others.
+                let box = ui.canvas.StrokeStyle { width: 4.0, ..st }
+                for (x, y) in [(8.0f32, 3.5f32), (3.5, 12.5), (12.5, 12.5)] { c.line(ui.canvas.Pt.new(x - 2.0, y), ui.canvas.Pt.new(x + 2.0, y), box) }
+                if icon is .Network {
+                    c.line(ui.canvas.Pt.new(8.0, 5.0), ui.canvas.Pt.new(8.0, 8.0), st)
+                    c.line(ui.canvas.Pt.new(3.5, 8.0), ui.canvas.Pt.new(12.5, 8.0), st)
+                    c.line(ui.canvas.Pt.new(3.5, 8.0), ui.canvas.Pt.new(3.5, 11.0), st)
+                    c.line(ui.canvas.Pt.new(12.5, 8.0), ui.canvas.Pt.new(12.5, 11.0), st)
+                }
+            }
         }
     }
     v.decorative()
+}
+
+/// Whether the computer is connected to a network. It is no control, but a screen reader says it.
+pub fn network<Msg>(mut v: ui.View<Msg>, l: Look, key: str, on: bool) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.describe(0u8, if on { "Connected to the network" } else { "Not connected to a network" })
+        icon(mut v, "icon", if on { .Network } else { .NoNetwork }, solid(l.ink))
+    }
 }
 
 /// The mark of an agent: a filled dot while it works, a ring while it does not.
@@ -437,8 +464,9 @@ pub fn timeline<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: s
 }
 
 /// An open menu: its highlighted row, its button, and what `settle` found out about that button.
+/// `title` says which menu of a `menu_bar` is open.
 @derive(Copy, Eq)
-pub struct Open { row: u64, owner: ui.Id, place: Option<Place> = .None }
+pub struct Open { row: u64, owner: ui.Id, place: Option<Place> = .None, title: u64 = 0 }
 
 /// Where a button is, in a window of `w` by `h`.
 @derive(Copy, Eq)
@@ -452,11 +480,19 @@ priv fn Open.to(o: Open, row: u64) -> Menu { .At { open: .Some(Open { row, ..o }
 pub fn settle<Msg>(mut open: Option<Open>, rows: u64, scene: ui.Scene<Msg>) {
     let .Some(o) = open else { return }
     let (w, h) = (scene.draft.vw, scene.draft.vh)
-    let place: Option<Place> = if o.place is .Some(_) { o.place } else if scene.rect_of(o.owner) is .Some(at) { .Some(Place { at, w, h }) } else { .None }
+    let place: Option<Place> = if o.place is .Some(_) { o.place } else if shown_at(scene, o.owner) is .Some(at) { .Some(Place { at, w, h }) } else { .None }
     open = if place is .Some(p) && p.w == w && p.h == h && o.row < rows { .Some(Open { place, ..o }) } else { .None }
 }
 
+/// `Scene.rect_of` finds nothing while Blood has the last frame set aside to draw the next.
+priv fn shown_at<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let shown = scene.slab.shown
+    for i in 0..shown.presented.len() { if i < shown.id.len() && shown.id[i] == id { return .Some(shown.presented[i]) } }
+    .None
+}
+
 /// What a menu asks for: `At` moves the highlight, opens the menu, or shuts it with `.None`.
+/// `Pick` carries the row of a `menu_button`, or the `pick` of a line in a `menu_bar`.
 @derive(Copy, Eq)
 pub enum Menu { At { open: Option<Open> }, Pick { row: u64 } }
 
@@ -465,6 +501,15 @@ priv const FAR: f32 = 20000.0
 
 /// Whether this is Enter or Space again because it is held down. One press must not open and pick.
 priv fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space) }
+
+/// Whether this opens a menu from its button, next to what every button does.
+priv fn opens(ev: ui.InputEvent) -> bool {
+    match ev.kind {
+        .Down { button, .. } => button == .Left
+        .Key { key, .. } => ev.mods == ui.Mods {} && key == .Down
+        _ => false
+    }
+}
 
 /// A button that shows the current choice, `rows[now]`, and opens a menu of all under itself, or above
 /// where there is more room, or over itself where neither side has room for a row. A menu too high for
@@ -510,12 +555,7 @@ pub fn menu_button<Msg>(
             if open is .Some(o) { v.describe(ui.EXPANDED, rows[o.row]) } else { v.describe(0u8, rows[now]) }
             v.on_input { move ev =>
                 if held(ev) { return .Take }
-                let opens = match ev.kind {
-                    .Down { button, .. } => button == .Left
-                    .Key { key, .. } => ev.mods == ui.Mods {} && key == .Down
-                    _ => false
-                }
-                if opens && open is .None { .Send(send(opened, owner)) } else { .Pass }
+                if opens(ev) && open is .None { .Send(send(opened, owner)) } else { .Pass }
             }
             v.row("value", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, right: 6.0, top: 0.0, bottom: 0.0 } }) { mut v =>
                 v.decorative()
@@ -524,82 +564,328 @@ pub fn menu_button<Msg>(
             }
         }
         if open is .Some(o) && o.place is .Some(p) {
-            let i = o.row
-            // No size, so the menu moves nothing that stands below the button.
-            let over = v.style(ui.Style { overlay: true, blocks_input: false })
-            v.row("away", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
-                // For the whole window, because the focus stays on the button.
-                v.key(.Up, ui.Mods {}, send(o.to(if i > 0 { i - 1 } else { 0 }), owner))
-                v.key(.Down, ui.Mods {}, send(o.to(kept(i + 1, n)), owner))
-                v.key(.Home, ui.Mods {}, send(o.to(0), owner))
-                v.key(.End, ui.Mods {}, send(o.to(n - 1), owner))
-                v.key(.Enter, ui.Mods {}, send(.Pick { row: i }, owner))
-                v.key(.Space, ui.Mods {}, send(.Pick { row: i }, owner))
-                v.key(.Escape, ui.Mods {}, send(shut, owner))
-                v.key(.Tab, ui.Mods {}, send(shut, owner))
-                v.key(.Tab, ui.Mods { shift: true }, send(shut, owner))
-                v.col("across", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center }) { mut v =>
-                    v.rect("press", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: FAR }, style: v.style(ui.Style { bg: .Some(CLEAR) }) })
-                    v.on_click(send(shut, owner))
-                    v.on_input { move ev => if ev.kind is .Focus { .Send(send(o.to(i), owner)) } else { .Pass } }
-                    v.decorative()
+            let lines: Vec<Line> = []
+            for i in 0..n { lines.push(Line { pick: .Some(i), label: rows[i].clone(), now: i == now }) }
+            away(mut v, lines, o, send)
+            popup(mut v, l, lines, o, p, send)
+        }
+    }
+}
+
+// Menu titles
+
+/// One line of a menu: a choice, with what `Pick` carries for it, or a separator, which has `.None`.
+@derive(Eq)
+pub struct Line {
+    pick: Option<u64> = .None
+    label: str = ""
+    /// The shortcut, such as "Ctrl+N".
+    end: str = ""
+    now: bool = false
+    off: bool = false
+}
+
+@derive(Eq)
+pub struct Title { label: str, lines: Vec<Line> }
+
+// Limits on the menus of a program. What is past them is left out, so that nothing pushes the clock or
+// Stop out of the menu bar.
+priv const MOST_TITLES: u64 = 8
+priv const MOST_LINES: u64 = 40
+priv const LONGEST_TITLE: u64 = 14
+priv const LONGEST_LINE: u64 = 40
+
+/// The menus of a program as `menu_bar` shows them. The words can be hostile, so they are cleaned here.
+/// A menu inside a menu, and a choice outside every menu, are left out.
+/// shortcut: one level of menus, add the second when an app of Marrow needs it.
+pub fn titles(nodes: [ui.MenuNode]) -> Vec<Title> {
+    let out: Vec<Title> = []
+    let lines: Vec<Line> = []
+    let label: str = ""
+    let depth: u64 = 0
+    for node in nodes {
+        match node {
+            .SubmenuStart { label: name } => {
+                depth += 1
+                if depth == 1 {
+                    label = label_of(name, LONGEST_TITLE)
+                    lines.clear()
                 }
             }
-            // The menu keeps 8 points from the button and from the edges of the window.
-            let under = p.at.y + p.at.h + 8.0
-            let below = p.h - under - 8.0
-            let above = p.at.y - 16.0
-            let up = below < ROW * n.to_f32() + 16.0 && above > below
-            let side = if up { above } else { below }
-            let room = if side < ROW + 16.0 { p.h - 16.0 } else { side }
-            let fit = std.num.min(n, (std.f32.max(ROW, room - 16.0) / ROW).to_u64())
-            let first = std.num.min(i - std.num.min(i, fit / 2), n - fit)
-            let high = ROW * fit.to_f32() + 16.0
-            let wide = std.f32.max(0.0, std.f32.min(180.0, p.w - 16.0))
-            let x = std.f32.max(0.0, std.f32.min(p.at.x, p.w - wide - 8.0))
-            let y = std.f32.max(0.0, std.f32.min(if up { p.at.y - high - 8.0 } else { under }, p.h - high - 8.0))
-            // Boxes round this place, because a child cannot stand left of its parent or above it.
-            v.row("menu", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
-                let panel = v.style(ui.Style {
-                    pad: ui.Insets.all(8.0)
-                    radius: RADIUS_NOTICE
-                    bg: .Some(solid(l.raise))
-                    border: .Some(l.line())
-                    border_w: 1.0
-                    shadow_blur: 24.0
-                    shadow_dy: 8.0
-                    shadow_alpha: 0.24
-                    overlay: true
+            .SubmenuEnd => {
+                depth -= std.num.min(depth, 1)
+                if depth > 0 || out.len() == MOST_TITLES { continue }
+                if lines.len() > 0 && lines[lines.len() - 1].pick is .None { lines.truncate(lines.len() - 1) }
+                if lines.len() > 0 && label != "" { out.push(Title { label: label.clone(), lines: std.mem.replace(mut lines, []) }) }
+            }
+            .Line => {
+                // Never first, never twice.
+                if depth == 1 && lines.len() > 0 && lines.len() < MOST_LINES && lines[lines.len() - 1].pick is .Some(_) { lines.push(Line {}) }
+            }
+            .Item { id, label: name, chord, enabled, checked } => {
+                if depth != 1 || lines.len() >= MOST_LINES { continue }
+                let line = label_of(name, LONGEST_LINE)
+                if line == "" { continue }
+                let end = if chord is .Some(c) { spell(c) } else { "" }
+                lines.push(Line { pick: .Some(id.to_u64()), label: line, end, now: checked, off: !enabled })
+            }
+        }
+    }
+    out
+}
+
+/// `words`, or "" when nothing in it can be read.
+priv fn label_of(name: str, most: u64) -> str {
+    let out = words(name, most)
+    // The ellipsis of `words` alone means that it found nothing to read, but it can also be the name itself.
+    if words(name.replace("…", "."), most) == "…" { "" } else { out }
+}
+
+/// How many lines the open menu has, for `settle`.
+pub fn lines(titles: [Title], open: Option<Open>) -> u64 {
+    if open is .Some(o) && o.title < titles.len() { titles[o.title].lines.len() } else { 0 }
+}
+
+/// The key of a shortcut, if a key can give it. The other keys have no use in a menu.
+priv fn chord_key(c: ui.KeyChord) -> Option<ui.KeyIn> {
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Backspace, ui.KeyIn.Delete, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Up, ui.KeyIn.Down] {
+        if ui.keys(key, ui.Mods {}).key_code == c.key_code { return .Some(key) }
+    }
+    for n in 1u8..13u8 {
+        if ui.keys(.F { n }, ui.Mods {}).key_code == c.key_code { return .Some(.F { n }) }
+    }
+    // Blood gives the other keys codes from the range for private use.
+    let private = c.key_code >= 0xe000u32 && c.key_code < 0xf900u32
+    let .Some(ch) = std.text.Char.check(c.key_code) else { return .None }
+    if c.key_code == 32u32 || private || hidden(c.key_code) || std.text.char_width(ch) == 0 { .None } else { .Some(.Char { ch: c.key_code }) }
+}
+
+priv fn chord_mods(c: ui.KeyChord) -> ui.Mods {
+    ui.Mods { cmd: has(c, ui.tokens.MOD_SUPER), shift: has(c, ui.tokens.MOD_SHIFT), opt: has(c, ui.tokens.MOD_ALT), ctrl: has(c, ui.tokens.MOD_CTRL) }
+}
+
+priv fn has(c: ui.KeyChord, bit: u8) -> bool { (c.mods & bit.to_u16()) != 0u16 }
+
+/// A shortcut as the menu shows it, such as "Ctrl+Shift+N". Blood's `cmd` is the Ctrl key on Linux.
+priv fn spell(c: ui.KeyChord) -> str {
+    let .Some(key) = chord_key(c) else { return "" }
+    let mods = chord_mods(c)
+    let out: str = ""
+    if mods.cmd { out.push("Ctrl+") }
+    if mods.ctrl { out.push("Super+") }
+    if mods.opt { out.push("Alt+") }
+    if mods.shift { out.push("Shift+") }
+    match key {
+        .Char { ch } => out.push(if ch >= 97u32 && ch <= 122u32 { std.text.from_scalar(ch - 32u32) } else { std.text.from_scalar(ch) })
+        .F { n } => out.push("F${n}")
+        .Left => out.push("Left")
+        .Right => out.push("Right")
+        .Up => out.push("Up")
+        .Down => out.push("Down")
+        .Delete => out.push("Delete")
+        .Backspace => out.push("Backspace")
+        _ => out.push("Enter")
+    }
+    out
+}
+
+/// Makes the shortcuts of `menu` work in this window. `run` and `feed` call it after each draw.
+priv fn shortcuts<Msg>(mut v: ui.View<Msg>, move menu: ui.Menu<Msg>) {
+    let found: Vec<(u32, ui.KeyChord)> = []
+    for node in menu.nodes() {
+        if node is .Item { id, chord, enabled, .. } && enabled && chord is .Some(c) { found.push((id, c)) }
+    }
+    for (id, c) in found {
+        if chord_key(c) is .Some(key) && menu.take(id) is .Some(msg) { v.key(key, chord_mods(c), move msg) }
+    }
+}
+
+/// Menu titles without a border in a row. The open one shows its menu, as in `menu_button`: `open` goes
+/// through `settle`, and the id in each message takes the focus. Left and Right move to the menu beside
+/// it, and from the last to the first. So does the pointer on another title while a menu is open.
+pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], open: Option<Open>, send: |Menu, ui.Id| -> Msg) {
+    let _ = (v.width(), v.height())
+    let open: Option<Open> = if open is .Some(o) && o.row < lines(titles, open) { open } else { .None }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
+        let bar = v.scope_id()
+        if open is .Some(o) && o.place is .Some(_) {
+            away(mut v, titles[o.title].lines, o, send)
+            let n = titles.len()
+            for (key, to) in [(ui.KeyIn.Left, (o.title + n - 1) % n), (ui.KeyIn.Right, (o.title + 1) % n)] {
+                let owner = title_id(bar, to)
+                v.key(key, ui.Mods {}, send(.At { open: .Some(Open { row: 0, owner, title: to }) }, owner))
+            }
+        }
+        for i in 0..titles.len() {
+            let owner = title_id(bar, i)
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                let shown = open is .Some(o) && o.title == i
+                let to = Menu.At { open: if shown { .None } else { .Some(Open { row: 0, owner, title: i }) } }
+                let st = v.style(ui.Style {
+                    font: ui.Font.sized(TEXT, ui.FACE_REGULAR)
+                    pad: ui.Insets.xy(8.0, 0.0)
+                    radius: 8.0
+                    bg: .Some(if shown { ui.Color.from_rgb(l.ink, 0.12) } else { CLEAR })
+                    hover_bg: .Some(ui.Color.from_rgb(l.ink, if shown { 0.12 } else { 0.06 }))
+                    pressed_bg: .Some(ui.Color.from_rgb(l.ink, 0.12))
+                    color: .Some(solid(l.ink))
+                    focus_for: if shown { ui.NO_KEY } else { owner }
+                    // Above what takes the presses outside the menu.
+                    overlay: open is .Some(_)
                 })
-                let top = ui.Insets { left: 0.0, right: 0.0, top: FAR / 2.0 + y - under, bottom: 0.0 }
-                let left = ui.Insets { left: FAR / 2.0 + x - p.at.x, right: 0.0, top: 0.0, bottom: 0.0 }
-                v.col("down", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center, pad: top }) { mut v =>
-                    v.row("along", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: high }, pad: left }) { mut v =>
-                        v.col("panel", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: panel }) { mut v =>
-                            for row in first..first + fit { item(mut v, l, rows[row], row, row == now, o, n, fit, send) }
-                        }
-                        turn(mut v, o, n, fit, send)
-                    }
+                v.button_box("title", titles[i].label, .Hug, .Fixed { pt: ROW }, st, send(to, owner))
+                if open is .Some(o) && shown {
+                    let line = titles[i].lines[o.row]
+                    let end = if line.end == "" { "" } else { ", ${line.end}" }
+                    v.describe(ui.EXPANDED, "${line.label}${if line.off { ", dimmed" } else { "" }}${end}")
+                }
+                v.on_input { move ev =>
+                    if held(ev) { return .Take }
+                    let slides = open is .Some(_) && ev.kind is .Move { .. }
+                    if (opens(ev) || slides) && !shown { .Send(send(to, owner)) } else { .Pass }
+                }
+                if open is .Some(o) && shown && o.place is .Some(p) {
+                    // Keeps the place of the menu the same as under a `menu_button`.
+                    v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 })
+                    popup(mut v, l, titles[i].lines, o, p, send)
                 }
             }
         }
     }
+}
+
+/// The id of a title, to open its menu with `Open`.
+priv fn title_id(bar: ui.Id, i: u64) -> ui.Id { bar.index(i).child("title") }
+
+/// The menu that a pick in `menu_bar` or a new `Open` starts from.
+pub fn first_menu(bar: ui.Id) -> Open { Open { row: 0, owner: title_id(bar, 0) } }
+
+// What the open menu of both is made of
+
+/// The next line from `from` that is no separator, or `from`.
+priv fn beside(lines: [Line], from: u64, down: bool) -> u64 {
+    let i = from
+    while if down { i + 1 < lines.len() } else { i > 0 } {
+        i = if down { i + 1 } else { i - 1 }
+        if lines[i].pick is .Some(_) { return i }
+    }
+    from
+}
+
+/// What Enter or a press on a line does. A line that is off keeps the menu open.
+priv fn chosen(lines: [Line], o: Open, row: u64) -> Menu {
+    if lines[row].pick is .Some(pick) && !lines[row].off { .Pick { row: pick } } else { o.to(o.row) }
+}
+
+/// The keys of an open menu, and what takes a press outside it. It has no size, so it moves nothing.
+priv fn away<Msg>(mut v: ui.View<Msg>, lines: [Line], o: Open, send: |Menu, ui.Id| -> Msg) {
+    let owner = o.owner
+    let shut = Menu.At { open: .None }
+    let last = lines.len() - 1
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("away", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
+        // For the whole window, because the focus stays on the button.
+        v.key(.Up, ui.Mods {}, send(o.to(beside(lines, o.row, false)), owner))
+        v.key(.Down, ui.Mods {}, send(o.to(beside(lines, o.row, true)), owner))
+        v.key(.Home, ui.Mods {}, send(o.to(0), owner))
+        v.key(.End, ui.Mods {}, send(o.to(last), owner))
+        v.key(.Enter, ui.Mods {}, send(chosen(lines, o, o.row), owner))
+        v.key(.Space, ui.Mods {}, send(chosen(lines, o, o.row), owner))
+        v.key(.Escape, ui.Mods {}, send(shut, owner))
+        v.key(.Tab, ui.Mods {}, send(shut, owner))
+        v.key(.Tab, ui.Mods { shift: true }, send(shut, owner))
+        v.col("across", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center }) { mut v =>
+            v.rect("press", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: FAR }, style: v.style(ui.Style { bg: .Some(CLEAR) }) })
+            v.on_click(send(shut, owner))
+            v.on_input { move ev => if ev.kind is .Focus { .Send(send(o.to(o.row), owner)) } else { .Pass } }
+            v.decorative()
+        }
+    }
+}
+
+/// The height of a separator, with the space round it.
+priv const LINE: f32 = 9.0
+
+/// The menu itself. It stands 4 points under the button that it belongs to, in a column with a gap of 4.
+priv fn popup<Msg>(mut v: ui.View<Msg>, l: Look, lines: [Line], o: Open, p: Place, send: |Menu, ui.Id| -> Msg) {
+    let n = lines.len()
+    let i = o.row
+    let all: f32 = 0.0
+    for line in lines { all = all + if line.pick is .Some(_) { ROW } else { LINE } }
+    // The menu keeps 8 points from the button and from the edges of the window.
+    let under = p.at.y + p.at.h + 8.0
+    let below = p.h - under - 8.0
+    let above = p.at.y - 16.0
+    let up = below < all + 16.0 && above > below
+    let side = if up { above } else { below }
+    let room = if side < ROW + 16.0 { p.h - 16.0 } else { side }
+    // A menu that does not fit counts a separator as a whole row.
+    let fit = if all + 16.0 <= room { n } else { std.num.min(n, (std.f32.max(ROW, room - 16.0) / ROW).to_u64()) }
+    let first = std.num.min(i - std.num.min(i, fit / 2), n - fit)
+    let high: f32 = 16.0
+    for line in lines[first..first + fit] { high = high + if line.pick is .Some(_) { ROW } else { LINE } }
+    let wide = std.f32.max(0.0, std.f32.min(widest(lines), p.w - 16.0))
+    let x = std.f32.max(0.0, std.f32.min(p.at.x, p.w - wide - 8.0))
+    let y = std.f32.max(0.0, std.f32.min(if up { p.at.y - high - 8.0 } else { under }, p.h - high - 8.0))
+    // Boxes round this place, because a child cannot stand left of its parent or above it.
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("menu", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
+        let panel = v.style(ui.Style {
+            pad: ui.Insets.all(8.0)
+            radius: RADIUS_NOTICE
+            bg: .Some(solid(l.raise))
+            border: .Some(l.line())
+            border_w: 1.0
+            shadow_blur: 24.0
+            shadow_dy: 8.0
+            shadow_alpha: 0.24
+            overlay: true
+        })
+        let top = ui.Insets { left: 0.0, right: 0.0, top: FAR / 2.0 + y - under, bottom: 0.0 }
+        let left = ui.Insets { left: FAR / 2.0 + x - p.at.x, right: 0.0, top: 0.0, bottom: 0.0 }
+        v.col("down", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center, pad: top }) { mut v =>
+            v.row("along", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: high }, pad: left }) { mut v =>
+                v.col("panel", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: panel }) { mut v =>
+                    for row in first..first + fit { item(mut v, l, lines, row, o, fit, send) }
+                }
+                turn(mut v, lines, o, fit, send)
+            }
+        }
+    }
+}
+
+/// 180 points, or more for long words or a shortcut beside them.
+/// shortcut: 7.5 points for each character, measure the words when a menu looks too wide.
+priv fn widest(lines: [Line]) -> f32 {
+    let wide: f32 = 180.0
+    for line in lines {
+        wide = std.f32.max(wide, 68.0 + 7.5 * (std.text.str_width(line.label) + std.text.str_width(line.end)).to_f32())
+    }
+    wide
 }
 
 /// For the panel and for each row, because Blood gives the wheel only to the topmost control that
 /// listens. The wheel moves the highlight, and the rows with it. A press gives a row the focus, and
 /// the message gives it back at once: a held key must not pick, and the row goes when the menu shuts.
-priv fn turn<Msg>(mut v: ui.View<Msg>, o: Open, n: u64, fit: u64, send: |Menu, ui.Id| -> Msg) {
+priv fn turn<Msg>(mut v: ui.View<Msg>, lines: [Line], o: Open, fit: u64, send: |Menu, ui.Id| -> Msg) {
     v.on_input { move ev =>
         if ev.kind is .Focus { return .Send(send(o.to(o.row), o.owner)) }
-        if ev.kind is .Wheel { dy, .. } && dy != 0.0 && fit < n {
-            return .Send(send(o.to(if dy > 0.0 { kept(o.row + 1, n) } else if o.row > 0 { o.row - 1 } else { 0 }), o.owner))
+        if ev.kind is .Wheel { dy, .. } && dy != 0.0 && fit < lines.len() {
+            return .Send(send(o.to(beside(lines, o.row, dy > 0.0)), o.owner))
         }
         .Pass
     }
 }
 
-priv fn item<Msg>(mut v: ui.View<Msg>, l: Look, label: str, row: u64, now: bool, o: Open, n: u64, fit: u64, send: |Menu, ui.Id| -> Msg) {
+priv fn item<Msg>(mut v: ui.View<Msg>, l: Look, lines: [Line], row: u64, o: Open, fit: u64, send: |Menu, ui.Id| -> Msg) {
+    let line = lines[row]
+    if line.pick is .None {
+        v.col_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: LINE }, justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line()) }) })
+            v.decorative()
+        }
+        return
+    }
     let lit = row == o.row
     v.stack_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
         let st = v.style(ui.Style {
@@ -607,20 +893,27 @@ priv fn item<Msg>(mut v: ui.View<Msg>, l: Look, label: str, row: u64, now: bool,
             pad: ui.Insets { left: 28.0, right: 8.0, top: 0.0, bottom: 0.0 }
             radius: 8.0
             bg: .Some(if lit { solid(l.sel) } else { CLEAR })
-            hover_bg: .Some(if lit { shade(l, l.sel, 0.06) } else { ui.Color.from_rgb(l.ink, 0.06) })
-            pressed_bg: .Some(if lit { shade(l, l.sel, 0.12) } else { ui.Color.from_rgb(l.ink, 0.12) })
-            color: .Some(solid(l.ink))
+            hover_bg: .Some(if lit { shade(l, l.sel, 0.06) } else { ui.Color.from_rgb(l.ink, if line.off { 0.0 } else { 0.06 }) })
+            pressed_bg: .Some(if lit { shade(l, l.sel, 0.12) } else { ui.Color.from_rgb(l.ink, if line.off { 0.0 } else { 0.12 }) })
+            color: .Some(solid(if line.off { l.ink2 } else { l.ink }))
             focus_for: if lit { o.owner } else { ui.NO_KEY }
         })
-        v.button_box("row", label, .Fill, .Fill, st, send(.Pick { row }, o.owner))
-        v.describe(if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if now { "current" } else { "" })
-        turn(mut v, o, n, fit, send)
-        if now {
-            // A part of a menu takes the presses that land on it, unless it says otherwise.
-            let pad = ui.Insets { left: 7.0, right: 0.0, top: 0.0, bottom: 0.0 }
-            v.row("now", ui.Box { h: .Fill, align: .Center, pad, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        v.button_box("row", line.label, .Fill, .Fill, st, send(chosen(lines, o, row), o.owner))
+        let flags = (if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }) | (if line.off { ui.DISABLED } else { 0u8 })
+        v.describe(flags, "${if line.now { "current" } else { "" }}${if line.now && line.end != "" { ", " } else { "" }}${line.end}")
+        turn(mut v, lines, o, fit, send)
+        // A part of a menu takes the presses that land on it, unless it says otherwise.
+        let through = v.style(ui.Style { blocks_input: false })
+        if line.now {
+            v.row("now", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 7.0, right: 0.0, top: 0.0, bottom: 0.0 }, style: through }) { mut v =>
                 v.decorative()
                 icon(mut v, "tick", .Tick, solid(l.ink))
+            }
+        }
+        if line.end != "" {
+            v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0), style: through }) { mut v =>
+                v.decorative()
+                small(mut v, l, "keys", line.end)
             }
         }
     }

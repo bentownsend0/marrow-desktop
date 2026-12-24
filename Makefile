@@ -38,12 +38,13 @@ graphics: ## Run the tests from docs/research/graphics.md in the virtual machine
 	$(IN) sudo systemd-run --quiet --wait --pipe --collect -p DynamicUser=yes -p StateDirectory=marrow-graphics \
 	  bash -s /opt/marrow/bin/probe /var/lib/marrow-graphics $(ONLY) < docs/research/graphics/measure.sh
 
-pictures: ## Compare the gallery and a glass panel on a headless screen with the mockup's colours. Pictures end up in /var/lib/marrow-pictures in the virtual machine
+pictures: ## Compare the gallery, a glass panel and the menu bar on a headless screen with the mockup's colours, and use the menu bar. Pictures end up in /var/lib/marrow-pictures in the virtual machine
 	@$(MAKE) --no-print-directory run APP=apps/gallery ARGS=light
-	@$(IN) on-desktop systemctl --user stop marrow-gallery
+	@$(MAKE) --no-print-directory run APP=apps/menu_bar ARGS=light
+	@$(IN) on-desktop systemctl --user stop marrow-gallery marrow-menu_bar
 	$(SEND) . apps/gallery/pictures.sh docs/design/mockups/index.html | $(IN) sudo systemd-run --quiet --wait --pipe --collect \
 	  -p DynamicUser=yes -p StateDirectory=marrow-pictures -p WorkingDirectory=/var/lib/marrow-pictures \
-	  sh -ec 'tar -x; exec bash apps/gallery/pictures.sh /opt/marrow/bin/gallery docs/design/mockups/index.html'
+	  sh -ec 'tar -x; exec bash apps/gallery/pictures.sh /opt/marrow/bin docs/design/mockups/index.html'
 
 check: ## Run every check in the virtual machine: Blood packages, kernel tests, shell syntax and documents
 	@tools/in-vm.sh '$(VM)'

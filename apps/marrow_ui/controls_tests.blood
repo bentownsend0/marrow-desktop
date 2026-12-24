@@ -42,7 +42,7 @@ priv fn settle_few(mut s: Few, scene: ui.Scene<FewMsg>) { settle(mut s.open, s.r
 
 /// `left` is how many rows there are after a message.
 priv fn send(mut d: Desk, ev: ui.Input, left: u64) {
-    feed(mut d.scene, mut d.sh, mut d.s, ev, false, settle_few, draw_few) { mut s, move msg, move cmds =>
+    feed(mut d.scene, mut d.sh, mut d.s, ev, false, { _ => ui.Menu.new<FewMsg>() }, settle_few, draw_few) { mut s, move msg, move cmds =>
         s.rows = left
         if msg is .Choose { menu, back } {
             cmds.focus(back)

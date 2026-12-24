@@ -28,7 +28,7 @@ apt-get full-upgrade -qq -y >/dev/null
 systemctl mask -q squid.service 2>/dev/null   # Debian would start one for everybody. Each agent gets its own instead.
 apt-get install -qq -y --no-install-recommends >/dev/null \
   linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session procps socat squid \
-  grim wlr-randr wtype mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
+  grim wlr-randr wtype wlrctl mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
   clang-19 lld-19 llvm-19 musl-dev qemu-system-arm git make pkg-config unzip curl ca-certificates \
   libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev
 if [[ $(uname -r) == *cloud* ]]; then

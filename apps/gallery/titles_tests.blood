@@ -1,0 +1,150 @@
+/// The menu titles from the keyboard and with the pointer. The helpers are in keyboard_tests.blood.
+namespace gallery
+
+/// The open menu and its highlighted line, such as "1:0", or "shut".
+priv fn shown(d: Desk) -> str { if d.s.titles is .Some(o) { "${o.title}:${o.row}" } else { "shut" } }
+
+/// A window with the focus on the title "File".
+priv fn on_file() -> Desk {
+    let d = open(State {})
+    assert go(mut d, "File, button")
+    d
+}
+
+test "each title opens its menu with Enter, Space and Down, and Escape or Tab shuts it" {
+    for i in 0..3u64 {
+        let label = ["File", "View", "Agent"][i]
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space, ui.KeyIn.Down] {
+            for out in [ui.KeyIn.Escape, ui.KeyIn.Tab] {
+                let d = on_file()
+                for _ in 0..i { tap(mut d, .Tab) }
+                tap(mut d, key)
+                assert shown(d) == "${i}:0"
+                assert name(d).starts_with("${label}, button") && name(d).ends_with("expanded")
+                tap(mut d, out)
+                assert shown(d) == "shut" && name(d) == "${label}, button"
+            }
+        }
+    }
+}
+
+test "Left and Right move to the menu beside the open one, and round at the ends" {
+    let d = on_file()
+    tap(mut d, .Right)
+    assert shown(d) == "shut"
+    tap(mut d, .Down)
+    tap(mut d, .Down)
+    let seen: str = ""
+    for key in [ui.KeyIn.Right, ui.KeyIn.Right, ui.KeyIn.Right, ui.KeyIn.Left, ui.KeyIn.Left] {
+        tap(mut d, key)
+        seen.push("${shown(d)} ${name(d)[0..4]}, ")
+        assert place(d, "File, button").y > 0.0 && ring(d) == ""
+    }
+    assert seen == "1:0 View, 2:0 Agen, 0:0 File, 2:0 Agen, 1:0 View, "
+    tap(mut d, .Escape)
+    assert name(d) == "View, button"
+}
+
+test "the highlight steps over a separator and stops on a line that is off, which does nothing" {
+    let d = on_file()
+    tap(mut d, .Enter)
+    let seen: str = ""
+    for key in [ui.KeyIn.Down, ui.KeyIn.Down, ui.KeyIn.Down, ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.Up, ui.KeyIn.End, ui.KeyIn.Home] {
+        tap(mut d, key)
+        seen.push("${shown(d)} ")
+    }
+    assert seen == "0:1 0:3 0:4 0:4 0:3 0:1 0:4 0:0 "
+    tap(mut d, .Down)
+    tap(mut d, .Down)
+    assert name(d) == "File, button, Save, dimmed, Ctrl+S, expanded"
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+        tap(mut d, key)
+        assert shown(d) == "0:3" && d.s.pressed == "nothing yet"
+    }
+    click(mut d, "Save, button")
+    assert shown(d) == "0:3" && d.s.pressed == "nothing yet" && name(d).starts_with("File, button")
+}
+
+test "a pick runs the line and gives the focus back to the title" {
+    let d = on_file()
+    tap(mut d, .Down)
+    tap(mut d, .Down)
+    tap(mut d, .Enter)
+    assert shown(d) == "shut" && d.s.pressed == "Open" && name(d) == "File, button"
+    tap(mut d, .Down)
+    tap(mut d, .Right)
+    tap(mut d, .Space)
+    assert shown(d) == "shut" && d.s.dark && name(d) == "View, button"
+    click(mut d, "View, button")
+    assert name(d) == "View, button, Dark, Ctrl+Shift+D, expanded"
+    click(mut d, "Reduced motion, button")
+    assert shown(d) == "shut" && d.s.still && name(d) == "View, button"
+}
+
+test "a held key opens the menu but does not pick, and a held arrow moves on" {
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+        let d = on_file()
+        tap(mut d, key)
+        hold(mut d, key)
+        assert shown(d) == "0:0" && d.s.pressed == "nothing yet"
+        hold(mut d, .Right)
+        assert shown(d) == "2:0"
+        hold(mut d, .Left)
+        assert shown(d) == "0:0"
+        hold(mut d, .Down)
+        assert shown(d) == "0:4"
+    }
+}
+
+test "a shortcut works while the menus are shut, shows in the menu, and does nothing when its line is off" {
+    let d = on_file()
+    // `open` draws without the shortcuts, which `run` binds in its first frame.
+    tap(mut d, .Enter)
+    tap(mut d, .Escape)
+    send(mut d, .Key { key: .Char { ch: 110u32 }, mods: ui.Mods { cmd: true } })
+    assert d.s.pressed == "New"
+    send(mut d, .Key { key: .Char { ch: 115u32 }, mods: ui.Mods { cmd: true } })
+    assert d.s.pressed == "New"
+    send(mut d, .Key { key: .Char { ch: 100u32 }, mods: ui.Mods { cmd: true } })
+    assert !d.s.dark
+    send(mut d, .Key { key: .Char { ch: 100u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    assert d.s.dark
+    tap(mut d, .F { n: 6u8 })
+    assert d.s.lane
+    click(mut d, "File, button")
+    for line in ["New, button, Ctrl+N, selected", "Open, button, Ctrl+O", "Save, button, Ctrl+S, dimmed", "Move to Bin, button, Delete, dimmed"] {
+        assert place(d, line).w > 0.0
+    }
+    tap(mut d, .Left)
+    assert place(d, "Working, button, current, selected").w > 0.0 && place(d, "Show the lane, button, current, F6").w > 0.0
+}
+
+test "the pointer opens a title, moves to the next while a menu is open, and shuts it" {
+    let d = open(State {})
+    let view = place(d, "View, button")
+    let (x, y) = (view.x + view.w * 0.5, view.y + view.h * 0.5)
+    send(mut d, .Move { x, y })
+    assert shown(d) == "shut"
+    click(mut d, "File, button")
+    assert shown(d) == "0:0" && name(d).starts_with("File, button")
+    send(mut d, .Move { x, y })
+    assert shown(d) == "1:0" && name(d).starts_with("View, button")
+    press(mut d, x, y)
+    assert shown(d) == "shut" && name(d) == "View, button"
+    press(mut d, x, y)
+    press(mut d, 300.0, 300.0)
+    assert shown(d) == "shut" && name(d) == "View, button"
+}
+
+test "the menu hangs from its own title, and opens upwards where there is no room below" {
+    for (label, line, h, below) in [("File", "New, button", 1000.0f32, true), ("View", "Dark, button", 1000.0f32, true), ("File", "New, button", H, false)] {
+        let d = open_at(State {}, h)
+        let title = place(d, "${label}, button")
+        assert title.h == marrow_ui.ROW
+        click(mut d, "${label}, button")
+        let first = place(d, line)
+        assert (first.x - title.x).abs() < 20.0
+        assert if below { first.y > title.y + title.h && first.y < title.y + title.h + 20.0 } else { first.y + first.h < title.y }
+        assert filled(d, title, ui.Color.from_rgb(look(d.s).ink, 0.12))
+    }
+}

@@ -1,0 +1,209 @@
+/// The bar and the panel with the open menu, from the keyboard and with the pointer. No screen is needed.
+namespace menu_bar
+
+priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
+
+priv fn open(move s: State) -> Desk {
+    let h: f32 = if s.over { 800.0 } else { DEEP }
+    let d = Desk { scene: ui.Scene.open<Msg>(256, 1280.0, h), sh: ui.Window.headless(s.look.theme()), s: move s }
+    d.scene.prefer(.Instant)
+    let _ = d.scene.step_with(d.s, mut d.sh, ui.OutlineText {}, draw)
+    d
+}
+
+priv fn send(mut d: Desk, ev: ui.Input) {
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, false, menus, settle, draw) { mut s, move msg, move cmds =>
+        let (_, out) = on(mut s, move msg, move cmds)
+        move out
+    }
+}
+
+priv fn tap(mut d: Desk, key: ui.KeyIn) { send(mut d, .Key { key }) }
+
+priv fn files() -> App {
+    let m = ui.Menu.new<u32>()
+    m.menu("File") { mut m =>
+        m.item("New", 7u32)
+        m.item("Open", 8u32)
+    }
+    m.menu("View") { mut m => m.item("Dark", 9u32) }
+    App { peer: 1, name: "Files", serial: 1u32, titles: marrow_ui.titles(m.nodes()) }
+}
+
+/// Everything that a screen reader finds, in order.
+priv fn read(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        let said = d.scene.a11y.speak(decl.id[i])
+        if said != "" && said != "group" { out.push(said) }
+    }
+    out
+}
+
+priv fn place(d: Desk, label: str) -> ui.Rect {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return d.scene.slab.shown.presented[i] }
+    }
+    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+/// Does what the running panel does between two inputs. `false` when it is the other panel's turn.
+priv fn turn(mut d: Desk) -> bool {
+    d.scene.invalidate()
+    send(mut d, .Key { key: .F { n: 12u8 } })
+    let msg = next(mut d.s, false)
+    if msg == .Some(.Swap) { return false }
+    if msg is .Some(m) {
+        let look = d.s.look
+        let _ = marrow_ui.give(mut d.scene, mut d.s, m, look, menus, settle, draw, on)
+        d.scene.invalidate()
+        send(mut d, .Key { key: .F { n: 12u8 } })
+    }
+    true
+}
+
+priv fn bar() -> Desk {
+    let d = open(State { look: marrow_ui.LIGHT, made: 1280.0, wide: 1280.0, app: files() })
+    assert turn(mut d)
+    d
+}
+
+/// The panel over the screen, after the key for the menus.
+priv fn over() -> Desk {
+    let b = bar()
+    b.s.menu = .Some(marrow_ui.first_menu(titles_id()))
+    assert !turn(mut b)
+    let d = open(State { over: true, ..b.s.clone() })
+    assert turn(mut d)
+    d
+}
+
+/// The open menu and its highlighted line, such as "1:0", or "shut".
+priv fn shown(d: Desk) -> str { if d.s.menu is .Some(o) { "${o.title}:${o.row}" } else { "shut" } }
+
+test "a screen reader finds the app, its menus, the network and the time, and never the picture behind them" {
+    let d = bar()
+    d.s.clock = "Wed 23 Dec 14:52"
+    assert turn(mut d)
+    let all: str = ""
+    for part in read(d) { all.push("${part}; ") }
+    assert all == "Files, text; File, button; View, button; group, Not connected to a network; Wed 23 Dec 14:52, text; "
+    d.s.online = true
+    d.s.app = App {}
+    assert turn(mut d)
+    all = ""
+    for part in read(d) { all.push("${part}; ") }
+    assert all == "group, Connected to the network; Wed 23 Dec 14:52, text; "
+}
+
+test "the key for the menus opens the first one, on the panel that takes the keyboard" {
+    let d = over()
+    assert shown(d) == "0:0" && d.scene.a11y.speak(d.scene.focused()) == "File, button, New, expanded"
+    let b = bar()
+    assert place(d, "File, button") == place(b, "File, button")
+    assert place(d, "New, button").y >= TOP + HIGH
+}
+
+test "the open menu works from the keyboard, and the bar gets its turn when it shuts" {
+    let d = over()
+    tap(mut d, .Right)
+    assert shown(d) == "1:0" && turn(mut d)
+    tap(mut d, .Right)
+    tap(mut d, .Down)
+    assert shown(d) == "0:1" && turn(mut d)
+    tap(mut d, .Enter)
+    assert shown(d) == "shut" && d.s.picked == .Some(Pick { peer: 1, serial: 1u32, id: 2 }) && !turn(mut d)
+    let e = over()
+    tap(mut e, .Escape)
+    assert shown(e) == "shut" && e.s.picked is .None && !turn(mut e)
+}
+
+test "a press on a title of the bar opens its menu, and a press beside the open menu shuts it" {
+    let b = bar()
+    let at = place(b, "View, button")
+    send(mut b, .Down { x: at.x + 5.0, y: at.y + 5.0 })
+    assert shown(b) == "1:0"
+    assert !turn(mut b)
+    let d = open(State { over: true, ..b.s.clone() })
+    assert turn(mut d)
+    assert shown(d) == "1:0"
+    send(mut d, .Down { x: 900.0, y: 600.0 })
+    send(mut d, .Up { x: 900.0, y: 600.0 })
+    assert shown(d) == "shut" && d.s.picked is .None
+    assert !turn(mut d)
+}
+
+test "an app that ends or changes its menus while one is open takes the open one along" {
+    let d = over()
+    tap(mut d, .Down)
+    d.s.app.titles[0].lines.truncate(1)
+    let _ = turn(mut d)
+    assert shown(d) == "shut" && !turn(mut d)
+    let e = over()
+    e.s.app = App {}
+    let _ = turn(mut e)
+    assert shown(e) == "shut" && !turn(mut e)
+}
+
+test "an open menu shuts when another app or other menus take its place, also when the same line is still there" {
+    let d = over()
+    wear(mut d.s, files())
+    assert shown(d) == "0:0"
+    wear(mut d.s, App { serial: 2u32, ..files() })
+    assert shown(d) == "shut" && !turn(mut d)
+    let e = over()
+    wear(mut e.s, App { peer: 2, ..files() })
+    assert shown(e) == "shut" && !turn(mut e)
+}
+
+test "the key for the menus waits for the app that is coming to the front" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let d = some_door(dir.path())?
+        defer { d.shut() }
+        let (files, one) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move files) }
+        let (notes, two) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move notes) }
+        seat(mut d, move one, "Files", false)
+        seat(mut d, move two, "Notes", false)
+        let s = State { look: marrow_ui.LIGHT }
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        tell(files, .Front, 1u32, "File")
+        let _ = look_round(mut s, mut d)
+        // The key can be faster than the word of either app.
+        d.asked = d.now
+        let _ = look_round(mut s, mut d)
+        assert s.app.name == "Files" && s.menu is .None && d.asked != 0
+        tell(files, .Back, 1u32, "File")
+        std.sys.Clock.Test.advance(std.time.nanos(SETTLE))
+        let _ = look_round(mut s, mut d)
+        assert s.app.name == "Files" && s.menu is .None && d.asked != 0
+        tell(notes, .Front, 1u32, "Note")
+        let _ = look_round(mut s, mut d)
+        assert s.app.name == "Notes" && s.menu is .Some(_) && d.asked == 0
+        // Pressed while a menu is open, it does not open one again after that menu has shut.
+        d.asked = d.now
+        let _ = look_round(mut s, mut d)
+        s.menu = .None
+        std.sys.Clock.Test.advance(std.time.nanos(SETTLE))
+        let _ = look_round(mut s, mut d)
+        assert s.app.name == "Notes" && s.menu is .None && d.asked == 0
+        // With no app in front there are no menus, and the key is forgotten.
+        tell(notes, .Back, 1u32, "Note")
+        d.asked = d.now
+        let _ = look_round(mut s, mut d)
+        std.sys.Clock.Test.advance(std.time.nanos(2 * PAUSE))
+        let _ = look_round(mut s, mut d)
+        assert s.app.name == "" && s.menu is .None && d.asked == 0
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+test "the bar starts again when the screen gets another width" {
+    let d = bar()
+    d.s.made = 1000.0
+    assert !turn(mut d)
+}

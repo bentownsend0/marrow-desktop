@@ -13,4 +13,9 @@
     <font place="MenuItem"><name>Inter</name><size>10</size></font>
     <font place="OnScreenDisplay"><name>Inter</name><size>10</size></font>
   </theme>
+  <keyboard>
+    <default/>
+    <!-- Opens the menus of the menu bar (apps/menu_bar). On release, so that holding the key asks only once. -->
+    <keybind key="C-F2" onRelease="yes"><action name="Execute" command="/opt/marrow/bin/menu_bar open"/></keybind>
+  </keyboard>
 </labwc_config>

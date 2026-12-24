@@ -6,4 +6,6 @@ Package {
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "image" }
     ]
+    // For `call_bar`, which must not wait. Blood's safe `std.sys.Unix.connect` does.
+    ffi: .Some { value: Ffi { symbols: [] } }
 }
