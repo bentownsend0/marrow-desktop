@@ -67,6 +67,9 @@ touch "$tmp/before"; sudo -u person "${picture[@]}" > "$tmp/picture"; [ "$(head 
 if why=$(sudo -u "$second" "${picture[@]}" 2>&1 >/dev/null); then fail "a second account took a picture of the desktop"; fi
 [[ $why == *"failed to create display"* ]] || fail "a picture from a second account: $why"
 ok "the person can take a picture of the desktop, and a second account cannot"
+[ "$(awk '/^Cap(Inh|Prm|Eff|Amb)/ { print $2 }' "/proc/$(pgrep -u person -o labwc)/status" | sort -u)" = 0000000000000000 ] ||
+  fail "the compositor has a right of the administrator, and so has each program that it starts"
+ok "the compositor has no right of the administrator"
 on-desktop grim - >/dev/null; left=$(sudo find / /home /run /run/user/* /tmp /dev/shm -xdev -newer "$tmp/before" -type f \( -name '*.png' -o -name '*grim*' \) -not -path '/proc/*' 2>/dev/null)
 [ -z "$left" ] || fail "a picture was left behind: $left"; ok "taking one leaves no file in the machine"
 sockets=$(ss -lxH); [[ $sockets == *wayland-0* ]]; x11=$(grep -i x11 <<< "$sockets" || true); [ -z "$x11" ] || fail "X11 is on: $x11"; ok "X11 is off"

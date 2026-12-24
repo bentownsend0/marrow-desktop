@@ -9,7 +9,7 @@ ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run shot vm-check isolation graphics pictures kernel check check-fast
+.PHONY: vm run view shot vm-check isolation graphics pictures kernel check check-fast
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
@@ -17,6 +17,9 @@ vm: ## Build the virtual machine, or bring it up to date
 
 run: ## Build the program in APP and start it on the desktop with ARGS. Only for code you trust, because it runs as the person
 	$(SEND) '$(APP)' . -C '$(CURDIR)/apps' marrow_ui | $(IN) marrow-run $(ARGS)
+
+view: ## Open the desktop in Screen Sharing, with the Mac's mouse and keyboard. It stays open until Control-C
+	@python3 -I vm/view.py '$(VM)'
 
 shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine
 	@vm/shot.sh '$(VM)' '$(SHOT)'

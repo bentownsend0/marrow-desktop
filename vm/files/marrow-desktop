@@ -3,4 +3,6 @@
 cd || exit
 if ! ls /dev/dri/card* >/dev/null 2>&1; then export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1; fi
 [ -e /dev/dri/renderD128 ] || export WLR_RENDERER=pixman
-exec /usr/local/bin/labwc -C /etc/marrow/labwc
+# A login at the machine itself brings the right to set alarms that wake it. A program with more rights than another cannot
+# be looked up by it, so what the compositor starts (Ctrl+F2) could not tell that the menu bar is the real one.
+exec setpriv --inh-caps=-all --ambient-caps=-all /usr/local/bin/labwc -C /etc/marrow/labwc

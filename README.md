@@ -16,6 +16,7 @@ You need a Mac with Apple silicon, Apple's Command Line Tools (for `make` and `p
 ```bash
 make vm        # build and start the virtual machine. It takes about 5 GB of disk, 30 GB at most
 make run       # build the test program and start it on the desktop as the person, so use it only for code you trust
+make view      # open the desktop in Screen Sharing and use it with the Mac's mouse and keyboard, until Control-C
 make shot      # save a picture of the desktop to build/desktop.png
 make vm-check  # check that the machine and its agent accounts are closed off as intended. It says how to set a machine aside for this
 ```
