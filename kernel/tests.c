@@ -264,7 +264,7 @@ void programs(void)
 		"clean", "keeps", "clean", "bad_pointers", "memory", "past_the_end",
 		"read_kernel", "write_kernel", "run_kernel", "read_device",
 		"read_unmapped_kernel", "read_null", "read_past_the_end", "read_returned",
-		"overflow_stack", "write_code", "write_constant", "run_data", "run_stack",
+		"overflow_stack", "write_code", "write_constant", "run_constant", "run_data", "run_stack",
 		"mask_interrupts", "stop_timer", "change_tables", "unknown_call", "unknown_use",
 		"unknown_longest", "endless", "endless_calls",
 	};

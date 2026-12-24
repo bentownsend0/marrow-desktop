@@ -285,6 +285,7 @@ _Noreturn void start(struct saved *saved, uint64_t *stack)
 	CASE("overflow_stack") write(END - 256 * PAGE - 8);
 	CASE("write_code") write(hidden((void *)returns));
 	CASE("write_constant") write(hidden(constant));
+	CASE("run_constant") run(hidden(constant));
 	CASE("run_data") run(hidden(&returns_data));
 	CASE("run_stack") {
 		uint32_t code = RET;

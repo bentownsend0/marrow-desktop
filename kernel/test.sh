@@ -261,6 +261,7 @@ The program exited with 0" || fail "past_the_end on $machine printed '$out'"
 	stopped overflow_stack "write to unmapped memory" 92000047
 	stopped write_code "write to read-only memory" 9200004f
 	stopped write_constant "write to read-only memory" 9200004f
+	stopped run_constant "running memory that is not code" 8200000f
 	stopped run_data "running memory that is not code" 8200000f
 	stopped run_stack "running memory that is not code" 8200000f
 	forbidden mask_interrupts "privileged instruction" "6[0-9a-f]\{7\}"
