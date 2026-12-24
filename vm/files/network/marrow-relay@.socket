@@ -1,0 +1,22 @@
+# Where the programs of agent %i find their proxy: a port that is open only in that agent's own network. systemd opens it
+# there and hands it to the relay, which runs outside. So the port itself says which agent a connection is from.
+[Unit]
+Description=The way from agent %i to its proxy
+# Stop closes it too, so nothing can start the proxy during a Stop.
+PartOf=agents.slice
+# As in sandbox.conf. An agent that starts after Stop is refused, but its port would open first.
+AssertPathExists=/var/lib/marrow/agents/allowed
+AssertDirectoryNotEmpty=!/run/marrow-agents-stopped
+
+[Socket]
+ListenStream=127.0.0.1:3128
+# The agent's programs join these (see sandbox.conf). Without the second, systemd would leave them the machine's own shared memory
+# and say nothing.
+PrivateNetwork=yes
+PrivateIPC=yes
+# A connection that waits while the proxy ends is closed. It would start the proxy again, also after Stop.
+FlushPending=yes
+# An agent that keeps trying while its proxy cannot start must not fill the journal with that. After this many starts the port
+# closes, until the agent itself starts again.
+TriggerLimitIntervalSec=1min
+TriggerLimitBurst=30

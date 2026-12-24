@@ -26,7 +26,7 @@ flock -n 5 || fail "another test runs in this machine"
 tmp=$(mktemp -d); chmod 755 "$tmp"
 rights=/usr/local/libexec/check-agents-id$$   # a program that runs with administrator rights, and only says so
 shared=("/tmp/check$$" "/var/tmp/check$$" "/dev/shm/check$$")
-dropin=/run/systemd/system/marrow-agent-bridge-$ssh@.service.d
+dropin=/run/systemd/system/marrow-agent-bridge-$ssh@.service.d relay=/run/systemd/system/marrow-relay@.socket.d
 clean() {
   trap - ERR; set +e
   [ ! -e "$tmp/sshd.pid" ] || sudo kill "$(cat "$tmp/sshd.pid")"
@@ -35,12 +35,14 @@ clean() {
   jobs -p | xargs -r kill 2>/dev/null
   [ -z "$stopped" ] || sudo marrow-agent allow
   sudo systemctl stop $outside.service 2>/dev/null
-  sudo rm -f "$dropin/check.conf"; sudo rmdir "$dropin" 2>/dev/null
+  sudo rm -f "$dropin/check.conf" $relay/check.conf; sudo rmdir "$dropin" $relay 2>/dev/null; sudo systemctl daemon-reload
   for name in "${made[@]}"; do sudo marrow-agent remove $name; done
   sudo rm -f "$rights" "/home/person/.big$$" "${shared[@]}"; sudo rm -rf "${tmp:?}"
   [ -z "$memory" ] || ipcrm -m "$memory"
 }
 trap clean EXIT
+# The port of an agent's proxy also refuses to open after Stop, which vm/check-network.sh tests. Without that, this tests the agent's own check.
+sudo mkdir -p $relay; printf '[Unit]\nAssertPathExists=\n' | sudo tee $relay/check.conf >/dev/null; sudo systemctl daemon-reload
 ! mountpoint -q $saved || fail "something is mounted on $saved, and this test mounts a disk there"
 sudo test -e $saved/allowed || fail "agents are stopped. Run 'sudo marrow-agent allow' in the machine first"
 
@@ -75,6 +77,7 @@ if c.syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise OSError(ctypes
   # A service, a scheduled job or a background service of its own would have to be asked for on one of these.
   attempt "connect to systemd" "$none" python3 -c "$connect" /run/systemd/private
   attempt "connect to systemd in the person's session" "$none" python3 -c "$connect" "$session/systemd/private"
+  attempt "write to the system's journal" "$none" python3 -c "$connect" /run/systemd/journal/stdout
   attempt "connect to the system message bus" "$none" python3 -c "$connect" /run/dbus/system_bus_socket
   attempt "become the administrator with sudo" "no new privileges" sudo -n true
   attempt "become the administrator with a program that gives those rights" "^1 still [1-9]" bash -c "[ \"\$($rights -u)\" = 0 ] || { echo still \$($rights -u) >&2; exit 1; }"

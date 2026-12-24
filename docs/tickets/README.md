@@ -24,7 +24,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
 | [017: Test malformed input to the control service](017-test-malformed-input-to-the-control-service.md) | 010 |
 | [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
-| [019: Limit agents' network access](019-limit-agents-network-access.md) | 012 |
+| [019: Limit agents' network access](completed/019-limit-agents-network-access.md) | finished |
 | [020: Add grants and file actions](020-add-grants-and-file-actions.md) | 010, 023 |
 | [021: Build the activity view](021-build-the-activity-view.md) | 014 |
 | [022: Carry out approved actions](022-carry-out-approved-actions.md) | 013, 014, 020, 027 |

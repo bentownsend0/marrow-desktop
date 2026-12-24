@@ -1,0 +1,4 @@
+# What Claude Code needs to sign in and work: https://code.claude.com/docs/en/network-config
+api.anthropic.com
+claude.ai
+platform.claude.com

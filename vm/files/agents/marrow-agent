@@ -1,15 +1,18 @@
 #!/bin/bash
 # Adds and removes agent accounts, starts and ends agents, and stops all of them or allows them again (ADR 0005).
-# usage: marrow-agent add NAME SIZE [PUBLIC-KEY] | remove NAME | allow
+# usage: marrow-agent add NAME SIZE [PUBLIC-KEY | claude-code | codex] | remove NAME | allow
+#        marrow-agent addresses NAME [add ADDRESS | remove ADDRESS]
 #        sudo marrow-agent start NAME [TERMINAL] | end NAME [TERMINAL] | stop       the person may use these too
 # SIZE limits the workspace, for example 2G. A PUBLIC-KEY such as "ssh-ed25519 AAAA..." lets an outside agent sign in.
+# claude-code or codex lets an installed agent reach its model provider. Without that, an agent reaches nothing on the internet.
+# An ADDRESS is a name and a port such as github.com:443, a ready-made list (coding, claude-code or codex), or any-website.
 # `remove` deletes the workspace and everything in it. With a TERMINAL, the number of one in /dev/pts, the agent runs in a tab.
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077   # also so that nobody else can open a lock and hold it
 fail() { echo "marrow-agent: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "this needs administrator rights"
-verb=${1-} name=${2-} account=agent-${2-}
+verb=${1-} name=${2-} account=agent-${2-} addresses=/etc/marrow/addresses/${2-}
 # Agents are allowed while the file is there and the folder is empty. Each Stop puts a file in the folder, which is in
 # memory, so it works at once and also when the disk does not.
 allowed=/var/lib/marrow/agents/allowed stops=/run/marrow-agents-stopped
@@ -23,18 +26,41 @@ kill_all() {
   done
   fail "still running: $(pgrep -a "$@")"
 }
+# Writes the settings of the agent's proxy, which include its list, from the addresses on standard input. The comments are what
+# `addresses` shows and what the next change starts from.
+save_addresses() {
+  local address names port uid; uid=$(id -u "$account")
+  { echo "http_port 127.3.$((uid >> 8)).$((uid & 255)):3128"   # no two accounts have the same
+    while read -r address; do
+      port=443
+      case $address in
+        "") continue ;;
+        any-website) names= ;;
+        *:*) names=${address%:*} port=${address#*:} ;;
+        *) names=\"/usr/local/share/marrow/addresses/$address\" ;;
+      esac
+      echo "# $address"; echo "acl port$port port $port"
+      [ -z "$names" ] || echo "acl names$port dstdomain -n $names"
+      echo "acl listed all-of port$port${names:+ names$port}"
+    done
+  } | install -m 640 -g marrow-proxy /dev/stdin "$addresses.new"
+  mv "$addresses.new" "$addresses"
+}
 unit() { install -m 644 /dev/stdin "/etc/systemd/system/$1"; }
 # Also takes away what a failed `add` left behind.
 remove() {
   rm -f "/etc/marrow/agent-keys/agent-${name:?}"
   if [ -e "/etc/systemd/system/marrow-agent-bridge-$name.socket" ]; then systemctl disable -q --now "marrow-agent-bridge-$name.socket"; fi
-  systemctl stop "marrow-agent-*-${name}[.@]*"
-  systemctl reset-failed "marrow-agent-*-${name}[.@]*" || true   # fails when systemd forgets one of them at this moment
+  # Again when it fails, because a connection that ends by itself at this moment is an error to systemd.
+  local units=("marrow-agent-*-${name}[.@]*" "marrow-relay@$name.socket" "marrow-relay@$name.service" "marrow-proxy@$name.service")
+  systemctl stop "${units[@]}" || systemctl stop "${units[@]}" || systemctl stop "${units[@]}"
+  systemctl reset-failed "marrow-agent-*-${name}[.@]*" "marrow-relay@$name.*" "marrow-proxy@$name.*" || true   # fails when systemd forgets one of them at this moment
   if id "$account" >/dev/null 2>&1; then kill_all -U "$(id -u "$account")"; fi
   if mountpoint -q "/var/lib/agents/$name"; then umount "/var/lib/agents/$name"; fi
   rm -f "/etc/systemd/system/marrow-agent-run-${name:?}.service" "/etc/systemd/system/marrow-agent-tab-${name:?}@.service" \
     "/etc/systemd/system/marrow-agent-bridge-${name:?}@.service" "/etc/systemd/system/marrow-agent-bridge-${name:?}.socket" \
-    "/etc/systemd/system/var-lib-agents-${name:?}.mount" "/var/lib/marrow/agents/${name:?}.img" "/run/marrow-agents/${name:?}.sock"
+    "/etc/systemd/system/var-lib-agents-${name:?}.mount" "/var/lib/marrow/agents/${name:?}.img" "/run/marrow-agents/${name:?}.sock" \
+    "/etc/marrow/addresses/${name:?}" "/etc/marrow/addresses/${name:?}.new"
   systemctl daemon-reload
   [ ! -d "/var/lib/agents/$name" ] || rmdir "/var/lib/agents/$name"
   if id "$account" >/dev/null 2>&1; then userdel "$account"; fi
@@ -43,22 +69,24 @@ remove() {
   kill_all -U 0 -f "^sshd-session: $account( |\$)"
 }
 
-case $verb:$# in add:[34] | remove:2 | start:[23] | end:[23]) [[ $name =~ ^[a-z][a-z0-9]{0,19}$ ]] || fail "a name is 1 to 20 small letters and digits, and starts with a letter" ;; esac
+case $verb:$# in add:[34] | remove:2 | start:[23] | end:[23] | addresses:[24]) [[ $name =~ ^[a-z][a-z0-9]{0,19}$ ]] || fail "a name is 1 to 20 small letters and digits, and starts with a letter" ;; esac
 # One at a time. So an `add` that fails takes away only what it made itself, nothing starts or ends while its account is being
 # removed, and two starts cannot both take the same terminal.
-case $verb in add | remove | start | end) exec 9> /run/marrow-agent.lock; flock 9 ;; esac
+case $verb in add | remove | start | end | addresses) exec 9> /run/marrow-agent.lock; flock 9 ;; esac
 case $verb:$# in
   add:[34])
-    size=$3 key=
+    size=$3 key= provider=
     [[ $size =~ ^[1-9][0-9]*[MG]$ ]] || fail "a size is a number and M or G, for example 2G"
-    if [ $# = 4 ]; then
+    if [[ ${4-} = claude-code || ${4-} = codex ]]; then provider=$4
+    elif [ $# = 4 ]; then
       [[ $4 =~ ^(ssh-ed25519 [A-Za-z0-9+/]+=*)( [^[:cntrl:]]*)?$ ]] && key=${BASH_REMATCH[1]} && ssh-keygen -l -f /dev/stdin <<< "$key" >/dev/null 2>&1 ||
-        fail "a key is one line that starts with ssh-ed25519"
+        fail "a key is one line that starts with ssh-ed25519, and an installed agent is claude-code or codex"
     fi
     ! id "$account" >/dev/null 2>&1 || fail "there is an agent called $name already"
     trap 'trap - ERR; echo "marrow-agent: this failed, so $name is removed again: $BASH_COMMAND" >&2; remove; exit 1' ERR
     # The account's home on disk is an empty folder, so sshd finds no start-up files. The workspace takes its place inside the sandbox.
     useradd --system --gid agents --no-create-home --home-dir /workspace --shell /bin/sh "$account"
+    save_addresses <<< "$provider"
     # The whole size is set aside now, so an agent can neither use more nor fill the disk. Btrfs limits can be passed (docs/research/isolation.md).
     image=/var/lib/marrow/agents/$name.img
     # The options are there because mkfs hands the space back first, and ext4 would do it later when it fills its tables with zeros.
@@ -84,6 +112,28 @@ WantedBy=sockets.target"
   remove:2)
     id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
     remove ;;
+  addresses:2 | addresses:4)
+    id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
+    now= address=${4-} listed=
+    [ ! -e "$addresses" ] || now=$(sed -n 's/^# //p' "$addresses")   # an agent from before there were lists has none
+    [ $# = 4 ] || { [ -z "$now" ] || echo "$now"; exit 0; }
+    [[ $3 = add || $3 = remove ]] || fail "usage: marrow-agent addresses NAME [add ADDRESS | remove ADDRESS]"
+    [[ $address =~ ^(coding|claude-code|codex|any-website)$ ]] ||
+      { [[ $address =~ ^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]):([1-9][0-9]{0,4})$ ]] &&
+        [ ${#BASH_REMATCH[1]} -le 253 ] && [ "${BASH_REMATCH[4]}" -le 65535 ]; } ||
+      fail "an address is a name in small letters and a port such as github.com:443, or one of: coding, claude-code, codex, any-website"
+    ! grep -qxFe "$address" <<< "$now" || listed=yes
+    # The proxy hears of it even when the list is right already, because an earlier try can have failed after it saved the list.
+    trap '' HUP INT TERM
+    if [ $3 = add ]; then
+      [ -n "$listed" ] || save_addresses <<< "$now"$'\n'"$address"
+      systemctl try-reload-or-restart "marrow-proxy@$name.service"   # leaves open connections alone
+    else
+      [ -z "$listed" ] || save_addresses < <(grep -vxFe "$address" <<< "$now")
+      # Squid cannot end only the connections to one address, so all of this agent's end. The next one starts the proxy again.
+      systemctl stop "marrow-proxy@$name.service" || fail "the proxy of $name did not end, so it may still reach $address. Do this again, or stop the agents"
+      [ -n "$listed" ] || fail "$address is not in the list of $name"
+    fi ;;
   start:[23] | end:[23])
     id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
     # In ( ), because a shell that leads a session would take the terminal for itself when it opens it.
@@ -144,5 +194,5 @@ WantedBy=sockets.target"
     # 8 connections for each agent leave room for the others. Two that sign in at the same moment can both be the eighth. The
     # limit on bridges is exact (see bridge-socket.conf).
     [ "$(pgrep -c -u "$PAM_USER" -x sshd-session)" -lt 8 ] ;;
-  *) fail "usage: marrow-agent add NAME SIZE [PUBLIC-KEY] | remove NAME | start NAME [TERMINAL] | end NAME [TERMINAL] | stop | allow" ;;
+  *) fail "usage: marrow-agent add NAME SIZE [PUBLIC-KEY | claude-code | codex] | remove NAME | addresses NAME [add ADDRESS | remove ADDRESS] | start NAME [TERMINAL] | end NAME [TERMINAL] | stop | allow" ;;
 esac

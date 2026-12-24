@@ -25,8 +25,9 @@ fi
 # Debian's service drops all firewall rules when it stops, and an upgrade restarts it. Here they stay until new ones load.
 install -D -m 644 files/nftables-keep.conf /etc/systemd/system/nftables.service.d/marrow.conf; systemctl daemon-reload
 apt-get full-upgrade -qq -y >/dev/null
+systemctl mask -q squid.service 2>/dev/null   # Debian would start one for everybody. Each agent gets its own instead.
 apt-get install -qq -y --no-install-recommends >/dev/null \
-  linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session procps socat \
+  linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session procps socat squid \
   grim wlr-randr wtype mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
   clang-19 lld-19 llvm-19 musl-dev qemu-system-arm git make pkg-config unzip curl ca-certificates \
   libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev
@@ -68,14 +69,23 @@ install -D -m 644 files/agents/bridge-service.conf $units/marrow-agent-bridge-.s
 install -D -m 644 files/agents/bridge-socket.conf $units/marrow-agent-bridge-.socket.d/bridge.conf
 install -m 644 files/agents/pam /etc/pam.d/marrow-agent
 install -m 644 files/agents/polkit.rules /etc/polkit-1/rules.d/00-marrow-agents.rules
-visudo -cqf files/agents/sudoers; install -m 440 files/agents/sudoers /etc/sudoers.d/marrow-agents
-install -m 644 files/agents/dbus.conf /etc/dbus-1/system.d/marrow-agents.conf
-systemctl daemon-reload; systemctl reload dbus
-install -m 644 files/sshd.conf /etc/ssh/sshd_config.d/00-marrow.conf
-sshd -t; systemctl reload ssh
+# The proxies of the agents, and the accounts that the firewall knows them by.
+id marrow-proxy >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin marrow-proxy
+id marrow-relay >/dev/null 2>&1 || useradd --system --gid marrow-proxy --no-create-home --home-dir / --shell /usr/sbin/nologin marrow-relay
+# The rules come before anything that can start a proxy.
 nft --check --file files/nftables.conf   # stops here if it has a mistake, with the old rules still on
 install -m 644 files/nftables.conf /etc/nftables.conf
 systemctl enable -q nftables; systemctl reload-or-restart nftables
+install -d -m 750 -g marrow-proxy /etc/marrow/addresses
+install -D -m 644 -t /usr/local/share/marrow/addresses files/network/addresses/*
+install -m 644 files/network/squid.conf /etc/marrow/
+install -m 644 files/network/marrow-{relay@.socket,relay@.service,proxy@.service} $units/
+visudo -cqf files/agents/sudoers; install -m 440 files/agents/sudoers /etc/sudoers.d/marrow-agents
+install -m 644 files/agents/dbus.conf /etc/dbus-1/system.d/marrow-agents.conf
+systemctl daemon-reload; systemctl reload dbus
+systemctl stop 'marrow-relay@*.service' 'marrow-proxy@*.service'   # the next connection starts them with the new settings
+install -m 644 files/sshd.conf /etc/ssh/sshd_config.d/00-marrow.conf
+sshd -t; systemctl reload ssh
 
 echo "== Blood $BLOOD_VERSION and wgpu-native"
 blood=/opt/blood-$BLOOD_VERSION-$BLOOD_SHA256   # another checksum means another folder

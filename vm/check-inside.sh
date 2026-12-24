@@ -46,7 +46,9 @@ why=$(sudo sudo -l -U person | sed '1,/may run the following/d')
 [ "$why" = '    (root : root) NOPASSWD: /usr/local/sbin/marrow-agent ^(start|end) [a-z0-9]+( [0-9]+)?$, /usr/local/sbin/marrow-agent stop' ] || fail "$why"
 ok "the only administrator right of the person is to start, end and stop agents, and a second account has none"
 sudo test -s /mnt/lima-cidata/user-data   # the disk that Lima writes the Mac's settings to
-[ -z "$(sudo grep -riE '_proxy["'\'']?[=:] *["'\'']?[^"'\'' ]' /etc/environment /etc/profile.d /etc/apt /etc/systemd /mnt/lima-cidata/{etc_environment,lima.env,param.env,user-data} 2>/dev/null || true)" ]; ok "no proxy settings came from the Mac"
+[ -z "$(sudo grep -riE '_proxy["'\'']?[=:] *["'\'']?[^"'\'' ]' /etc/environment /etc/profile.d /etc/apt /etc/systemd /mnt/lima-cidata/{etc_environment,lima.env,param.env,user-data} 2>/dev/null |
+  grep -vxF '/etc/systemd/system/marrow-agent-.service.d/sandbox.conf:Environment=HTTPS_PROXY=http://127.0.0.1:3128 https_proxy=http://127.0.0.1:3128' || true)" ]
+ok "no proxy settings came from the Mac"
 [ "$(findmnt -no FSTYPE /home)" = btrfs ]; [ "$(sudo stat -c '%i %a %U' /home/person)" = "256 700 person" ]
 name=/home/.check$$; sudo test ! -e $name; sudo btrfs -q subvolume snapshot -r /home/person $name; snapshot=$name; sudo test -e $name/.bashrc
 sudo btrfs -q subvolume delete $name; snapshot=; sudo test ! -e $name; ok "a snapshot of the person's home can be made and removed"

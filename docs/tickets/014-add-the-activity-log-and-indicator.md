@@ -11,6 +11,7 @@ People need to know which agents are active and what they did.
 ## Do
 
 - Record every request and its result, refused addresses, and when each agent starts and ends.
+- Read the refused addresses from the system journal, where `_SYSTEMD_UNIT` is `marrow-proxy@NAME.service` and each entry is `refused HOST PORT`. An agent can cause more than the journal keeps. At the next refusal the journal then says how many it left out, in an entry of its own with `OBJECT_SYSTEMD_UNIT` for the proxy and `N_DROPPED` for the number. The log must show that too. A new agent can have the name of one that was removed, so leave out what is older than the agent.
 - Give each entry its task. The control service sets it, never the agent. An outside agent gets one task per connection, and an installed agent one per run until ticket 027 starts tasks from the lane.
 - For a change, also record the kind of change, the old and new path, the file's identity, its version before and after, and which kept version holds the file from before. Ticket 029 takes a task's changes back from this alone.
 - After a crash, compare each entry that has no result with the files. Record that it happened, that it did not, or that Marrow cannot tell.

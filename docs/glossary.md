@@ -29,6 +29,11 @@ One line per term. Use these names in code, tickets, specs and interface text.
 | Control service | The program that checks and carries out everything an agent asks for. It runs as the person. | bridge, daemon, MCP server |
 | Message reader | The program that parses what one agent connection sends and passes it to the control service. It can touch nothing else. | parser, front end |
 | Bridge | The small program that carries MCP messages from an agent to the message reader. It makes no decisions. | proxy, gateway |
+| Address list | The names and ports on the internet that one agent may reach. The person controls it. | allowlist, whitelist, firewall rules |
+| Ready-made list | A group of addresses that comes with Marrow and is added as one: for coding, for Claude Code or for Codex. | preset, bundle |
+| Any website | The choice that lets an agent reach every public name on the port for HTTPS. | full access, unrestricted |
+| Proxy | The program outside the sandbox that connects an agent to the addresses on its list, and refuses the rest. Each agent has its own. | gateway, filter |
+| Relay | The small program that passes connections from an agent's private network to its proxy. It makes no decisions. | forwarder, tunnel |
 | Screen tree | The structured description of what is on screen: windows, controls, labels, values and positions. | a11y tree, DOM, snapshot |
 | Action | A named thing an agent can ask the control service to do, such as `files.move`. | command, tool, intent |
 | Grant | A person's permission for one agent to use one app or folder. | scope, capability, allow rule |

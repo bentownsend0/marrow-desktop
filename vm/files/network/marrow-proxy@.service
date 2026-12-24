@@ -1,0 +1,43 @@
+# The proxy of one agent (ADR 0005, Network). Each agent has its own, so it cannot use another agent's list, and ending it
+# closes that agent's connections and no others. nftables.conf keeps this account away from everything local.
+[Unit]
+Description=Proxy of agent %i
+# Without the firewall's rules it could reach local addresses.
+Requires=nftables.service
+After=nftables.service
+# As in sandbox.conf, for a start that was on its way when Stop came.
+AssertPathExists=/var/lib/marrow/agents/allowed
+AssertDirectoryNotEmpty=!/run/marrow-agents-stopped
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+Slice=agents.slice
+User=marrow-proxy
+ExecStart=/usr/sbin/squid -N -f /etc/marrow/squid.conf -n %i
+# Reads the list again and leaves open connections alone. For a new address only.
+ExecReload=+/bin/kill -HUP $MAINPID
+# Squid would wait for its connections.
+KillSignal=SIGKILL
+# An agent decides how many refusals there are. The journal keeps this many for each agent, up to six times as many when the disk
+# has room, and says how many it left out.
+LogRateLimitIntervalSec=1min
+LogRateLimitBurst=20
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# /run holds the sockets of the system message bus and other services.
+TemporaryFileSystem=/run:ro
+# To say that it is ready, to write the record and to look up names.
+BindReadOnlyPaths=/run/systemd/notify /run/systemd/journal/dev-log /run/systemd/resolve/stub-resolv.conf
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring opens sockets that RestrictAddressFamilies does not see.
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register

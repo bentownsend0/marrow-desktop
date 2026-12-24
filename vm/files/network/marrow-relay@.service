@@ -1,0 +1,38 @@
+# Passes connections on, because Squid cannot use a port that systemd opened. It cannot reach anything but the agent's proxy.
+[Unit]
+Description=Relay to the proxy of agent %i
+# Ends with the proxy, also when that crashes, so the next connection starts both again.
+BindsTo=marrow-proxy@%i.service
+After=marrow-proxy@%i.service
+# A person can change a list many times in a row, and each time this starts again.
+StartLimitIntervalSec=0
+
+[Service]
+# Stop ends everything in this group at once, and with it every connection.
+Slice=agents.slice
+User=marrow-relay
+Group=marrow-proxy
+ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd "$(sed -n "s/^http_port //p" /etc/marrow/addresses/%i)"'
+KillSignal=SIGKILL
+# The relay refuses connections after 256, and each one takes up to six files.
+LimitNOFILE=2048
+# An agent decides how often its relay is full, and each time is a line in the journal.
+LogRateLimitIntervalSec=1min
+LogRateLimitBurst=20
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+# Not PrivatePIDs, because the port arrives with this process's number.
+ProtectProc=invisible
+PrivateIPC=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# /run holds the sockets of the system message bus and other services.
+TemporaryFileSystem=/run:ro
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring opens sockets that RestrictAddressFamilies does not see.
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
