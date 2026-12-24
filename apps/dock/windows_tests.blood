@@ -1,0 +1,205 @@
+/// The compositor's messages, as the bytes that it sends.
+namespace dock
+
+/// Adds one message to what has arrived.
+priv fn says(mut w: Windows, from: u32, what: u32, body: [u8]) {
+    w.got.push_u32_le(from)
+    w.got.push_u32_le(((body.len() + 8).to_u32() << 16u32) | what)
+    w.got.push_bytes(body)
+}
+
+priv fn number(n: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(n)
+    out
+}
+
+priv fn offers(mut w: Windows, name: u32, kind: str) {
+    let body = number(name)
+    push_text(mut body, kind)
+    body.push_u32_le(3u32)
+    says(mut w, REGISTRY, 0u32, body.view_of())
+}
+
+priv fn calls_itself(mut w: Windows, id: u32, app: str) {
+    let body = std.bytes.Bytes.new()
+    push_text(mut body, app)
+    says(mut w, id, 1u32, body.view_of())
+}
+
+/// `states` as the protocol has them: 0 maximised, 1 minimised, 2 activated, 3 fullscreen.
+priv fn is_in(mut w: Windows, id: u32, states: [u32]) {
+    let body = number(states.len().to_u32() * 4u32)
+    for s in states { body.push_u32_le(s) }
+    says(mut w, id, 4u32, body.view_of())
+}
+
+/// The list and the seat, and one window for each of `apps`, numbered from 0xff000000. The last one is in front.
+priv fn desk(apps: [str]) -> Windows {
+    let w = Windows.new()
+    offers(mut w, 7u32, "wl_seat")
+    offers(mut w, 9u32, "zwlr_foreign_toplevel_manager_v1")
+    assert w.take()
+    w.out = std.bytes.Bytes.new()
+    for i in 0..apps.len() {
+        let id = 0xff000000u32 + i.to_u32()
+        for o in w.open {
+            is_in(mut w, o.id, [])
+            says(mut w, o.id, 5u32, b"")
+        }
+        says(mut w, w.list, 0u32, number(id).view_of())
+        calls_itself(mut w, id, apps[i])
+        is_in(mut w, id, [2u32])
+        says(mut w, id, 5u32, b"")
+        assert w.take()
+    }
+    w
+}
+
+priv fn hex(of: std.bytes.Bytes) -> str {
+    let out: str = ""
+    for b in of.view_of() { out.push_hex_u64(b.to_u64(), 2) }
+    out
+}
+
+test "it asks for the offers, and takes the list of windows and one seat" {
+    let w = Windows.new()
+    assert hex(w.out) == "0100000001000c0002000000"
+    w.out = std.bytes.Bytes.new()
+    offers(mut w, 5u32, "wl_shm")
+    offers(mut w, 7u32, "wl_seat")
+    offers(mut w, 8u32, "wl_seat")
+    assert w.take()
+    assert w.seat == 3u32 && w.list == 0u32
+    // bind(name 7, "wl_seat", version 1, number 3)
+    assert hex(w.out) == "02000000000020000700000008000000776c5f73656174000100000003000000"
+    offers(mut w, 9u32, "zwlr_foreign_toplevel_manager_v1")
+    assert w.take() && w.list == 4u32
+}
+
+test "a window counts once all about it is known, and goes when it closes" {
+    let w = desk([])
+    says(mut w, w.list, 0u32, number(0xff000000u32).view_of())
+    calls_itself(mut w, 0xff000000u32, "org.example.notes")
+    assert w.take() && w.open.len() == 1 && !w.open[0].known && w.open[0].app == "" && !w.fresh
+    says(mut w, 0xff000000u32, 5u32, b"")
+    assert w.take() && w.open[0].known && w.open[0].app == "org.example.notes" && w.front() == 0u32 && w.fresh
+    // A change counts when the compositor says that it is whole, and not before.
+    is_in(mut w, 0xff000000u32, [0u32, 2u32])
+    calls_itself(mut w, 0xff000000u32, "org.example.other")
+    assert w.take() && w.front() == 0u32 && w.open[0].app == "org.example.notes"
+    says(mut w, 0xff000000u32, 5u32, b"")
+    assert w.take() && w.front() == 0xff000000u32 && w.open[0].app == "org.example.other"
+    is_in(mut w, 0xff000000u32, [0u32])
+    says(mut w, 0xff000000u32, 5u32, b"")
+    assert w.take() && w.front() == 0u32
+    w.fresh = false
+    says(mut w, 0xff000000u32, 6u32, b"")
+    assert w.take() && w.open.len() == 0 && w.fresh
+    // destroy
+    assert hex(w.out) == "000000ff07000800"
+}
+
+test "a window comes to the front with the seat" {
+    let w = desk(["a", "b"])
+    w.bring(0xff000000u32)
+    assert hex(w.out) == "000000ff04000c0003000000"
+}
+
+test "a message that arrives in pieces counts when it is whole" {
+    let w = desk([])
+    says(mut w, w.list, 0u32, number(0xff000000u32).view_of())
+    calls_itself(mut w, 0xff000000u32, "notes")
+    says(mut w, 0xff000000u32, 5u32, b"")
+    let all = std.mem.replace(mut w.got, std.bytes.Bytes.new())
+    for b in all.view_of() {
+        w.got.push_byte(b)
+        assert w.take()
+    }
+    assert w.open.len() == 1 && w.open[0].app == "notes" && w.got.len() == 0
+}
+
+test "messages that cannot be right end the connection, and nothing is read past their end" {
+    let none: Vec<u8> = []
+    for (from, what, body) in [
+        (1u32, 0u32, b"\x01\x00\x00\x00".to_vec()), (4u32, 0u32, none.clone()), (0xff000000u32, 1u32, none.clone()), (0xff000000u32, 1u32, b"\xff\xff\xff\xffabcd".to_vec())
+        (0xff000000u32, 1u32, b"\x00\x00\x00\x00".to_vec())
+        // Without the zero byte at the end, and without the bytes that fill it up.
+        (0xff000000u32, 1u32, b"\x04\x00\x00\x00abcd".to_vec()), (0xff000000u32, 1u32, b"\x05\x00\x00\x00abcd".to_vec())
+        // States that are cut off, or not whole numbers.
+        (0xff000000u32, 4u32, none.clone()), (0xff000000u32, 4u32, b"\x08\x00\x00\x00\x02\x00\x00\x00".to_vec()), (0xff000000u32, 4u32, b"\x03\x00\x00\x00\x02\x00\x00\x00".to_vec())
+        (2u32, 0u32, b"\x01\x00\x00\x00".to_vec()), (2u32, 0u32, b"\x01\x00\x00\x00\x09\x00\x00\x00abcd".to_vec())
+    ] {
+        let w = desk(["a"])
+        assert w.list == 4u32
+        says(mut w, from, what, body.view_of())
+        assert !w.take()
+    }
+    for word in [0u32, 4u32 << 16u32, 9u32 << 16u32] {
+        let w = desk([])
+        w.got.push_u32_le(1u32)
+        w.got.push_u32_le(word)
+        assert !w.take()
+    }
+    // A window that nobody has heard of does no harm, and nothing counts that lies behind the end of the states.
+    let w = desk(["a"])
+    says(mut w, 0xff000009u32, 1u32, b"")
+    says(mut w, 0xff000000u32, 4u32, b"\x04\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00")
+    says(mut w, 0xff000000u32, 5u32, b"")
+    assert w.take() && w.front() == 0u32
+}
+
+test "more windows than the Dock can use cost it nothing, and each number becomes free again" {
+    let w = desk([])
+    for i in 0..1000u32 {
+        says(mut w, w.list, 0u32, number(0xff000000u32 + i).view_of())
+        says(mut w, 0xff000000u32 + i, 0u32, b"a title, which it does not even look at.")
+    }
+    assert w.take() && w.open.len() == MOST_OPEN
+    for i in 0..1000u32 { says(mut w, 0xff000000u32 + i, 6u32, b"") }
+    assert w.take() && w.open.len() == 0 && w.out.len() == 8000
+}
+
+test "the window that gets the keyboard back is forgotten when it closes, because another can get its number" {
+    let w = desk(["a", "b"])
+    w.back = w.front()
+    says(mut w, 0xff000000u32, 6u32, b"")
+    assert w.take() && w.back == 0xff000001u32
+    says(mut w, 0xff000001u32, 6u32, b"")
+    says(mut w, w.list, 0u32, number(0xff000001u32).view_of())
+    assert w.take() && w.back == 0u32 && w.open.len() == 1
+}
+
+test "a minimised window is not in front, and does not get the keyboard back" {
+    let w = desk(["a", "b"])
+    w.back = w.front()
+    is_in(mut w, 0xff000001u32, [1u32, 2u32])
+    assert w.take() && w.back == 0xff000001u32
+    says(mut w, 0xff000001u32, 5u32, b"")
+    assert w.take() && w.back == 0u32 && w.front() == 0u32
+    is_in(mut w, 0xff000001u32, [2u32])
+    says(mut w, 0xff000001u32, 5u32, b"")
+    assert w.take() && w.front() == 0xff000001u32
+}
+
+/// What `text_at` makes of the bytes of an app id.
+priv fn id_of(bytes: [u8]) -> Option<str> {
+    let body = number(bytes.len().to_u32() + 1u32)
+    body.push_bytes(bytes)
+    body.push_byte(0u8)
+    while body.len() % 4 != 0 { body.push_byte(0u8) }
+    text_at(body.view_of(), 0)
+}
+
+test "two app ids that are not UTF-8 stay two, and none is the same as a proper one" {
+    assert id_of(b"notes") == .Some("notes")
+    let odd = [b"\xff".to_vec(), b"\xfe".to_vec(), b"notes\xff".to_vec(), b"notes\xfe".to_vec(), b"\xef\xbf\xbd".to_vec(), b"ff".to_vec()]
+    let seen: Vec<str> = []
+    for bytes in odd {
+        let id = id_of(bytes) ?? ""
+        assert id != "" && !seen.contains(id) && name_of(id) != ""
+        seen.push(id)
+    }
+    assert name_of(seen[0]) == "Other app" && name_of(seen[5]) == "Ff"
+    assert id_of(b"\x00ff") is .None
+}

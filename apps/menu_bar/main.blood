@@ -60,7 +60,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let size = ui.Size { w: std.f32.max(0.0, v.width() - 2.0 * LEFT), h: HIGH }
     v.col("place", ui.Box { pad: ui.Insets { left: LEFT, right: 0.0, top: TOP, bottom: 0.0 } }) { mut v =>
         // The bar below this one has the shadow already.
-        marrow_ui.glass(mut v, l, "bar", size, HIGH * 0.5, s.behind, !s.over) { mut v =>
+        marrow_ui.glass(mut v, l, "bar", size, HIGH * 0.5, s.behind, !s.over, 16.0, marrow_ui.PAD) { mut v =>
             marrow_ui.icon(mut v, "logo", .Marrow, marrow_ui.solid(l.ink))
             v.row("app", ui.Box { w: .Hug, h: .Hug, gap: marrow_ui.GAP, align: .Center }) { mut v =>
                 if s.app.name != "" { marrow_ui.strong(mut v, l, "name", s.app.name) }
@@ -148,20 +148,13 @@ priv fn look_round(mut s: State, mut d: Door) -> bool needs { std.sys.Fs, std.sy
     fresh
 }
 
-/// One of the two panels, until it is the turn of the other.
-priv fn panel(mut sh: ui.Window, mut s: State, mut d: Door, h: f32) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost } {
+/// One of the two panels, until it is the turn of the other. `false` when it has gone.
+priv fn panel(mut sh: ui.Window, mut s: State, mut d: Door, h: f32) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost } {
     let (wide, look) = (s.wide, s.look)
-    let _ = marrow_ui.run_with(mut sh, wide, h, mut s, look, menus, settle, draw, on) { mut s, _, _, _ =>
+    marrow_ui.run_with(mut sh, wide, h, mut s, look, menus, settle, draw, on) { mut s, _, _, _ =>
         let fresh = look_round(mut s, mut d)
         (0u32, next(mut s, fresh))
     }
-}
-
-priv fn screen(sh: ui.Window) -> ui.Size needs { ui.WindowHost } {
-    if sh.window_display() is .Some(m) {
-        let frame = std.simd.f32x4.to_array(m.frame)
-        ui.Size { w: frame[2], h: frame[3] }
-    } else { ui.Size { w: 1280.0, h: 800.0 } }
 }
 
 priv fn show(mut d: Door, l: marrow_ui.Look) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost, ui.WaylandHost } {
@@ -171,7 +164,7 @@ priv fn show(mut d: Door, l: marrow_ui.Look) -> u8 needs { std.sys.Fs, std.sys.S
     let whole = ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(0), right: .Some(0), bottom: .Some(0), left: .Some(0), exclusive_zone: -1, keyboard: .Exclusive }
     let s = State { look: l }
     loop {
-        let all = screen(bar)
+        let all = marrow_ui.screen(bar, s.wide)
         s.wide = all.w
         s.made = all.w
         let at = ui.Rect { x: LEFT, y: TOP, w: all.w - 2.0 * LEFT, h: HIGH }
@@ -180,15 +173,14 @@ priv fn show(mut d: Door, l: marrow_ui.Look) -> u8 needs { std.sys.Fs, std.sys.S
         s.behind = marrow_ui.hang(mut bar, under)
         bar.release_image(old)
         while s.wide == s.made {
-            panel(mut bar, mut s, mut d, DEEP)
-            if !bar.is_open() { return 1u8 }
+            if !panel(mut bar, mut s, mut d, DEEP) { return 1u8 }
             if s.menu is .Some(_) {
                 let over = ui.Window.open_layer(all.w, all.h, "Menus", l.theme(), .FloatingPanel {}, whole)
                 let own = s.behind
                 s.behind = marrow_ui.hang(mut over, under)
                 s.over = true
                 s.begun = false
-                panel(mut over, mut s, mut d, all.h)
+                let _ = panel(mut over, mut s, mut d, all.h)
                 over.close()
                 s.over = false
                 s.menu = .None

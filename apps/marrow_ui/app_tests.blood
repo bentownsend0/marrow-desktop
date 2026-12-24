@@ -1,0 +1,37 @@
+/// How `run_with` tells its two ends apart, which needs a window that is open, so one opens without a screen. And the size of the screen.
+namespace marrow_ui
+
+@derive(Copy, Eq)
+priv enum Bye { Now }
+
+/// What `run_with` answers when the host ends the window, or `on` does.
+priv fn ends(from_outside: bool) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(160.0, 120.0, "ends", .Light, ui.SurfaceMode.Headless {})
+    defer sh.close()
+    assert sh.is_open()
+    if from_outside { assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0) }
+    let own = run_with(
+        mut sh, 160.0, 120.0, mut 0u64, LIGHT, { _ => ui.Menu.new<Bye>() }, { mut _s, _ => () }, { _, mut v => v.space() }
+        { mut _s, move _msg, move cmds =>
+            cmds.quit()
+            (LIGHT, move cmds)
+        }
+        { mut _s, _, _, _ => (0u32, if from_outside { .None } else { .Some(.Now) }) }
+    )
+    assert sh.is_open()
+    own
+}
+
+test "a panel that was closed from outside does not end as if the program had ended it" {
+    provide { ui.WindowHost } {
+        assert ends(false)
+        assert !ends(true)
+    }
+}
+
+test "a screen that somebody has turned is as wide as the panel across it" {
+    let flat = ui.Size { w: 1280.0, h: 800.0 }
+    assert turned(flat, 0.0) == flat
+    assert turned(flat, 1280.0) == flat
+    assert turned(flat, 800.0) == ui.Size { w: 800.0, h: 1280.0 }
+}

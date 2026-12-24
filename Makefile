@@ -11,7 +11,7 @@ ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run view shot vm-check isolation graphics pictures kernel check check-fast fuzz
+.PHONY: vm run desktop view shot vm-check isolation graphics pictures kernel check check-fast fuzz
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
@@ -22,6 +22,9 @@ run: ## Build the program in APP and start it on the desktop with ARGS. Only for
 
 view: ## Open the desktop in Screen Sharing, with the Mac's mouse and keyboard. It stays open until Control-C
 	@python3 -I vm/view.py '$(VM)'
+
+desktop: ## Build the wallpaper, the menu bar and the Dock, and start them. From then on they start with the desktop
+	@for part in wallpaper menu_bar dock; do $(MAKE) --no-print-directory run APP=apps/$$part ARGS=session || exit; done
 
 shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine
 	@vm/shot.sh '$(VM)' '$(SHOT)'
@@ -51,10 +54,10 @@ graphics: ## Run the tests from docs/research/graphics.md in the virtual machine
 	$(IN) sudo systemd-run --quiet --wait --pipe --collect -p DynamicUser=yes -p StateDirectory=marrow-graphics \
 	  bash -s /opt/marrow/bin/probe /var/lib/marrow-graphics $(ONLY) < docs/research/graphics/measure.sh
 
-pictures: ## Compare the gallery, a glass panel and the menu bar on a headless screen with the mockup's colours, and use the menu bar. Pictures end up in /var/lib/marrow-pictures in the virtual machine
+pictures: ## Compare the gallery, a glass panel, the menu bar and the Dock on a headless screen with the mockup's colours, and use the last two. Pictures end up in /var/lib/marrow-pictures in the virtual machine
 	@$(MAKE) --no-print-directory run APP=apps/gallery ARGS=light
-	@$(MAKE) --no-print-directory run APP=apps/menu_bar ARGS=light
-	@$(IN) on-desktop systemctl --user stop marrow-gallery marrow-menu_bar
+	@$(IN) on-desktop systemctl --user stop marrow-gallery
+	@$(MAKE) --no-print-directory desktop
 	$(SEND) . apps/gallery/pictures.sh docs/design/mockups/index.html | $(IN) sudo systemd-run --quiet --wait --pipe --collect \
 	  -p DynamicUser=yes -p StateDirectory=marrow-pictures -p WorkingDirectory=/var/lib/marrow-pictures \
 	  sh -ec 'tar -x; exec bash apps/gallery/pictures.sh /opt/marrow/bin docs/design/mockups/index.html'

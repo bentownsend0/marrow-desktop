@@ -1,0 +1,232 @@
+/// The Dock: the apps to start or to bring to the front, on glass at the bottom of the screen.
+namespace marrow_ui
+
+pub const DOCK_HIGH: f32 = 66.0
+/// Between the Dock and the bottom of the screen.
+pub const DOCK_OFF: f32 = 10.0
+priv const ART: f32 = 48.0
+priv const DOCK_PAD: f32 = 10.0
+/// The line between two items takes this much more: itself with the space round it, and one gap.
+priv const APART: f32 = 15.0
+/// Room for a name of `MOST_NAME` characters.
+priv const NAME_W: f32 = 360.0
+priv const MOST_NAME: u64 = 40
+
+/// The pictures of the built-in apps. `Other` is the first letter of the name.
+@derive(Copy, Eq)
+pub enum Art { Files, Terminal, Settings, Activity, Bin, Other }
+
+/// `key` names the item to the program, and no two have the same. `on` means that the app runs. `apart` items stand after a line.
+@derive(Eq)
+pub struct DockItem { key: str, name: str, art: Art, on: bool = false, apart: bool = false }
+
+/// `At` is the item that the focus goes to, and `Pick` the one that was pressed.
+@derive(Eq)
+pub enum Dock { At { key: str }, Pick { key: str } }
+
+pub fn dock_width(items: [DockItem]) -> f32 {
+    if items.len() == 0 { return 0.0 }
+    2.0 * DOCK_PAD + items.len().to_f32() * (ART + GAP) - GAP + if split_at(items) > 0 { APART } else { 0.0 }
+}
+
+/// How many items a Dock of at most `w` points can hold.
+pub fn dock_most(w: f32) -> u64 { (std.f32.max(0.0, w - 2.0 * DOCK_PAD - APART + GAP) / (ART + GAP)).to_u64() }
+
+/// The first item after the line, or 0 without a line.
+priv fn split_at(items: [DockItem]) -> u64 {
+    for i in 0..items.len() { if items[i].apart { return i } }
+    0
+}
+
+/// Where the Dock itself lies in a space of `size`.
+pub fn dock_place(items: [DockItem], size: ui.Size) -> ui.Rect {
+    let w = dock_width(items)
+    // On a whole point, or every edge in it is blurred.
+    ui.Rect { x: std.f32.floor((size.w - w) * 0.5), y: size.h - DOCK_OFF - DOCK_HIGH, w, h: DOCK_HIGH }
+}
+
+/// The Dock at the bottom of a space of `size`. `at` is the item with the focus, or "". Its name shows above it, or the name
+/// of the item under the pointer. Tab, the arrow keys, Home and End move the focus: on `At` the program gives it to
+/// `dock_item`. `dock` is the id of this control. `behind` and `shadow` are those of `glass`. Without `names` no name shows.
+pub fn dock<Msg>(mut v: ui.View<Msg>, l: Look, key: str, size: ui.Size, items: [DockItem], at: str, behind: ui.ImageId, shadow: bool, names: bool, send: |move Dock| -> Msg) {
+    if items.len() == 0 { return }
+    let place = dock_place(items, size)
+    let split = split_at(items)
+    let own = v.scope_id().child(key)
+    v.stack(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        v.col("place", ui.Box { pad: ui.Insets { left: place.x, right: 0.0, top: place.y, bottom: 0.0 } }) { mut v =>
+            glass(mut v, l, "dock", ui.Size { w: place.w, h: place.h }, 23.0, behind, shadow, GAP, DOCK_PAD) { mut v =>
+                for i in 0..items.len() {
+                    if i == split && i > 0 {
+                        v.row("apart", ui.Box { w: .Fixed { pt: 7.0 }, h: .Hug, justify: .Center }) { mut v =>
+                            v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 34.0 }, style: v.style(ui.Style { bg: .Some(l.line()) }) })
+                        }
+                        v.decorative()
+                    }
+                    dock_button(mut v, l, items, i, own, send)
+                }
+            }
+        }
+        let shown = items.len()
+        for i in 0..items.len() { if items[i].key == at { shown = i } }
+        for i in 0..items.len() { if v.is_hovered(dock_item(own, items[i].key)) { shown = i } }
+        if names && shown < items.len() {
+            // The middle of the item, and a box round it for a name of any length.
+            let mid = place.x + DOCK_PAD + shown.to_f32() * (ART + GAP) + ART * 0.5 + if split > 0 && shown >= split { APART } else { 0.0 }
+            let left = std.f32.max(8.0, std.f32.min(mid - NAME_W * 0.5, size.w - NAME_W - 8.0))
+            let side: ui.Justify = if mid < NAME_W * 0.5 + 8.0 { .Start } else if mid > size.w - NAME_W * 0.5 - 8.0 { .End } else { .Center }
+            let pad = ui.Insets { left, right: 0.0, top: place.y - 8.0 - ROW, bottom: 0.0 }
+            v.col("names", ui.Box { pad, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+                v.row("room", ui.Box { w: .Fixed { pt: NAME_W }, h: .Fixed { pt: ROW }, justify: side, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+                    let st = v.style(ui.Style {
+                        radius: RADIUS_ROW
+                        bg: .Some(solid(l.raise))
+                        border: .Some(l.line())
+                        border_w: 1.0
+                        shadow_blur: 12.0
+                        shadow_dy: 3.0
+                        shadow_alpha: 0.18
+                        blocks_input: false
+                    })
+                    v.row("name", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+                        label(mut v, l, "text", words(items[shown].name, MOST_NAME))
+                    }
+                }
+            }
+            // The item says its name itself.
+            v.decorative()
+        }
+    }
+}
+
+/// The part of an item that takes the focus.
+pub fn dock_item(dock: ui.Id, key: str) -> ui.Id {
+    dock.child("place").child("dock").child("panel").child("item ${key}").child("action")
+}
+
+priv fn dock_button<Msg>(mut v: ui.View<Msg>, l: Look, items: [DockItem], i: u64, dock: ui.Id, send: |move Dock| -> Msg) {
+    let item = items[i]
+    v.stack("item ${item.key}", ui.Box { w: .Fixed { pt: ART }, h: .Fixed { pt: DOCK_HIGH } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        // The whole height of the Dock takes the press.
+        let st = v.style(ui.Style { font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(CLEAR) })
+        v.button_box("action", words(item.name, MOST_NAME), .Fill, .Fill, st, send(.Pick { key: item.key.clone() }))
+        v.describe(0u8, if item.on { "Running" } else { "" })
+        let n = items.len()
+        let before = send(.At { key: items[(i + n - 1) % n].key.clone() })
+        let after = send(.At { key: items[(i + 1) % n].key.clone() })
+        v.on_key(.Left, ui.Mods {}, move before)
+        v.on_key(.Right, ui.Mods {}, move after)
+        v.on_key(.Home, ui.Mods {}, send(.At { key: items[0].key.clone() }))
+        v.on_key(.End, ui.Mods {}, send(.At { key: items[n - 1].key.clone() }))
+        v.on_input { move ev => if ev.kind is .Focus { .Send(send(.At { key: item.key.clone() })) } else { .Pass } }
+        v.col("art", ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: 6.0, bottom: 0.0 } }) { mut v =>
+            v.stack("tile", ui.Box { w: .Fixed { pt: ART }, h: .Fixed { pt: ART }, style: v.style(ui.Style { radius: 14.0, focus_for: owner }) }) { mut v =>
+                art(mut v, l, item)
+                v.rect("touch", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style {
+                    radius: 14.0
+                    bg: .Some(CLEAR)
+                    pressed_bg: .Some(ui.Color.from_rgb(0x000000, 0.25))
+                    inherit_hover: true
+                }) })
+            }
+        }
+        v.decorative()
+        if item.on {
+            // Below the focus ring, which ends 4 points from the tile.
+            v.col("on", ui.Box { w: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 59.0, bottom: 0.0 } }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { radius: 2.0, bg: .Some(solid(l.ink)) }) })
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// The pictures of docs/design/mockups/index.html, in a box of 48 points.
+priv fn art<Msg>(mut v: ui.View<Msg>, l: Look, item: DockItem) {
+    let (from, to, edge) = match item.art {
+        .Files => (0x93a8d0u32, 0x4f679cu32, CLEAR)
+        .Terminal => (0x23252du32, 0x23252du32, ui.Color.from_rgb(0xffffff, 0.18))
+        .Settings => (0xece5dau32, 0xece5dau32, ui.Color.from_rgb(0x17181c, 0.28))
+        .Activity => (0x0b5f65u32, 0x0b5f65u32, CLEAR)
+        .Bin => (0xd5d9e2u32, 0xd5d9e2u32, ui.Color.from_rgb(0x17181c, 0.28))
+        .Other => (l.raise, l.raise, l.ctl())
+    }
+    let base = v.style(ui.Style { radius: 14.0, gradient: .Some(ui.Gradient { from: solid(from), to: solid(to), vertical: true }) })
+    let rim = v.style(ui.Style { radius: 14.0, border: .Some(edge), border_w: 1.0 })
+    v.col("base", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(1.0) }) { mut v => v.rect("tile", ui.Box { w: .Fill, h: .Fill, style: base }) }
+    v.col("rim", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(1.0) }) { mut v => v.rect("tile", ui.Box { w: .Fill, h: .Fill, style: rim }) }
+    if item.art == .Other {
+        v.col("letter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            say(mut v, "first", first_letter(item.name), 22.0, ui.FACE_SEMIBOLD, l.ink)
+        }
+        return
+    }
+    v.canvas_static("drawing", ui.Size { w: ART, h: ART }) { mut c =>
+        match item.art {
+            .Files => {
+                slab(mut c, [(17.6f32, 12.3f32), (33.5, 13.7), (32.4, 25.7), (16.5, 24.3)], 4.0, 0xf3b08a)
+                slab(mut c, [(14.0f32, 18.0f32), (31.0, 18.0), (31.0, 30.0), (14.0, 30.0)], 4.0, 0xfdf6ec)
+                slab(mut c, [(12.0f32, 24.0f32), (18.5, 24.0), (18.5, 28.0), (12.0, 28.0)], 4.0, 0xdfe6f3)
+                slab(mut c, [(12.0f32, 28.0f32), (36.0, 28.0), (36.0, 32.0), (12.0, 32.0)], 4.0, 0xdfe6f3)
+            }
+            .Terminal => {
+                bar_of(mut c, 13.0, 16.0, 21.0, 24.0, 4.0, 0xfbf4ea)
+                bar_of(mut c, 21.0, 24.0, 13.0, 32.0, 4.0, 0xfbf4ea)
+                slab(mut c, [(27.5f32, 29.5f32), (34.5, 29.5), (34.5, 31.5), (27.5, 31.5)], 1.5, 0xf3a878)
+            }
+            .Settings => {
+                bar_of(mut c, 11.0, 17.0, 37.0, 17.0, 4.0, 0x8f8a83)
+                bar_of(mut c, 11.0, 31.0, 37.0, 31.0, 4.0, 0x8f8a83)
+                disc(mut c, 30.0, 17.0, 6.5, 0x3c4560)
+                disc(mut c, 18.0, 31.0, 6.5, 0xd9764a)
+            }
+            .Activity => {
+                bar_of(mut c, 15.0, 13.0, 15.0, 35.0, 3.0, 0x8fe0d8)
+                disc(mut c, 15.0, 13.0, 4.0, 0xd8f6f2)
+                disc(mut c, 15.0, 24.0, 4.0, 0xd8f6f2)
+                disc(mut c, 15.0, 35.0, 6.0, 0xd8f6f2)
+                disc(mut c, 15.0, 35.0, 3.0, 0x0b5f65)
+                bar_of(mut c, 24.0, 13.0, 35.0, 13.0, 3.5, 0xd8f6f2)
+                bar_of(mut c, 24.0, 24.0, 32.0, 24.0, 3.5, 0xd8f6f2)
+                bar_of(mut c, 24.0, 35.0, 35.0, 35.0, 3.5, 0xd8f6f2)
+            }
+            .Bin => {
+                slab(mut c, [(16.0f32, 18.0f32), (32.0, 18.0), (30.0, 35.0), (18.0, 35.0)], 3.0, 0xfbfbfc)
+                bar_of(mut c, 20.5, 22.0, 20.5, 33.0, 2.5, 0x8a92a5)
+                bar_of(mut c, 27.5, 22.0, 27.5, 33.0, 2.5, 0x8a92a5)
+                bar_of(mut c, 12.5, 14.5, 35.5, 14.5, 5.0, 0x59627a)
+            }
+            .Other => ()
+        }
+    }
+}
+
+/// One capital letter, or "?" for a name without any.
+priv fn first_letter(name: str) -> str {
+    for c in words(name, MOST_NAME).chars() {
+        if std.text.is_alphanumeric(c) { return std.text.from_scalar(if c >= 97u32 && c <= 122u32 { c - 32u32 } else { c }) }
+    }
+    "?"
+}
+
+/// A line with round ends.
+priv fn bar_of(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgb: u32) {
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(solid(rgb)) })
+}
+
+/// A line needs a length to be drawn.
+priv fn disc(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, rgb: u32) { bar_of(mut c, x, y, x + 0.01, y, 2.0 * r, rgb) }
+
+/// A shape with four round corners of radius `r`, whose middles are `p`. A canvas has only lines, so four go round it
+/// and one fills it.
+priv fn slab(mut c: ui.canvas.Ctx, p: [(f32, f32); 4], r: f32, rgb: u32) {
+    for i in 0..4u64 {
+        let (a, b) = (p[i], p[(i + 1) % 4])
+        bar_of(mut c, a.0, a.1, b.0, b.1, 2.0 * r, rgb)
+    }
+    let wide = std.f32.min(p[1].0 - p[0].0, p[2].0 - p[3].0)
+    let top = ui.canvas.Pt.new((p[0].0 + p[1].0) * 0.5, (p[0].1 + p[1].1) * 0.5)
+    let end = ui.canvas.Pt.new((p[2].0 + p[3].0) * 0.5, (p[2].1 + p[3].1) * 0.5)
+    c.line(top, end, ui.canvas.StrokeStyle { width: wide, ..ui.canvas.StrokeStyle.plain(solid(rgb)) })
+}

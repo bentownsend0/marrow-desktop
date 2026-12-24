@@ -15,6 +15,7 @@ You need a Mac with Apple silicon, Apple's Command Line Tools (for `make` and `p
 
 ```bash
 make vm        # build and start the virtual machine. It takes about 5 GB of disk, 30 GB at most
+make desktop   # build the wallpaper, the menu bar and the Dock, and start them. From then on they start with the desktop
 make run       # build the test program and start it on the desktop as the person, so use it only for code you trust
 make view      # open the desktop in Screen Sharing and use it with the Mac's mouse and keyboard, until Control-C
 make shot      # save a picture of the desktop to build/desktop.png
@@ -23,7 +24,7 @@ make vm-check  # check that the machine and its agent accounts are closed off as
 
 `make run APP=apps/gallery ARGS=light` (or `dark`) shows the gallery: every shared control in every state. The controls, colours and sizes are in [apps/marrow_ui](apps/marrow_ui). `make run` and `make check` copy that package beside each program, so a program only names `marrow_ui` in its `deps`.
 
-`make run APP=apps/menu_bar ARGS=light` starts the menu bar. It shows the menus of the built-in app in front, and Ctrl+F2 opens them. Nothing starts it at login yet.
+Ctrl+F2 opens the menus of the built-in app in front, and Ctrl+F3 moves the keyboard to the Dock. The Dock shows a built-in app once its program is in `/opt/marrow/bin`. None is written yet, so the Dock stays away until some app has a window.
 
 `make kernel` builds the experimental kernel and boots it in QEMU inside the virtual machine. `make isolation` and `make graphics` repeat the [isolation](docs/research/isolation.md) and [graphics](docs/research/graphics.md) tests.
 
@@ -38,4 +39,4 @@ Checking or building a program with an interface takes about 4 GB of memory, and
 - Blood's own seeded tests call the code directly for 20 seconds each. A failure prints a token, and `blood test --replay TOKEN` in `vm/control` repeats it. `make check` runs the same tests for a moment each time.
 - The live part talks to the running service for ten minutes, or for `FOR` seconds. A failure prints its seed, and `make fuzz FOR=60 SEED=77` makes the same random choices again. Timing can still change what is sent, so a failure may not come back. `make vm-check` runs it for 6 seconds.
 
-`make pictures` compares pictures of the gallery, a glass panel and the menu bar with the colours in the mockup. It also checks that a maximised window does not cover the bar, and that its menus work from the keyboard under labwc. It needs the desktop's own compositor and theme, so it is not part of `make check`. Run it after a change to [apps/marrow_ui](apps/marrow_ui), [apps/menu_bar](apps/menu_bar), [vm/blood.patch](vm/blood.patch) or the window theme.
+`make pictures` compares pictures of the gallery, a glass panel, the menu bar, the Dock and the wallpaper with the colours in the mockup. It also checks that a maximised window covers neither the bar nor the Dock, and that both work from the keyboard under labwc. It needs the desktop's own compositor and theme, so it is not part of `make check`. Run it after a change to [apps/marrow_ui](apps/marrow_ui), [apps/menu_bar](apps/menu_bar), [apps/dock](apps/dock), [apps/wallpaper](apps/wallpaper), [vm/blood.patch](vm/blood.patch) or the window theme.

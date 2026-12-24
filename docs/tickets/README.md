@@ -11,7 +11,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [003: Choose the visual direction](completed/003-choose-the-visual-direction.md) | finished |
 | [004: Add design tokens and shared controls](completed/004-add-design-tokens-and-shared-controls.md) | finished |
 | [005: Build the menu bar](completed/005-build-the-menu-bar.md) | finished |
-| [006: Build the Dock and wallpaper](006-build-the-dock-and-wallpaper.md) | 004 |
+| [006: Build the Dock and wallpaper](completed/006-build-the-dock-and-wallpaper.md) | finished |
 | [007: Build the Files browser](007-build-the-files-browser.md) | 024 |
 | [008: Build Terminal](008-build-terminal.md) | 012, 024 |
 | [009: Build Settings](009-build-settings.md) | 024 |

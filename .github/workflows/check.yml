@@ -24,6 +24,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            clang-19 lld-19 llvm-19 musl-dev qemu-system-arm make git curl ca-certificates
+            clang-19 lld-19 llvm-19 musl-dev qemu-system-arm make git curl ca-certificates \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            mesa-vulkan-drivers unzip
       - name: Check
         run: bash tools/ci.sh

@@ -1,0 +1,271 @@
+/// The open windows, as the compositor tells them (docs/adr/0010). Blood's `ui` has no list of windows, so this speaks
+/// the few Wayland messages it needs itself, on a connection of its own.
+namespace dock
+
+priv const DISPLAY: u32 = 1
+priv const REGISTRY: u32 = 2
+/// The compositor numbers its own things from here on.
+priv const THEIRS: u32 = 0xff000000
+/// Longer than any Wayland message, whose length has 16 bits.
+priv const MOST: u64 = 65536
+/// Most reads in one turn, so that a program that changes its title all the time cannot stop the Dock.
+priv const READS: u64 = 2
+/// Most bytes that may wait for a compositor that does not read. More is as good as no compositor.
+priv const MOST_OUT: u64 = 65536
+/// Most windows. Any program can open more, and the Dock must not get slow. It does not show them.
+priv const MOST_OPEN: u64 = 256
+
+/// Where the question of `caught_up` stands.
+@derive(Eq)
+pub enum Asked { No, Yes, Answered }
+
+/// One window. `app` is what its program says it is, to the letter: two apps whose names only look the same are two.
+@derive(Eq)
+pub struct Open {
+    id: u32
+    app: str = ""
+    /// Never while it is minimised, whatever the compositor says besides.
+    front: bool = false
+    /// What the compositor has said since. It counts from the moment that it says that this is all.
+    next_app: str = ""
+    next_front: bool = false
+    next_hidden: bool = false
+    /// The compositor has told all about it once.
+    known: bool = false
+    /// Grows each time a window comes to the front.
+    turn: u64 = 0
+}
+
+pub struct Windows {
+    /// In the order in which they opened.
+    open: Vec<Open> = []
+    /// Our numbers for the list and for the person's mouse and keyboard, or 0 while the compositor has not named them.
+    list: u32 = 0
+    seat: u32 = 0
+    /// Our number for the question of `caught_up`, or 0 before the first one.
+    sync: u32 = 0
+    asked: Asked = .No
+    last: u32 = REGISTRY
+    turns: u64 = 0
+    /// The window that gets the keyboard back after the Dock had it, or 0. It is 0 once that window has closed or is minimised.
+    back: u32 = 0
+    /// Something has changed since somebody last set this to `false`.
+    fresh: bool = false
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Windows.new() -> Windows {
+    let w = Windows {}
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(REGISTRY)
+    w.ask(DISPLAY, 1u32, body.view_of())   // get_registry
+    w
+}
+
+priv fn Windows.ask(mut w: Windows, to: u32, what: u32, body: [u8]) {
+    w.out.push_u32_le(to)
+    w.out.push_u32_le(((body.len() + 8).to_u32() << 16u32) | what)
+    w.out.push_bytes(body)
+}
+
+/// Takes in every whole message in `got`. `false` when one cannot be right, or the compositor reports an error.
+pub fn Windows.take(mut w: Windows) -> bool {
+    let got = std.mem.replace(mut w.got, std.bytes.Bytes.new())
+    let at: u64 = 0
+    while got.len() - at >= 8 {
+        let from = std.bytes.load_u32_le(got.view_of(), at)
+        let word = std.bytes.load_u32_le(got.view_of(), at + 4)
+        let n = (word >> 16u32).to_u64()
+        if n < 8 || n % 4 != 0 { return false }
+        if got.len() - at < n { break }
+        if !w.event(from, word & 0xffffu32, got.view_range(at + 8, at + n)) { return false }
+        at += n
+    }
+    marrow_ui.drop_front(mut got, at)
+    w.got = move got
+    true
+}
+
+priv fn Windows.event(mut w: Windows, from: u32, what: u32, body: [u8]) -> bool {
+    if from == DISPLAY {
+        // That one of our numbers is free again, which is also the last part of an answer. Or an error.
+        if what == 1u32 && w.asked is .Yes && number_at(body, 0) == .Some(w.sync) { w.asked = .Answered }
+        return what != 0u32
+    }
+    if from == REGISTRY { return what != 0u32 || w.offer(body) }
+    if from == w.list {
+        if what == 0u32 {
+            let .Some(id) = number_at(body, 0) else { return false }
+            if w.open.len() < MOST_OPEN { w.open.push(Open { id }) }
+        } else {
+            w.open = []
+            w.back = 0u32
+            w.fresh = true
+        }
+        return true
+    }
+    // Titles, screens and parents.
+    if what != 1u32 && what != 4u32 && what != 5u32 && what != 6u32 { return true }
+    if what == 6u32 && from >= THEIRS { w.ask(from, 7u32, b"") }   // It has closed, and its number is free again.
+    for i in 0..w.open.len() {
+        if w.open[i].id != from { continue }
+        match what {
+            1u32 => {
+                let .Some(app) = text_at(body, 0) else { return false }
+                w.open[i].next_app = app
+            }
+            4u32 => {
+                let (.Some(hidden), .Some(front)) = (has_state(body, 1u32), has_state(body, 2u32)) else { return false }
+                w.open[i].next_hidden = hidden
+                w.open[i].next_front = front && !hidden
+            }
+            5u32 => {
+                let o = w.open[i].clone()
+                if o.next_front && !o.front {
+                    w.turns += 1
+                    w.open[i].turn = w.turns
+                }
+                w.open[i].front = o.next_front
+                w.open[i].app = o.next_app
+                w.open[i].known = true
+                if o.next_hidden && w.back == from { w.back = 0u32 }
+                w.fresh = true
+            }
+            _ => {
+                let _ = try { w.open.remove(i)? } catch { std.NotFound { .. } => return true }
+                if w.back == from { w.back = 0u32 }
+                w.fresh = true
+            }
+        }
+        return true
+    }
+    true
+}
+
+/// Something that the compositor offers. We take the list of windows and the first seat, in the oldest version, which
+/// sends the least.
+priv fn Windows.offer(mut w: Windows, body: [u8]) -> bool {
+    let (.Some(name), .Some(kind)) = (number_at(body, 0), text_at(body, 4)) else { return false }
+    let list = kind == "zwlr_foreign_toplevel_manager_v1" && w.list == 0u32
+    if !list && (kind != "wl_seat" || w.seat != 0u32) { return true }
+    w.last += 1u32
+    if list { w.list = w.last } else { w.seat = w.last }
+    let ask = std.bytes.Bytes.new()
+    ask.push_u32_le(name)
+    push_text(mut ask, kind)
+    ask.push_u32_le(1u32)
+    ask.push_u32_le(w.last)
+    w.ask(REGISTRY, 0u32, ask.view_of())   // bind
+    true
+}
+
+/// Whether everything is heard that the compositor had said when this was first called. Whoever needs that calls it in each
+/// turn until it says so. Nothing to read would be no sign: a program that changes its title all the time prevents that.
+pub fn Windows.caught_up(mut w: Windows) -> bool {
+    if w.asked is .Answered {
+        w.asked = .No
+        return true
+    }
+    if w.asked is .No {
+        if w.sync == 0u32 {
+            w.last += 1u32
+            w.sync = w.last
+        }
+        let body = std.bytes.Bytes.new()
+        body.push_u32_le(w.sync)
+        w.ask(DISPLAY, 0u32, body.view_of())   // sync
+        w.asked = .Yes
+    }
+    false
+}
+
+/// The number of the window in front, or 0.
+pub fn Windows.front(w: Windows) -> u32 {
+    for o in w.open { if o.front { return o.id } }
+    0u32
+}
+
+pub fn Windows.bring(mut w: Windows, id: u32) {
+    if w.seat == 0u32 { return }
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(w.seat)
+    w.ask(id, 4u32, body.view_of())   // activate
+}
+
+priv fn number_at(body: [u8], at: u64) -> Option<u32> {
+    if body.len() < at + 4 { .None } else { .Some(std.bytes.load_u32_le(body, at)) }
+}
+
+/// A text has its length first, with a zero byte at its end, which counts. More bytes fill it up to a multiple of four.
+/// Two texts are the same only when their bytes are. One that is not UTF-8 becomes a zero and its bytes in hexadecimal,
+/// and no other text has a zero in it.
+priv fn text_at(body: [u8], at: u64) -> Option<str> {
+    let .Some(n) = number_at(body, at) else { return .None }
+    let n = n.to_u64()
+    if n == 0 || body.len() - at - 4 < (n + 3) / 4 * 4 || body[at + 3 + n] != 0u8 { return .None }
+    let bytes: [u8] = body[at + 4..at + 3 + n]
+    for b in bytes { if b == 0u8 { return .None } }
+    try { .Some(std.bytes.to_str(bytes)?) } catch {
+        std.Malformed { .. } => {
+            let out: str = "\0"
+            for b in bytes { out.push_hex_u64(b.to_u64(), 2) }
+            .Some(out)
+        }
+    }
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le((text.len + 1).to_u32())
+    out.push_bytes(std.bytes.of_str(text))
+    out.push_byte(0u8)
+    while out.len() % 4 != 0 { out.push_byte(0u8) }
+}
+
+/// Whether `state` is among the states of a window: 1 is minimised, 2 is activated. Their length in bytes comes first.
+priv fn has_state(body: [u8], state: u32) -> Option<bool> {
+    let .Some(n) = number_at(body, 0) else { return .None }
+    let end = n.to_u64() + 4
+    if end % 4 != 0 || body.len() < end { return .None }
+    let at: u64 = 4
+    while at < end {
+        if std.bytes.load_u32_le(body, at) == state { return .Some(true) }
+        at += 4
+    }
+    .Some(false)
+}
+
+/// The connection to the compositor.
+pub linear struct Line { fd: std.os.Fd, windows: Windows }
+
+pub fn line() -> Option<Line> needs { std.sys.Env, std.sys.Net, std.os.Libc } {
+    let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+    let path = if name.starts_with("/") { name } else { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/${name}" }
+    let fd = try { std.os.unix_connect(path)? } catch { std.os.Errno { .. } => return .None }
+    let ok = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok { return .Some(Line { fd: move fd, windows: Windows.new() }) }
+    std.sys.Net.close_quiet(move fd)
+    .None
+}
+
+pub fn Line.shut(move l: Line) needs { std.sys.Net } {
+    let Line { fd, .. } = move l
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Hears what there is now, as far as one turn allows. `false` when the connection is of no use any more.
+pub fn Line.hear(mut l: Line) -> bool needs { std.sys.Net } {
+    for _ in 0..READS {
+        let had = l.windows.got.len()
+        if !marrow_ui.hear_some(l.fd, mut l.windows.got, MOST) { return false }
+        if l.windows.got.len() == had { return true }
+        if !l.windows.take() { return false }
+    }
+    true
+}
+
+/// Says what there is to say, with the same answer.
+pub fn Line.say(mut l: Line) -> bool needs { std.sys.Net } { marrow_ui.send_some(l.fd, mut l.windows.out) && l.windows.out.len() <= MOST_OUT }

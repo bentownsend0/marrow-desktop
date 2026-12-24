@@ -1,0 +1,69 @@
+/// What the Dock shows for some windows, and what a press does. `desk` is in windows_tests.blood.
+namespace dock
+
+priv fn read(items: [App]) -> str {
+    let out: str = ""
+    for a in items { out.push("${if a.apart { "| " } else { "" }}${a.name}${if a.on { "*" } else { "" }} ") }
+    out
+}
+
+priv fn item(items: [App], name: str) -> App {
+    for a in items { if a.name == name { return a.clone() } }
+    App { id: "", name: "", art: .Other }
+}
+
+test "the fixed apps stand still, and others that run stand between them" {
+    assert read(items(fixed(), desk([]), 20)) == "Files Terminal Settings | Activity | Bin "
+    let w = desk(["org.example.text-editor", "marrow.files", "org.example.text-editor", "calculator", "marrow.activity"])
+    assert read(items(fixed(), w, 20)) == "Files* Terminal Settings Text editor* Calculator* | Activity* | Bin "
+    assert read(items([], w, 20)) == "Text editor* Files* Calculator* Activity* "
+}
+
+test "only as many others are shown as have room" {
+    assert read(items(fixed(), desk(["a", "b", "c"]), 7)) == "Files Terminal Settings A* B* | Activity | Bin "
+}
+
+test "an app without a proper name still has one, and none can look like a built-in app to the Dock" {
+    let all = items(fixed(), desk(["", "...", "own files ", "marrow.files "]), 20)
+    let keys: Vec<str> = []
+    for i in shown(all) {
+        assert i.name != "" && !keys.contains(i.key)
+        keys.push(i.key.clone())
+    }
+    assert item(all, "Other app").art == .Other
+}
+
+test "apps whose names only look the same stay two apps, and each name is one short line" {
+    let long = "x".repeat(900)
+    let ids = ["notes", "notes\u{200b}", "a\nb\u{202e}c${long}", "a\nb\u{202e}c${long}y", "marrow.files\u{200b}"]
+    let w = desk(ids)
+    let all = items(fixed(), w, 20)
+    assert all.len() == 10 && !item(all, "Files").on && item(all, "Files").program == "files"
+    let others: u64 = 0
+    for a in all {
+        let n: u64 = 0
+        for _ in a.name.chars() { n += 1 }
+        assert n > 0 && n <= 41 && !a.name.contains("\n") && !a.name.contains("\u{202e}")
+        if a.art != .Other { continue }
+        // In the order in which they opened, and a press goes to the app's own window.
+        assert a.id == ids[others] && press(a, w, 0u32) == .Bring { id: 0xff000000u32 + others.to_u32() }
+        others += 1
+    }
+    assert others == 5
+}
+
+test "a press starts an app, brings its last window, or goes to its next one" {
+    let w = desk(["marrow.files", "notes", "marrow.files", "marrow.files", "notes"])
+    let all = items(fixed(), w, 20)
+    assert press(item(all, "Terminal"), w, w.front()) == .Start { program: "terminal", arg: "" }
+    // The window that was in front last.
+    assert press(item(all, "Files"), w, w.front()) == .Bring { id: 0xff000003u32 }
+    // Round, when one is in front already.
+    assert press(item(all, "Files"), w, 0xff000003u32) == .Bring { id: 0xff000000u32 }
+    assert press(item(all, "Files"), w, 0xff000000u32) == .Bring { id: 0xff000002u32 }
+    assert press(item(all, "Notes"), w, w.front()) == .Bring { id: 0xff000001u32 }
+    // The Bin is a folder in Files, and Files decides which window shows it.
+    assert press(item(all, "Bin"), w, w.front()) == .Start { program: "files", arg: "bin" }
+    // Its last window closed while the pointer was down.
+    assert press(item(all, "Notes"), desk([]), 0u32) == .Nothing
+}

@@ -1,0 +1,12 @@
+/// The picture behind all windows.
+Package {
+    name: "wallpaper"
+    src: "."
+    entry: "wallpaper.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "marrow_ui", allow_ffi: true }
+        Dep { name: "image" }
+    ]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

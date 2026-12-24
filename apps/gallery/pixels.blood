@@ -6,16 +6,17 @@ namespace gallery
 priv const SCREEN: ui.Size = ui.Size { w: 1280.0, h: 800.0 }
 priv const PANEL: ui.Rect = ui.Rect { x: 440.0, y: 367.0, w: 400.0, h: 66.0 }
 priv const RADIUS: f32 = 23.0
+/// From one item of the Dock to the next.
+priv const STEP: u32 = 56
 
-/// What a layer over the whole screen shows: the glass panel alone, a white right half, or the wallpaper,
-/// which ticket 006 will draw on the real desktop.
+/// What a layer over the whole screen shows: the glass panel alone or a white right half.
 @derive(Copy, Eq)
-pub enum Shows { Panel, White, Wallpaper }
+pub enum Shows { Panel, White }
 
 @derive(Copy)
-pub struct Layer { look: marrow_ui.Look, shows: Shows, wall: ui.ImageId = ui.ImageId.none() }
+pub struct Layer { look: marrow_ui.Look, shows: Shows }
 
-pub fn layer(move s: Layer) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+pub fn layer(move s: Layer) -> u8 needs { ui.WindowHost, ui.WaylandHost } {
     let place = ui.WaylandOptions {
         layer: .Some(if s.shows == .Panel { .Overlay } else { .Background })
         top: .Some(0)
@@ -28,20 +29,15 @@ pub fn layer(move s: Layer) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHo
     let sh = ui.Window.open_layer(SCREEN.w, SCREEN.h, "layer", s.look.theme(), .FloatingPanel {}, place)
     defer sh.close()
     let l = s.look
-    if s.shows == .Wallpaper { s.wall = marrow_ui.wallpaper(mut sh, "/usr/local/share/marrow/wallpaper-${if l.dark { "dark" } else { "light" }}.jpg") }
-    marrow_ui.run_with(mut sh, SCREEN.w, SCREEN.h, mut s, l, { _ => ui.Menu.new<Msg>() }, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) }, { _, _, _, _ => (0u32, .None) })
+    let _ = marrow_ui.run_with(mut sh, SCREEN.w, SCREEN.h, mut s, l, { _ => ui.Menu.new<Msg>() }, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) }, { _, _, _, _ => (0u32, .None) })
+    0u8
 }
 
 priv fn draw_layer(s: Layer, mut v: ui.View<Msg>) {
-    if s.shows == .Wallpaper {
-        v.image("wallpaper", SCREEN, s.wall)
-        v.decorative()
-        return
-    }
     let at = if s.shows == .Panel { PANEL } else { ui.Rect { x: 640.0, y: 0.0, w: 640.0, h: 800.0 } }
     v.col("at", ui.Box { pad: ui.Insets { left: at.x, right: 0.0, top: at.y, bottom: 0.0 } }) { mut v =>
         if s.shows == .Panel {
-            marrow_ui.glass(mut v, s.look, "panel", ui.Size { w: at.w, h: at.h }, RADIUS, ui.ImageId.none(), true) { mut v => v.space() }
+            marrow_ui.glass(mut v, s.look, "panel", ui.Size { w: at.w, h: at.h }, RADIUS, ui.ImageId.none(), true, 16.0, marrow_ui.PAD) { mut v => v.space() }
         } else {
             let white = v.style(ui.Style { bg: .Some(marrow_ui.solid(0xffffff)) })
             v.rect("white", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: white })
@@ -75,6 +71,13 @@ pub fn check(folder: str, mockup: str) -> u8 needs { std.sys.Fs, std.sys.Stdio }
                 picture("${folder}/bar-menu-${name}.png")?, picture("${folder}/bar-pick-${name}.png")?
                 picture("${folder}/bar-back-${name}.png")?, picture("${folder}/bar-click-${name}.png")?, picture("${folder}/bar-max-${name}.png")?
             ) { wrong.push("${name} menu bar: ${w}") }
+            let bare = picture("/usr/local/share/marrow/wallpaper-${name}.jpg")?
+            for w in wallpaper(bare, picture("${folder}/dock-alone-${name}.png")?) { wrong.push("${name} wallpaper: ${w}") }
+            for w in dock(
+                l, other, picture("${folder}/dock-alone-${name}.png")?, picture("${folder}/dock-apps-${name}.png")?
+                picture("${folder}/dock-click-${name}.png")?, picture("${folder}/dock-keys-${name}.png")?
+                picture("${folder}/dock-pick-${name}.png")?, picture("${folder}/dock-back-${name}.png")?, picture("${folder}/dock-under-${name}.png")?
+            ) { wrong.push("${name} Dock: ${w}") }
             for w in words_on_glass(l, wall) { wrong.push("${name} glass: ${w}") }
         }
     } catch {
@@ -259,6 +262,61 @@ priv fn menu_bar(
     if covered > 0 { out.push("a maximised window changes ${covered} points of its strip") }
     // The bar's shadow falls on the window there.
     if at(max, 640, 50) == at(alone, 640, 50) || at(max, 640, 90) != l.win || at(max, 4, 400) != l.side { out.push("the window is not maximised below it") }
+    out
+}
+
+/// Whether the desktop shows the picture `bare`, at some points that neither the menu bar nor the Dock covers.
+priv fn wallpaper(bare: image.Image, alone: image.Image) -> Vec<str> {
+    let all = marrow_ui.under(bare, SCREEN, ui.Rect { x: 0.0, y: 0.0, w: SCREEN.w, h: SCREEN.h })
+    let odd: u32 = 0
+    for y in [100u32, 250, 400, 550, 650] {
+        for x in [20u32, 330, 640, 950, 1260] {
+            let (seen, meant) = (at(alone, x, y), at(all, x * all.w / 1280, y * all.h / 800))
+            for shift in [16u32, 8, 0] {
+                let (a, b) = ((seen >> shift) & 0xff, (meant >> shift) & 0xff)
+                // The screen shows it at another size, so a point mixes a few of the picture.
+                if std.num.max(a, b) - std.num.min(a, b) > 16 { odd += 1 }
+            }
+        }
+    }
+    if odd > 0 { ["${odd} values are not those of the picture"] } else { [] }
+}
+
+/// The Dock of pictures.sh: Files, Terminal, Settings, the gallery while it runs, then after the line Activity and the Bin.
+/// Files runs in the other look.
+priv fn dock(l: marrow_ui.Look, other: marrow_ui.Look, alone: image.Image, apps: image.Image, click: image.Image, keys: image.Image, pick: image.Image, back: image.Image, under: image.Image) -> Vec<str> {
+    let out: Vec<str> = []
+    let items: Vec<marrow_ui.DockItem> = []
+    for i in 0..6u64 { items.push(marrow_ui.DockItem { key: "${i}", name: "", art: .Other, apart: i > 3 }) }
+    let place = marrow_ui.dock_place(items, SCREEN)
+    let top = place.y.to_u32()
+    // The left edge of the first item. The next one is STEP points on.
+    let first = place.x.to_u32() + 10
+    for (i, on) in [(0u32, true), (1u32, false), (2u32, false), (3u32, true)] {
+        if (at(apps, first + i * STEP + 24, top + 61) == l.ink) != on { out.push("item ${i} is not marked right") }
+    }
+    // A maximised window ends above the strip. The shadow of the window behind it falls between these ends of the strip.
+    if at(apps, 400, 712) != l.win { out.push("the window does not reach down to it") }
+    let covered: u32 = 0
+    for y in 716..800u32 { for x in 0..1280u32 { if (x < 30 || x > 1250) && at(apps, x, y) != at(alone, x, y) { covered += 1 } } }
+    if covered > 0 { out.push("a maximised window changes ${covered} points of its strip") }
+    if at(click, 400, 600) != other.win { out.push("a click does not bring the app to the front") }
+    // The ring of the second item is 2 to 4 points from it, and its name stands on a plain ground above it.
+    let ring = (first + STEP - 3, top + 30)
+    if at(keys, ring.0, ring.1) != l.focus || at(click, ring.0, ring.1) == l.focus { out.push("the key does not bring the focus") }
+    let ground: u32 = 0
+    let ink: u32 = 0
+    for y in top - 40..top - 8 {
+        for x in first + STEP - 10..first + STEP + 58 {
+            if at(keys, x, y) == l.raise { ground += 1 }
+            if ui.tokens.contrast_ratio(at(keys, x, y), l.raise) > 7.0 { ink += 1 }
+        }
+    }
+    if ground < 500 || ink < 30 { out.push("the item with the focus shows no name") }
+    if at(pick, 400, 600) != l.win { out.push("Enter does not bring the app to the front") }
+    if at(back, 400, 600) != other.win { out.push("the app did not get the keyboard back") }
+    // The key for the look went to the gallery again, below Files, which stays above the others.
+    if at(under, 4, 400) != l.side || at(under, 640, 400) != other.win { out.push("a click in its shadow does not reach the window, or the app below another did not get the keyboard back") }
     out
 }
 

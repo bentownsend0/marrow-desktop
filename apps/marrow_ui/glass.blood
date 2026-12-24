@@ -4,9 +4,10 @@ namespace marrow_ui
 /// A glass panel. `behind` is a blurred copy of the wallpaper under it, from `backdrop`, or
 /// `ui.ImageId.none()` for the tint alone.
 /// `shadow` is for a panel that has not drawn its shadow yet in another window at the same place.
+/// `gap` and `pad` are the space between the parts in it and at its two ends.
 /// It does not cut off what stands in it, because the focus ring of a button in the bar needs its full height.
 @inline
-pub fn glass<Msg>(mut v: ui.View<Msg>, l: Look, key: str, size: ui.Size, radius: f32, behind: ui.ImageId, shadow: bool, body: |mut ui.View<Msg>| -> ()) {
+pub fn glass<Msg>(mut v: ui.View<Msg>, l: Look, key: str, size: ui.Size, radius: f32, behind: ui.ImageId, shadow: bool, gap: f32, pad: f32, body: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box {
         w: .Fixed { pt: size.w }
         h: .Fixed { pt: size.h }
@@ -25,20 +26,21 @@ pub fn glass<Msg>(mut v: ui.View<Msg>, l: Look, key: str, size: ui.Size, radius:
             border: .Some(ui.Color.from_rgb(0xffffff, l.edge_a))
             border_w: 1.0
         })
-        v.row("panel", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(PAD, 0.0), style: st }) { mut v => body(mut v) }
+        v.row("panel", ui.Box { w: .Fill, h: .Fill, align: .Center, gap, pad: ui.Insets.xy(pad, 0.0), style: st }) { mut v => body(mut v) }
     }
 }
 
 /// The wallpaper in the JPEG file `path`. If that cannot be read, it says so on standard error and gives
 /// `ui.ImageId.none()`.
-pub fn wallpaper(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
-    try {
-        let all = image.decode(std.sys.Fs.read_regular_bounded(path, 16777216)?, image.Caps.default())?
-        sh.upload_image(all.pixels, all.w.to_u64(), all.h.to_u64())
-    } catch {
+pub fn wallpaper(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } { hang(mut sh, picture(path)) }
+
+/// The picture itself, for `under`. If it cannot be read, it says so on standard error.
+pub fn picture(path: str) -> Option<image.Image> needs { std.sys.Fs, std.sys.Stdio } {
+    try { return .Some(image.decode(std.sys.Fs.read_regular_bounded(path, 16777216)?, image.Caps.default())?) } catch {
         std.sys.IoError { .. } => no_picture(path)
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => no_picture(path)
     }
+    .None
 }
 
 /// The part of the wallpaper in the JPEG file `path` that lies under `panel`, blurred and richer in
@@ -63,34 +65,47 @@ pub fn hang(mut sh: ui.Window, part: Option<image.Image>) -> ui.ImageId needs { 
     if part is .Some(p) { sh.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64()) } else { ui.ImageId.none() }
 }
 
-priv fn no_picture(path: str) -> ui.ImageId needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("cannot read the wallpaper ${path}")
-    ui.ImageId.none()
-}
+priv fn no_picture(path: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("cannot read the wallpaper ${path}") }
 
 /// The picture that `backdrop` shows, for a test that reads its colours.
 pub fn frosted(path: str, screen: ui.Size, panel: ui.Rect) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
     let bytes = std.sys.Fs.read_regular_bounded(path, 16777216)?
     let wall = image.jpeg_decode_with(bytes, image.Caps.default(), image.JpegOptions { scale: 1 })?
     // Cells of 48 points, smoothed as they grow back, are the design's blur of 24 points.
-    let cells = image.resample(wall, (screen.w / 48.0).to_u32() + 1, (screen.h / 48.0).to_u32() + 1, .Box)?
-    let soft = image.resample(cells, wall.w, wall.h, .Bicubic)?
-    let scale = wall.w.to_f32() / screen.w
-    let x = (panel.x * scale).to_u32()
-    let y = (panel.y * scale).to_u32()
-    let w = std.num.min((panel.w * scale).to_u32() + 1, wall.w - x)
-    let h = std.num.min((panel.h * scale).to_u32() + 1, wall.h - y)
+    let cell = 48.0 * shrink(wall, screen)
+    let cells = image.resample(wall, (wall.w.to_f32() / cell).to_u32() + 1, (wall.h.to_f32() / cell).to_u32() + 1, .Box)?
+    let soft = under(image.resample(cells, wall.w, wall.h, .Bicubic)?, screen, panel)
+    for i in 0..soft.pixels.len() / 4 {
+        let at = i * 4
+        let r = soft.pixels[at].to_f32()
+        let g = soft.pixels[at + 1].to_f32()
+        let b = soft.pixels[at + 2].to_f32()
+        let grey = 0.213 * r + 0.715 * g + 0.072 * b
+        let n: u64 = 0
+        for c in [r, g, b] {
+            soft.pixels[at + n] = (ui.clamp01((grey + 1.4 * (c - grey)) / 255.0) * 255.0 + 0.5).to_u8()
+            n += 1
+        }
+    }
+    soft
+}
+
+/// How many pixels of `wall` one point of the screen gets, when `wall` covers all of it.
+priv fn shrink(wall: image.Image, screen: ui.Size) -> f32 { std.f32.min(wall.w.to_f32() / screen.w, wall.h.to_f32() / screen.h) }
+
+/// The part of `wall` that lies at `at`, when it covers the screen from its middle and is cut off at two sides.
+pub fn under(wall: image.Image, screen: ui.Size, at: ui.Rect) -> image.Image {
+    let scale = shrink(wall, screen)
+    let left = (wall.w.to_f32() - screen.w * scale) * 0.5
+    let top = (wall.h.to_f32() - screen.h * scale) * 0.5
+    let x = std.num.min((left + at.x * scale).to_u32(), wall.w - 1)
+    let y = std.num.min((top + at.y * scale).to_u32(), wall.h - 1)
+    let w = std.num.min((at.w * scale).to_u32() + 1, wall.w - x)
+    let h = std.num.min((at.h * scale).to_u32() + 1, wall.h - y)
     let out: Vec<u8> = []
     for row in y..y + h {
-        for col in x..x + w {
-            let at = (row.to_u64() * wall.w.to_u64() + col.to_u64()) * 4
-            let r = soft.pixels[at].to_f32()
-            let g = soft.pixels[at + 1].to_f32()
-            let b = soft.pixels[at + 2].to_f32()
-            let grey = 0.213 * r + 0.715 * g + 0.072 * b
-            for c in [r, g, b] { out.push((ui.clamp01((grey + 1.4 * (c - grey)) / 255.0) * 255.0 + 0.5).to_u8()) }
-            out.push(255u8)
-        }
+        let from = (row.to_u64() * wall.w.to_u64() + x.to_u64()) * 4
+        for i in from..from + w.to_u64() * 4 { out.push(wall.pixels[i]) }
     }
     image.Image { w, h, pixels: out }
 }

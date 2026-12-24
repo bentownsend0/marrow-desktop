@@ -34,9 +34,7 @@ priv linear struct Peer {
 }
 
 pub linear struct Door {
-    listener: std.os.Fd
-    /// Locked while this bar runs, so that there is only one.
-    lock: std.os.Fd
+    post: marrow_ui.Post
     /// The path of the bar's own program.
     own: str
     peers: Vec<Peer> = std.Vec.new_linear<Peer>()
@@ -68,33 +66,15 @@ pub fn name_of(exe: str, own: str) -> Option<str> {
     .Some(out)
 }
 
-/// Starts to listen at `path`. It fails with `Exists` when another menu bar does already, and with `Invalid` when
-/// something else than a socket is there.
+/// Starts to listen at `path`, as `marrow_ui.listen` does.
 pub fn open_door(path: str, own: str) -> Door needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
-    let lock = std.sys.Fs.open("${path}.lock", .ReadWriteCreateNoFollow)?
-    errdefer { std.sys.Fs.close_quiet(move lock) }
-    let locked = try {
-        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
-        true
-    } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail std.sys.io(kind, path) } }
-    if !locked { fail std.sys.io(.Exists, path) }
-    // Only a bar that has stopped can have left a socket here.
-    let left = try { std.sys.Fs.stat(path)?.mode } catch { std.sys.IoError { kind, .. } => if kind is .NotFound { 0u16 } else { fail std.sys.io(kind, path) } }
-    if left != 0u16 {
-        if (left & 0xf000u16) != 0xc000u16 { fail std.sys.io(.Invalid, path) }
-        std.sys.Fs.remove(path)?
-    }
-    let listener = std.sys.Unix.listen_with_mode(path, 16i32, 0o600u32)?
-    errdefer { std.sys.Net.close_quiet(move listener) }
-    std.sys.Net.set_nonblocking(listener, true)?
-    Door { listener: move listener, lock: move lock, own: own.clone() }
+    Door { post: marrow_ui.listen(path)?, own: own.clone() }
 }
 
 pub fn Door.shut(move d: Door) needs { std.sys.Net } {
-    let Door { listener, lock, peers, .. } = move d
-    std.sys.Net.close_quiet(move listener)
+    let Door { post, peers, .. } = move d
     std.Vec.drain_with(move peers) { move p => hang_up(move p) }
-    std.sys.Net.close_quiet(move lock)
+    post.shut()
 }
 
 priv fn hang_up(move p: Peer) needs { std.sys.Net } {
@@ -136,7 +116,7 @@ pub fn Door.turn(mut d: Door, now: u64, held: bool) needs { std.sys.Fs, std.sys.
 
 /// `false` when nobody waits at the door.
 priv fn Door.let_in(mut d: Door) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
-    let fd = try { std.sys.Net.accept_nonblocking(d.listener)? } catch { std.sys.IoError { .. } => return false }
+    let fd = try { std.sys.Net.accept_nonblocking(d.post.listener)? } catch { std.sys.IoError { .. } => return false }
     let exe = marrow_ui.exe_of(fd, d.own)
     let own = exe is .Some(e) && e == d.own
     let name: Option<str> = if own { .Some("") } else if exe is .Some(e) { name_of(e, d.own) } else { .None }

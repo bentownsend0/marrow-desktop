@@ -10,6 +10,7 @@ One line per term. Use these names in code, tickets, specs and interface text.
 | Compositor | The program that puts windows on the screen and routes keyboard and pointer input. | window manager, display server |
 | Panel | A desktop surface fixed to a screen edge, such as the menu bar or the Dock. | widget, bar |
 | Menu bar | The panel at the top. It shows Marrow's logo, the front app and its menus, the network and the time. | top bar, status bar |
+| Dock | The panel at the bottom. It starts apps, shows which ones run and brings them to the front. | taskbar, launcher |
 | Front app | The app whose window has the keyboard. The menu bar shows its name and menus. | active app, focused window |
 | Built-in app | An app that ships with Marrow and is written in Blood: Files, Terminal or Settings. | system app, core app |
 | Look | The colours of the whole desktop, light or dark. Every shared control takes them from one place. | theme, skin, palette |

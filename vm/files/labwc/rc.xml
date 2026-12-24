@@ -17,5 +17,7 @@
     <default/>
     <!-- Opens the menus of the menu bar (apps/menu_bar). On release, so that holding the key asks only once. -->
     <keybind key="C-F2" onRelease="yes"><action name="Execute" command="/opt/marrow/bin/menu_bar open"/></keybind>
+    <!-- Gives the keyboard to the Dock (apps/dock). -->
+    <keybind key="C-F3" onRelease="yes"><action name="Execute" command="/opt/marrow/bin/dock keys"/></keybind>
   </keyboard>
 </labwc_config>

@@ -1,0 +1,12 @@
+# A part of the desktop that is always there. `make desktop` builds these programs.
+[Unit]
+Description=Marrow %i
+PartOf=marrow-session.target
+ConditionPathExists=/opt/marrow/bin/%i
+# Without the compositor each one stops at once, so never give up.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/marrow/bin/%i
+Restart=always
+RestartSec=1

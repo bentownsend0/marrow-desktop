@@ -140,6 +140,8 @@ fi
 install -m 755 files/marrow-run files/on-desktop /usr/local/bin/
 install -D -m 755 files/marrow-desktop /usr/local/libexec/marrow-desktop
 install -D -m 644 -t /etc/marrow/labwc files/labwc/*
+install -m 644 files/session/* /etc/systemd/user/
+on-desktop systemctl --user daemon-reload 2>/dev/null || true   # the person may not be there yet
 install -m 644 files/fonts.conf /etc/fonts/local.conf
 install -D -m 644 -t /usr/local/share/marrow wallpaper-*.jpg
 files/window-theme /usr/local/share/themes
@@ -147,7 +149,7 @@ install -m 644 files/marrow-desktop.service /etc/systemd/system/
 systemctl daemon-reload; systemctl mask -q --now getty@tty1.service
 systemctl enable -q marrow-desktop.service
 # A restart closes every open program, so only do it when something changed.
-desktop=$(cat files/labwc/* files/window-theme files/fonts.conf files/marrow-desktop files/marrow-desktop.service /usr/local/bin/labwc /var/lib/marrow/packages | sha256sum)
+desktop=$(cat files/labwc/* files/session/* files/window-theme files/fonts.conf files/marrow-desktop files/marrow-desktop.service /usr/local/bin/labwc /var/lib/marrow/packages | sha256sum)
 if [ "$(cat /var/lib/marrow/desktop 2>/dev/null)" != "$desktop" ]; then
   systemctl restart marrow-desktop.service; echo "$desktop" > /var/lib/marrow/desktop
 else systemctl start marrow-desktop.service; fi

@@ -1,0 +1,368 @@
+/// The Dock at the bottom of the screen. `dock dark` is dark, and `dock keys` gives the keyboard to the Dock that runs,
+/// for the key in vm/files/labwc/rc.xml.
+///
+/// Like the menu bar it has two panels, because a panel cannot begin to take the keyboard later. The second one lies
+/// over the whole screen and shows the same Dock while the person chooses with the keyboard.
+namespace dock
+
+/// The strip that no window covers.
+priv const STRIP: i32 = 84
+/// The names and the shadow end here.
+priv const DEEP: f32 = 128.0
+priv const SECOND: u64 = 1000000000
+/// As many as can wait (`marrow_ui.listen`), and one more.
+priv const ASKS: u64 = 17
+
+@derive(Eq)
+pub enum Msg {
+    Dock { does: marrow_ui.Dock }
+    /// Escape, or a press beside the Dock.
+    Leave
+    /// Something in the state is new.
+    Fresh
+    /// The other panel's turn, or a new background.
+    Swap
+}
+
+pub struct State {
+    look: marrow_ui.Look
+    /// Whether this is the panel with the keyboard, over the whole screen.
+    over: bool = false
+    /// The person wants the keyboard in the Dock.
+    keys: bool = false
+    /// This is the Dock below the one with the keyboard. The pointer may still lie on it, but only one of the two shows a name.
+    mute: bool = false
+    /// The item with the keyboard, or "".
+    at: str = ""
+    /// The item that gets the keyboard first, or "" for the first one.
+    want: str = ""
+    apps: Vec<App> = []
+    items: Vec<marrow_ui.DockItem> = []
+    /// The item that was pressed.
+    picked: Option<str> = .None
+    behind: ui.ImageId = ui.ImageId.none()
+    wide: f32 = 0.0
+    /// Where the Dock was when `behind` was made, and how wide the screen.
+    cut: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    made: f32 = 0.0
+}
+
+/// What the Dock knows about the rest of the session.
+pub linear struct World {
+    line: Line
+    post: marrow_ui.Post
+    /// The folder of the Dock's program, where the other built-in apps are.
+    folder: str
+    fixed: Vec<App> = []
+    /// When `fixed` was last looked at.
+    looked: u64 = 0
+    /// The panel with the keyboard was there, and the window that had the keyboard does not have it back yet.
+    owes: bool = false
+}
+
+pub fn World.shut(move w: World) needs { std.sys.Net } {
+    let World { line, post, .. } = move w
+    line.shut()
+    post.shut()
+}
+
+pub fn menus(_s: State) -> ui.Menu<Msg> { ui.Menu.new<Msg>() }
+pub fn settle(mut s: State, scene: ui.Scene<Msg>) { s.wide = scene.draft.vw }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let size = ui.Size { w: v.width(), h: v.height() }
+    v.stack("all", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        if s.over {
+            v.key(.Escape, ui.Mods {}, .Leave)
+            v.rect("beside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.0)) }) })
+            v.on_click(.Leave)
+            v.decorative()
+        }
+        // The Dock below this one has the shadow already.
+        marrow_ui.dock(mut v, s.look, "dock", size, s.items, s.at, s.behind, !s.over, !s.mute, { move does => .Dock { does } })
+    }
+}
+
+priv fn dock_id() -> ui.Id { ui.Id.root().child("all").child("dock") }
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    match msg {
+        .Dock { does } => match does {
+            // A press gives an item the focus too, but the panel without the keyboard shows none.
+            .At { key } => if s.over && key != s.at {
+                s.at = key.clone()
+                cmds.focus(marrow_ui.dock_item(dock_id(), key))
+            }
+            .Pick { key } => {
+                s.picked = .Some(key.clone())
+                s.keys = false
+            }
+        }
+        .Leave => s.keys = false
+        .Fresh => ()
+        .Swap => cmds.quit()
+    }
+    (s.look, move cmds)
+}
+
+/// What the running panel must do next. `fresh` says that the state has changed.
+priv fn next(s: State, fresh: bool) -> Option<Msg> {
+    if s.over != (s.keys && s.items.len() > 0) || s.wide != s.made || marrow_ui.dock_width(s.items) != s.cut.w { return .Some(.Swap) }
+    if s.over {
+        let first = s.items[0].key.clone()
+        for i in s.items {
+            if i.key == s.at { return if fresh { .Some(.Fresh) } else { .None } }
+            if i.key == s.want { first = i.key.clone() }
+        }
+        return .Some(.Dock { does: .At { key: first } })
+    }
+    if fresh { .Some(.Fresh) } else { .None }
+}
+
+/// Looks at everything outside the Dock that it shows, and does what was picked. `.None` when the compositor has gone.
+priv fn look_round(mut s: State, mut w: World) -> Option<bool> needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    // The Dock that has the keyboard already, or still has something to do, does not take it again: that would undo Escape.
+    // This comes first, so that what waits now does not count later.
+    let busy = s.over || w.owes || s.picked is .Some(_)
+    if asked(w.post.listener) && !busy { s.keys = true }
+    if !w.line.hear() { return .None }
+    if s.over {
+        // The compositor still says which window is in front while the Dock has the keyboard.
+        w.line.windows.back = w.line.windows.front()
+        w.owes = true
+    } else if (w.owes || s.picked is .Some(_)) && w.line.windows.caught_up() {
+        // Only now, or a press could go to a window that has closed.
+        // The panel with the keyboard has gone, and the compositor has given the keyboard to the window on top. That is
+        // another one when a window stays above the others.
+        let front = if w.line.windows.back != 0u32 { w.line.windows.back } else { w.line.windows.front() }
+        if w.line.windows.back != 0u32 { w.line.windows.bring(front) }
+        w.line.windows.back = 0u32
+        settled(mut s, mut w, front)
+    }
+    if !w.line.say() { return .None }
+    let now = std.sys.Clock.now()
+    let due = w.looked == 0 || now - w.looked >= SECOND
+    if due {
+        w.looked = now
+        w.fixed = installed(w.folder)
+    }
+    if s.items.len() == 0 { s.keys = false }
+    if !due && !w.line.windows.fresh && s.wide == s.made { return .Some(false) }
+    w.line.windows.fresh = false
+    let apps = items(w.fixed, w.line.windows, marrow_ui.dock_most(s.wide - 16.0))
+    if apps == s.apps { return .Some(false) }
+    s.items = shown(apps)
+    s.apps = move apps
+    .Some(true)
+}
+
+/// Does what was picked, if anything was, and then the Dock is free again.
+priv fn settled(mut s: State, mut w: World, front: u32) needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    if s.picked is .Some(key) {
+        pick(s, mut w, key, front)
+        // To start an app takes a while. The key pressed in that time does not count either.
+        let _ = asked(w.post.listener)
+    }
+    s.picked = .None
+    w.owes = false
+}
+
+/// Does what a press on the item `key` does.
+priv fn pick(s: State, mut w: World, key: str, front: u32) needs { std.sys.Process, std.sys.Stdio } {
+    for a in s.apps {
+        if key_of(a) != key { continue }
+        match press(a, w.line.windows, front) {
+            .Nothing => ()
+            .Bring { id } => w.line.windows.bring(id)
+            .Start { program, arg } => start(w.folder, program, arg)
+        }
+    }
+}
+
+/// Whether someone asks for the keyboard. Whoever connects does. There is nothing else to say, so nothing is read. Only a
+/// few at a time, or a program that asks all the time would stop the Dock.
+priv fn asked(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let any = false
+    for _ in 0..ASKS {
+        if !called(listener) { break }
+        any = true
+    }
+    any
+}
+
+priv fn called(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let fd = try { std.sys.Net.accept_nonblocking(listener)? } catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// One turn of a panel. `there` becomes `false` when the compositor has gone.
+priv fn turn_of(mut s: State, mut w: World, mut there: bool) -> Option<Msg> needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if look_round(mut s, mut w) is .Some(fresh) { return next(s, fresh) }
+    there = false
+    .Some(.Swap)
+}
+
+/// The panel at the bottom, until it is the turn of the other. `false` when it or the compositor has gone.
+priv fn panel(mut low: ui.Window, mut s: State, mut w: World) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let (wide, look) = (s.wide, s.look)
+    let there = true
+    let own = marrow_ui.run_with(mut low, wide, DEEP, mut s, look, menus, settle, draw, on) { mut s, _, _, _ => (0u32, turn_of(mut s, mut w, mut there)) }
+    there && own
+}
+
+/// The panel with the keyboard. `false` when one of the two panels or the compositor has gone. The one below shows `below`,
+/// and is `late` until it does.
+priv fn panel_over(mut over: ui.Window, mut low: ui.Window, mut unseen: ui.Scene<Msg>, mut below: State, mut late: bool, mut s: State, mut w: World, h: f32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let (wide, look) = (s.wide, s.look)
+    let there = true
+    let own = marrow_ui.run_with(mut over, wide, h, mut s, look, menus, settle, draw, on) { mut s, _, _, _ =>
+        let msg = turn_of(mut s, mut w, mut there)
+        if late {
+            if still(mut low, mut below) is .Some(done) { late = !done } else { there = false }
+        } else if !lives(mut low, mut unseen, mut below) { there = false }
+        (0u32, if there { move msg } else { .Some(.Swap) })
+    }
+    there && own
+}
+
+/// Whether the panel at the bottom is still there while nothing is drawn in it. Of the rest that it hears only a new width
+/// matters then.
+priv fn lives(mut low: ui.Window, mut unseen: ui.Scene<Msg>, mut below: State) -> bool needs { ui.WindowHost } {
+    let events = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let n = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
+        low.poll_window(0u64, mut into, mut unseen, ui.OutlineText {})
+    }
+    for i in 0..n {
+        let ev = events.get(i)
+        if ev.kind == ui.engine.EV_QUIT { return false }
+        // In sixteenths of a point.
+        if ev.kind == ui.engine.EV_RESIZE { below.wide = ev.a.to_f32() / 16.0 }
+    }
+    true
+}
+
+/// Shows the Dock in the panel at the bottom as it is now, without a name that the pointer had called up. `false` when that
+/// did not happen: Blood leaves a frame out when the compositor has not shown the one before. `.None` when the panel has gone.
+priv fn still(mut low: ui.Window, mut s: State) -> Option<bool> needs { ui.WindowHost } {
+    let (wide, look) = (s.wide, s.look)
+    let last = false
+    // The second turn hears that the frame before has been shown at last, and draws again.
+    let own = marrow_ui.run_with(mut low, wide, DEEP, mut s, look, menus, settle, draw, on) { mut _s, _, _, _ =>
+        let msg: Option<Msg> = if last { .Some(.Swap) } else { .None }
+        last = true
+        (0u32, msg)
+    }
+    if own { .Some(low.last_gpu_us > 0) } else { .None }
+}
+
+priv fn show(mut w: World, l: marrow_ui.Look) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Process, ui.WindowHost, ui.WaylandHost } {
+    let strip = ui.WaylandOptions { bottom: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: STRIP, only_zone: true, keyboard: .None }
+    let low = ui.Window.open_layer(1280.0, DEEP, "Dock", l.theme(), .FloatingPanel {}, strip)
+    defer low.close()
+    let whole = ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(0), right: .Some(0), bottom: .Some(0), left: .Some(0), exclusive_zone: -1, keyboard: .Exclusive }
+    let s = State { look: l }
+    let all = marrow_ui.screen(low, 0.0)
+    s.wide = all.w
+    let blur = blur_of(all, l)
+    loop {
+        if s.wide != s.made {
+            all = marrow_ui.screen(low, s.wide)
+            s.wide = all.w
+            blur = blur_of(all, l)
+        }
+        let old = cut(mut low, mut s, blur, all)
+        low.release_image(old)
+        if !panel(mut low, mut s, mut w) { return 1u8 }
+        if !s.keys || s.items.len() == 0 { continue }
+        let below = s.clone()
+        below.mute = true
+        // It may still show the name of the item under the pointer.
+        let late = true
+        let lives = true
+        let unseen = ui.Scene.new<Msg>(1.0, 1.0)
+        let over = ui.Window.open_layer(all.w, all.h, "Dock keys", l.theme(), .FloatingPanel {}, whole)
+        s.over = true
+        s.behind = ui.ImageId.none()
+        while lives && s.keys && s.items.len() > 0 && s.wide == all.w {
+            if marrow_ui.dock_width(s.items) != below.cut.w {
+                // The Dock below must not look out from behind this one.
+                below.items = s.items.clone()
+                let old = cut(mut low, mut below, blur, all)
+                low.release_image(old)
+                late = true
+            }
+            let old = cut(mut over, mut s, blur, all)
+            over.release_image(old)
+            // A new panel has no focus yet.
+            s.want = s.at
+            s.at = ""
+            lives = panel_over(mut over, mut low, mut unseen, mut below, mut late, mut s, mut w, all.h)
+        }
+        over.close()
+        // The session starts the Dock again.
+        if !lives { return 1u8 }
+        s.over = false
+        s.keys = false
+        s.at = ""
+        s.want = ""
+        s.behind = below.behind
+        // The panel below may have got a new width meanwhile, which the other one did not hear of.
+        s.wide = below.wide
+    }
+}
+
+/// The blurred wallpaper behind the Dock, over the whole width of the screen, because the Dock grows with its items.
+priv fn blur_of(all: ui.Size, l: marrow_ui.Look) -> Option<image.Image> needs { std.sys.Fs, std.sys.Stdio } {
+    let at = ui.Rect { x: 0.0, y: all.h - marrow_ui.DOCK_OFF - marrow_ui.DOCK_HIGH, w: all.w, h: marrow_ui.DOCK_HIGH }
+    marrow_ui.blurred("/usr/local/share/marrow/wallpaper-${if l.dark { "dark" } else { "light" }}.jpg", all, at)
+}
+
+/// Gives the Dock in `sh` its part of `blur`, and gives back the one before.
+priv fn cut(mut sh: ui.Window, mut s: State, blur: Option<image.Image>, all: ui.Size) -> ui.ImageId needs { ui.WindowHost } {
+    s.made = all.w
+    s.cut = marrow_ui.dock_place(s.items, all)
+    let old = s.behind
+    let row = ui.Size { w: all.w, h: marrow_ui.DOCK_HIGH }
+    s.behind = if s.items.len() > 0 && blur is .Some(b) { marrow_ui.hang(mut sh, .Some(marrow_ui.under(b, row, ui.Rect { y: 0.0, ..s.cut }))) } else { ui.ImageId.none() }
+    old
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 { args[0] } else { "light" }
+        let .Some(path) = marrow_ui.own_path("marrow-dock") else {
+            std.sys.Stdio.eprintln("XDG_RUNTIME_DIR is not set")
+            return 1u8
+        }
+        if mode == "keys" {
+            // It must not wait for a Dock that is busy: the key can start this again and again.
+            try { std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?) } catch {
+                std.os.Errno { .. } => {
+                    std.sys.Stdio.eprintln("the Dock does not run, or does not answer")
+                    return 1u8
+                }
+            }
+            return 0u8
+        }
+        try {
+            let folder = marrow_ui.folder_of(std.sys.Fs.read_link("/proc/self/exe")?).clone()
+            let post = marrow_ui.listen(path)?
+            let .Some(line) = line() else {
+                post.shut()
+                std.sys.Stdio.eprintln("cannot reach the compositor")
+                return 1u8
+            }
+            let w = World { line: move line, post: move post, folder }
+            defer { w.shut() }
+            show(mut w, if mode == "dark" { marrow_ui.DARK } else { marrow_ui.LIGHT })
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln(if kind is .Exists { "a Dock runs already" } else { "cannot listen at ${path}" })
+                1u8
+            }
+        }
+    }
+}

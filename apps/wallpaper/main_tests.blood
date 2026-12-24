@@ -1,0 +1,20 @@
+/// The picture covers the whole screen. No screen is needed.
+namespace wallpaper
+
+priv fn at(s: State, name: str) -> Option<ui.Rect> {
+    let scene = ui.Scene.open<Msg>(16, s.size.w, s.size.h)
+    let sh = ui.Window.headless(s.look.theme())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.rect_of(ui.Id.root().child("all").child(name))
+}
+
+test "the picture and the colour behind it cover the screen, and a picture for another size is not shown" {
+    let screen = ui.Size { w: 1366.0, h: 768.0 }
+    let whole = ui.Rect { x: 0.0, y: 0.0, w: screen.w, h: screen.h }
+    let s = State { look: marrow_ui.LIGHT, shown: ui.ImageId { raw: 1u32 }, size: screen, made: screen }
+    assert at(s, "plain") == .Some(whole)
+    assert at(s, "picture") == .Some(whole)
+    s.made = ui.Size { w: 1280.0, h: 800.0 }
+    assert at(s, "plain") == .Some(whole)
+    assert at(s, "picture") is .None
+}

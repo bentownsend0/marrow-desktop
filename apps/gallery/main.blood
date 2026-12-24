@@ -9,7 +9,6 @@ pub const H: f32 = 700.0
 /// The glass panels lie on a small desktop inside the window.
 priv const DESKTOP: ui.Size = ui.Size { w: 300.0, h: 188.0 }
 priv const BAR: ui.Rect = ui.Rect { x: 10.0, y: 8.0, w: 280.0, h: 34.0 }
-priv const DOCK: ui.Rect = ui.Rect { x: 60.0, y: 112.0, w: 180.0, h: 66.0 }
 
 @derive(Eq)
 pub enum Msg {
@@ -26,6 +25,8 @@ pub enum Msg {
     Agent { menu: marrow_ui.Menu, back: ui.Id }
     Titles { menu: marrow_ui.Menu, back: ui.Id }
     Lane
+    /// `dock` is the control, which gives the focus to one of its items.
+    Dock { does: marrow_ui.Dock, dock: ui.Id }
     Type { text: str }
     Name { text: str }
     Rename { text: str }
@@ -52,6 +53,8 @@ pub struct State {
     rename: str = "Garden plan.pdf"
     /// The agent lane would be open.
     lane: bool = false
+    /// The item of the Dock with the focus, or "".
+    dock: str = ""
     light_wall: Wall = Wall {}
     dark_wall: Wall = Wall {}
 }
@@ -94,6 +97,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
             }
         }
         .Lane => s.lane = !s.lane
+        .Dock { does, dock } => match does {
+            .At { key } => {
+                // The item that gets the focus says so again.
+                if s.dock != key { cmds.focus(marrow_ui.dock_item(dock, key)) }
+                s.dock = key.clone()
+            }
+            .Pick { key } => s.pressed = key.clone()
+        }
         .Type { text } => s.task = text.clone()
         .Name { text } => s.name = text.clone()
         .Rename { text } => s.rename = text.clone()
@@ -269,7 +280,7 @@ priv fn three(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
         v.image("wall", DESKTOP, wall.all)
         v.decorative()
         v.col("bar", ui.Box { pad: ui.Insets { left: BAR.x, right: 0.0, top: BAR.y, bottom: 0.0 } }) { mut v =>
-            marrow_ui.glass(mut v, l, "panel", ui.Size { w: BAR.w, h: BAR.h }, BAR.h * 0.5, wall.bar, true) { mut v =>
+            marrow_ui.glass(mut v, l, "panel", ui.Size { w: BAR.w, h: BAR.h }, BAR.h * 0.5, wall.bar, true, 16.0, marrow_ui.PAD) { mut v =>
                 marrow_ui.strong(mut v, l, "app", "Files")
                 v.space()
                 v.row("agent", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
@@ -278,11 +289,8 @@ priv fn three(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
                 }
             }
         }
-        v.col("dock", ui.Box { pad: ui.Insets { left: DOCK.x, right: 0.0, top: DOCK.y, bottom: 0.0 } }) { mut v =>
-            marrow_ui.glass(mut v, l, "panel", ui.Size { w: DOCK.w, h: DOCK.h }, 23.0, wall.dock, true) { mut v =>
-                marrow_ui.label(mut v, l, "name", "Dock")
-            }
-        }
+        let dock = v.scope_id().child("dock")
+        marrow_ui.dock(mut v, l, "dock", DESKTOP, dock_items(), s.dock, wall.dock, true, true, { move does => .Dock { does, dock } })
     }
 
     marrow_ui.heading(mut v, l, "titles", "Menu titles")
@@ -294,12 +302,21 @@ priv fn three(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
     }
 }
 
+priv fn dock_items() -> Vec<marrow_ui.DockItem> {
+    [
+        marrow_ui.DockItem { key: "Files", name: "Files", art: .Files, on: true }
+        marrow_ui.DockItem { key: "Terminal", name: "Terminal", art: .Terminal }
+        marrow_ui.DockItem { key: "Notes", name: "Notes", art: .Other, on: true }
+        marrow_ui.DockItem { key: "Bin", name: "Bin", art: .Bin, apart: true }
+    ]
+}
+
 priv fn wall(mut sh: ui.Window, name: str) -> Wall needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     let path = "/usr/local/share/marrow/wallpaper-${name}.jpg"
     Wall {
         all: marrow_ui.wallpaper(mut sh, path)
         bar: marrow_ui.backdrop(mut sh, path, DESKTOP, BAR)
-        dock: marrow_ui.backdrop(mut sh, path, DESKTOP, DOCK)
+        dock: marrow_ui.backdrop(mut sh, path, DESKTOP, marrow_ui.dock_place(dock_items(), DESKTOP))
     }
 }
 
@@ -308,9 +325,9 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let mode = if args.len() > 0 { args[0] } else { "light" }
         if mode == "check" && args.len() == 3 { return check(args[1], args[2]) }
-        if mode == "white" || mode == "panel" || mode == "wallpaper" {
+        if mode == "white" || mode == "panel" {
             let dark = args.len() > 1 && args[1] == "dark"
-            let shows: Shows = if mode == "panel" { .Panel } else if mode == "white" { .White } else { .Wallpaper }
+            let shows: Shows = if mode == "panel" { .Panel } else { .White }
             return layer(Layer { look: if dark { marrow_ui.DARK } else { marrow_ui.LIGHT }, shows })
         }
         let s = State { dark: mode == "dark" }

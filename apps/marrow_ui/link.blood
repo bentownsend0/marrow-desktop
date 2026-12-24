@@ -13,8 +13,42 @@ pub enum Says { Back, Front, Open }
 pub struct Told { says: Says, serial: u32, nodes: Vec<ui.MenuNode> }
 
 /// Where the menu bar listens. Only the person's own programs can open this folder.
-pub fn bar_path() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) && dir.starts_with("/") { .Some("${dir}/marrow-menu-bar") } else { .None }
+pub fn bar_path() -> Option<str> needs { std.sys.Env } { own_path("marrow-menu-bar") }
+
+/// Where a program of the person's session listens.
+pub fn own_path(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) && dir.starts_with("/") { .Some("${dir}/${name}") } else { .None }
+}
+
+/// A socket on which one program of the session listens. The lock is held while it runs, so that there is only one.
+pub linear struct Post { listener: std.os.Fd, lock: std.os.Fd }
+
+/// Starts to listen at `path`. It fails with `Exists` when another program does already, and with `Invalid` when
+/// something else than a socket is there.
+pub fn listen(path: str) -> Post needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("${path}.lock", .ReadWriteCreateNoFollow)?
+    errdefer { std.sys.Fs.close_quiet(move lock) }
+    let locked = try {
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+        true
+    } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail std.sys.io(kind, path) } }
+    if !locked { fail std.sys.io(.Exists, path) }
+    // Only a program that has stopped can have left a socket here.
+    let left = try { std.sys.Fs.stat(path)?.mode } catch { std.sys.IoError { kind, .. } => if kind is .NotFound { 0u16 } else { fail std.sys.io(kind, path) } }
+    if left != 0u16 {
+        if (left & 0xf000u16) != 0xc000u16 { fail std.sys.io(.Invalid, path) }
+        std.sys.Fs.remove(path)?
+    }
+    let listener = std.sys.Unix.listen_with_mode(path, 16i32, 0o600u32)?
+    errdefer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener, true)?
+    Post { listener: move listener, lock: move lock }
+}
+
+pub fn Post.shut(move p: Post) needs { std.sys.Net } {
+    let Post { listener, lock } = move p
+    std.sys.Net.close_quiet(move listener)
+    std.sys.Net.close_quiet(move lock)
 }
 
 /// A connection to the menu bar, if it runs and has room for one more now. Another program that listens in its
@@ -92,7 +126,8 @@ pub fn pick(serial: u32, id: u32) -> std.bytes.Bytes {
     out
 }
 
-priv fn drop_front(mut b: std.bytes.Bytes, n: u64) {
+/// Takes the first `n` bytes away.
+pub fn drop_front(mut b: std.bytes.Bytes, n: u64) {
     let left = b.len() - n
     b.copy_within(0, n, left)
     b.truncate(left)

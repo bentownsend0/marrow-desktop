@@ -18,5 +18,5 @@ People need to start apps and switch between them.
 
 ## Done when
 
-- [ ] Running apps are marked with more than colour.
-- [ ] The Dock works from the keyboard and names each icon.
+- [x] Running apps are marked with more than colour.
+- [x] The Dock works from the keyboard and names each icon.

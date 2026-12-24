@@ -108,7 +108,7 @@ priv fn ring(d: Desk) -> str {
 }
 
 /// The order of the Tab key: down each column, from left to right. Buttons that are off are not in it.
-priv const STOPS: [str; 22] = [
+priv const STOPS: [str; 26] = [
     "Places, button, Home"
     "Review, button"
     "Start, button"
@@ -128,6 +128,10 @@ priv const STOPS: [str; 22] = [
     "Review, button"
     "1 agent, button"
     "Stop, button"
+    "Files, button, Running"
+    "Terminal, button"
+    "Notes, button, Running"
+    "Bin, button"
     "File, button"
     "View, button"
     "Agent, button"

@@ -1,0 +1,40 @@
+/// Where the Dock lies, how much it holds, and the part of the wallpaper behind it.
+namespace marrow_ui
+
+priv fn some_items(n: u64, last_apart: bool) -> Vec<DockItem> {
+    let out: Vec<DockItem> = []
+    for i in 0..n { out.push(DockItem { key: "${i}", name: "App ${i}", art: .Other, apart: last_apart && i + 1 == n }) }
+    out
+}
+
+test "the Dock is as wide as its items, and lies in the middle on a whole point" {
+    assert dock_width(some_items(0, false)) == 0.0
+    assert dock_width(some_items(1, false)) == 68.0
+    let one = dock_width(some_items(3, false))
+    assert dock_width(some_items(4, false)) - one == ART + GAP
+    assert dock_width(some_items(3, true)) - one == APART
+    for w in [1280.0f32, 1281.0, 1366.0] {
+        let at = dock_place(some_items(4, true), ui.Size { w, h: 800.0 })
+        assert at.x == std.f32.floor(at.x)
+        assert std.f32.abs(w - at.w - 2.0 * at.x) < 2.0
+        assert at.y + at.h == 800.0 - DOCK_OFF
+    }
+}
+
+test "as many items as have room fit, with the line between them" {
+    for w in [0.0f32, 60.0, 83.0, 400.0, 1264.0] {
+        let n = dock_most(w)
+        assert n == 0 || dock_width(some_items(n, n > 1)) <= w
+        assert dock_width(some_items(n + 2, true)) > w
+    }
+}
+
+test "the part of a wallpaper is cut from the right place, also when the wallpaper is cut off at two sides" {
+    // 8 by 4 pixels, each with its place in it, on a screen of 4 by 4 points: 2 pixels are cut off left and right.
+    let pixels: Vec<u8> = []
+    for y in 0..4u32 { for x in 0..8u32 { for part in [x, y, 0u32, 255u32] { pixels.push(part.to_u8()) } } }
+    let part = under(image.Image { w: 8, h: 4, pixels }, ui.Size { w: 4.0, h: 4.0 }, ui.Rect { x: 1.0, y: 2.0, w: 2.0, h: 1.0 })
+    assert part.pixels[0] == 3u8
+    assert part.pixels[1] == 2u8
+    assert part.pixels.len() == part.w.to_u64() * part.h.to_u64() * 4
+}

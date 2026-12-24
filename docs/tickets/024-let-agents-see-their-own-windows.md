@@ -13,6 +13,7 @@ Agents need to see what they are working on, and nothing else.
 - Connect the shared window code from ticket 004 to the control service, over a socket in the person's session that agent accounts cannot open.
 - Have each window send its title, its screen tree, a screenshot it draws itself and the file or folder it shows. Leave screenshots off if drawing them does not work.
 - Let the control service open a window for an agent, and keep a record of whose it is.
+- Decide what the Dock shows for a window that was opened for an agent. Today it believes what a window says about itself ([0010](../adr/0010-the-dock-learns-about-windows-from-the-compositor.md)).
 - Offer both to agents as `screen.read` and `screen.shot`.
 
 ## Done when

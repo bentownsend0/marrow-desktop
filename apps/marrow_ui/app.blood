@@ -20,9 +20,11 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> (Look, ui.Cmds<Msg>) from { on },
 ) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    if !sh.is_open() { return 2u8 }
     let link = Link {}
     defer { hang_up(move link) }
-    run_with(mut sh, w, h, mut state, look, menus, settle, draw, on) { mut _s, menu, turn, front => (share(mut link, menu, turn, front), .None) }
+    let _ = run_with(mut sh, w, h, mut state, look, menus, settle, draw, on) { mut _s, menu, turn, front => (share(mut link, menu, turn, front), .None) }
+    0u8
 }
 
 /// What the line `id` of the menus does. The bar can send the number of one that is off, or of none.
@@ -32,6 +34,9 @@ priv fn act_of<Msg>(mut menu: ui.Menu<Msg>, id: u32) -> Option<Msg> { if menu.is
 /// 60 times a second, with the menus, a number that is new each time they may have changed, and whether the
 /// window has the keyboard. It gives the line of the menus that the person picked, or 0, and a message. One of them
 /// goes to `on`, the line first.
+///
+/// `true` when `on` ended it. `false` when the window was closed from outside or the compositor has gone: `is_open` still
+/// says yes then, but nothing shows the panel any more.
 ///
 /// This is `ui.Window.run_with` plus `settle`, the look and `poll`, which its closures cannot do.
 pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
@@ -45,8 +50,8 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> (Look, ui.Cmds<Msg>) from { on },
     poll: |mut S, ui.Menu<Msg>, u64, bool| -> (u32, Option<Msg>),
-) -> u8 needs { ui.WindowHost } {
-    if !sh.is_open() { return 2u8 }
+) -> bool needs { ui.WindowHost } {
+    if !sh.is_open() { return false }
     let scene = ui.Scene.new<Msg>(w, h)
     let look = look
     wear(mut sh, mut scene, look)
@@ -81,7 +86,7 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
             if next != look { wear(mut sh, mut scene, next) }
             look = next
             scene.invalidate()
-            if scene.quit { return 0u8 }
+            if scene.quit { return true }
         }
 
         let n = {
@@ -114,7 +119,8 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
                     }
                 }
             }
-            if !route.alive() || scene.quit { return 0u8 }
+            if scene.quit { return true }
+            if !route.alive() { return false }
         }
     }
 }
@@ -157,6 +163,21 @@ pub fn give<S: std.Storable, Msg: std.Clone + std.Storable>(
 priv fn wear<Msg>(mut sh: ui.Window, mut scene: ui.Scene<Msg>, l: Look) needs { ui.WindowHost } {
     let _ = sh.set_theme(l.theme())
     scene.prefer(if l.still { .Instant } else { .Full })
+}
+
+/// The size of the screen that shows a panel. The compositor has made the panel `wide`, from one side of the screen to the
+/// other, or 0 when that is not known yet.
+pub fn screen(sh: ui.Window, wide: f32) -> ui.Size needs { ui.WindowHost } {
+    if sh.window_display() is .Some(m) {
+        let frame = std.simd.f32x4.to_array(m.frame)
+        turned(ui.Size { w: frame[2], h: frame[3] }, wide)
+    } else { turned(ui.Size { w: 1280.0, h: 800.0 }, wide) }
+}
+
+/// Blood tells the size of a screen as if nobody had turned it, so only the panel's width says that it lies on its side.
+priv fn turned(flat: ui.Size, wide: f32) -> ui.Size {
+    if wide == 0.0 { return flat }
+    ui.Size { w: wide, h: if wide == flat.h { flat.w } else { flat.h } }
 }
 
 /// The background of a window, with the line under its title bar. labwc rounds the top corners, and

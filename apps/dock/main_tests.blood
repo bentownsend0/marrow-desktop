@@ -1,0 +1,235 @@
+/// The two panels of the Dock, from the keyboard and with the pointer. No screen is needed.
+namespace dock
+
+priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
+
+priv const WIDE: f32 = 1280.0
+
+priv fn open(move s: State) -> Desk {
+    let h: f32 = if s.over { 800.0 } else { DEEP }
+    let d = Desk { scene: ui.Scene.open<Msg>(256, WIDE, h), sh: ui.Window.headless(s.look.theme()), s: move s }
+    d.scene.prefer(.Instant)
+    let _ = d.scene.step_with(d.s, mut d.sh, ui.OutlineText {}, draw)
+    d
+}
+
+priv fn send(mut d: Desk, ev: ui.Input) {
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, false, menus, settle, draw) { mut s, move msg, move cmds =>
+        let (_, out) = on(mut s, move msg, move cmds)
+        move out
+    }
+}
+
+priv fn tap(mut d: Desk, key: ui.KeyIn) { send(mut d, .Key { key }) }
+priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
+
+priv fn place(d: Desk, label: str) -> ui.Rect {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return d.scene.slab.shown.presented[i] }
+    }
+    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+/// Does what the running panel does between two inputs. `false` when it is the other panel's turn.
+priv fn turn(mut d: Desk) -> bool {
+    d.scene.invalidate()
+    send(mut d, .Key { key: .F { n: 12u8 } })
+    let msg = next(d.s, false)
+    if msg == .Some(.Swap) { return false }
+    if msg is .Some(m) {
+        let look = d.s.look
+        let _ = marrow_ui.give(mut d.scene, mut d.s, m, look, menus, settle, draw, on)
+        d.scene.invalidate()
+        send(mut d, .Key { key: .F { n: 12u8 } })
+    }
+    true
+}
+
+priv fn full(over: bool) -> State {
+    let apps = items(fixed(), desk(["marrow.files", "notes"]), 20)
+    let s = State { look: marrow_ui.LIGHT, over, keys: over, wide: WIDE, made: WIDE, items: shown(apps) }
+    s.apps = move apps
+    s.cut = marrow_ui.dock_place(s.items, ui.Size { w: WIDE, h: 800.0 })
+    s
+}
+
+test "the accessibility tree has each item by name, and whether it runs" {
+    let d = open(full(false))
+    let all: str = ""
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        let said = d.scene.a11y.speak(decl.id[i])
+        if said != "" && said != "group" { all.push("${said}; ") }
+    }
+    assert all == "Files, button, Running; Terminal, button; Settings, button; Notes, button, Running; Activity, button; Bin, button; "
+    assert turn(mut d)
+}
+
+test "the arrow keys, Home, End and Tab move through the Dock, and Enter picks" {
+    let d = open(full(true))
+    assert turn(mut d) && name(d) == "Files, button, Running"
+    let seen: str = ""
+    for key in [ui.KeyIn.Right, ui.KeyIn.Tab, ui.KeyIn.End, ui.KeyIn.Right, ui.KeyIn.Left, ui.KeyIn.Home] {
+        tap(mut d, key)
+        assert turn(mut d)
+        seen.push("${name(d).replace(", button", "").replace(", Running", "")} ")
+    }
+    assert seen == "Terminal Settings Bin Files Bin Files "
+    tap(mut d, .Right)
+    tap(mut d, .Enter)
+    assert d.s.picked == .Some("own terminal ") && !turn(mut d)
+}
+
+test "Escape and a press beside the Dock give the keyboard back, and nothing is picked" {
+    let d = open(full(true))
+    assert turn(mut d)
+    tap(mut d, .Escape)
+    assert !turn(mut d) && d.s.picked is .None
+    let e = open(full(true))
+    assert turn(mut e)
+    send(mut e, .Down { x: 640.0, y: 300.0 })
+    send(mut e, .Up { x: 640.0, y: 300.0 })
+    assert !turn(mut e) && e.s.picked is .None
+}
+
+test "a press on an item picks it on either panel, and both draw the Dock at the same place" {
+    let low = open(full(false))
+    let over = open(full(true))
+    let (a, b) = (place(low, "Notes"), place(over, "Notes"))
+    assert a.x == b.x && a.y + 800.0 - DEEP == b.y && a.w == 48.0
+    send(mut low, .Down { x: a.x + 5.0, y: a.y + 5.0 })
+    send(mut low, .Up { x: a.x + 5.0, y: a.y + 5.0 })
+    assert low.s.picked == .Some("app notes")
+    send(mut over, .Down { x: b.x + 5.0, y: b.y + 5.0 })
+    send(mut over, .Up { x: b.x + 5.0, y: b.y + 5.0 })
+    assert over.s.picked == .Some("app notes") && !turn(mut over)
+}
+
+test "the name of the item under the pointer shows, but not in the Dock below the one with the keyboard" {
+    for mute in [false, true] {
+        let s = full(false)
+        s.mute = mute
+        let d = open(move s)
+        let at = place(d, "Notes")
+        let before = d.scene.slab.v.decl.len()
+        send(mut d, .Move { x: at.x + 5.0, y: at.y + 5.0 })
+        assert turn(mut d)
+        assert (d.scene.slab.v.decl.len() > before) == !mute
+    }
+}
+
+test "the focus stays on its item when others come, and goes to the first when its item goes" {
+    let d = open(full(true))
+    assert turn(mut d)
+    tap(mut d, .Right)
+    assert turn(mut d) && name(d) == "Terminal, button"
+    // The panel begins again, because the Dock has another width.
+    let s = d.s.clone()
+    s.want = s.at
+    s.at = ""
+    let e = open(s.clone())
+    assert turn(mut e) && name(e) == "Terminal, button"
+    s.want = "app gone"
+    let f = open(move s)
+    assert turn(mut f) && name(f) == "Files, button, Running"
+}
+
+test "a new width of the screen or of the Dock begins the panel again, and the key does nothing in an empty Dock" {
+    let d = open(full(false))
+    d.s.made = 1000.0
+    assert !turn(mut d)
+    let e = open(full(false))
+    e.s.items = []
+    assert next(e.s, true) == .Some(.Swap)
+    let f = State { look: marrow_ui.LIGHT, keys: true, wide: WIDE, made: WIDE }
+    assert next(f, false) is .None
+}
+
+/// Whether the compositor's end gets a request that brings the window `id` to the front.
+priv fn brings(far: std.os.Fd, id: u32) -> bool needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    assert marrow_ui.hear_some(far, mut got, 4096)
+    let at: u64 = 0
+    while at + 8 <= got.len() {
+        let word = std.bytes.load_u32_le(got.view_of(), at + 4)
+        if std.bytes.load_u32_le(got.view_of(), at) == id && word & 0xffffu32 == 4u32 { return true }
+        at += (word >> 16u32).to_u64()
+    }
+    false
+}
+
+/// What the compositor answers to the question that its end `far` has got: that it is done, and that the number is free.
+priv fn answer(far: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    assert marrow_ui.hear_some(far, mut got, 4096)
+    assert got.len() == 12 && std.bytes.load_u32_le(got.view_of(), 0) == DISPLAY && std.bytes.load_u32_le(got.view_of(), 4) == 12u32 << 16u32
+    let id = std.bytes.load_u32_le(got.view_of(), 8)
+    let w = Windows {}
+    says(mut w, id, 0u32, number(1u32).view_of())
+    says(mut w, DISPLAY, 1u32, number(id).view_of())
+    move w.got
+}
+
+test "a press waits until everything before it is heard, and neither it nor Escape is undone by the key" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let path = "${dir.path()}/dock"
+        let (near, far) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move far) }
+        let line = Line { fd: move near, windows: desk(["notes", "notes", "other"]) }
+        let w = World { line: move line, post: marrow_ui.listen(path)?, folder: "/nowhere/" }
+        defer { w.shut() }
+        let s = full(false)
+        s.apps = items([], w.line.windows, 20)
+        s.picked = .Some("app notes")
+        // A program never stops changing its title. Behind more than one turn can hear, the newer window of the two closes,
+        // the compositor answers, and half of another title follows.
+        assert look_round(mut s, mut w) is .Some(_) && s.picked is .Some(_)
+        let sync = answer(far)
+        let news = Windows {}
+        while news.got.len() < READS * MOST { says(mut news, 0xff000000u32, 0u32, std.bytes.of_str("x".repeat(4000))) }
+        says(mut news, 0xff000001u32, 6u32, b"")
+        news.got.push_bytes(sync.view_of())
+        news.got.push_u32_le(0xff000000u32)
+        assert std.sys.Net.send_from(far, news.got, 0)? == news.got.len()
+        assert look_round(mut s, mut w) is .Some(_) && s.picked is .Some(_)
+        // The key was pressed before the press was done.
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        assert look_round(mut s, mut w) is .Some(_) && s.picked is .None && !s.keys
+        assert brings(far, 0xff000000u32)
+        let rest = std.bytes.Bytes.new()
+        rest.push_u32_le(8u32 << 16u32)
+        assert std.sys.Net.send_from(far, rest, 0)? == rest.len()
+        assert look_round(mut s, mut w) is .Some(_) && !s.keys
+        // The key gives the Dock the keyboard once, and not again when it was pressed before Escape.
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        assert look_round(mut s, mut w) is .Some(_) && s.keys
+        s.over = true
+        s.keys = false
+        for _ in 0..16u64 { std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?) }
+        assert look_round(mut s, mut w) is .Some(_) && !s.keys
+        // And not when it was pressed between Escape and the end of the panel.
+        s.over = false
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        assert look_round(mut s, mut w) is .Some(_) && !s.keys && w.owes
+        assert std.sys.Net.send_from(far, answer(far), 0)? > 0
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        assert look_round(mut s, mut w) is .Some(_) && !s.keys && !w.owes && brings(far, 0xff000002u32)
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        assert look_round(mut s, mut w) is .Some(_) && s.keys
+        // And not when it was pressed while the Dock did what was picked.
+        s.keys = false
+        s.picked = .Some("app gone")
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        settled(mut s, mut w, 0u32)
+        assert s.picked is .None && look_round(mut s, mut w) is .Some(_) && !s.keys
+        // A compositor that does not read.
+        for _ in 0..1000000u64 { w.line.windows.out.push_byte(0u8) }
+        assert look_round(mut s, mut w) is .None
+    } catch {
+        std.sys.IoError { .. } => assert false
+        std.os.Errno { .. } => assert false
+    }
+}

@@ -1,0 +1,13 @@
+/// The Dock: the apps to start or to bring to the front (docs/adr/0010).
+Package {
+    name: "dock"
+    src: "."
+    entry: "dock.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "marrow_ui", allow_ffi: true }
+        Dep { name: "image" }
+    ]
+    // Only to pass on what `std.os.unix_connect` needs.
+    ffi: .Some { value: Ffi { symbols: [] } }
+}
