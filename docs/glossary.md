@@ -31,6 +31,7 @@ One line per term. Use these names in code, tickets, specs and interface text.
 | Control service | The program that checks and carries out everything an agent asks for. It runs as the person. | bridge, daemon, MCP server |
 | Message reader | The program that parses what one agent connection sends and passes it to the control service. It can touch nothing else. | parser, front end |
 | Bridge | The small program that carries MCP messages from an agent to the message reader. It makes no decisions. | proxy, gateway |
+| Door | The small program that takes the connections of one agent and hands them to the control service. Each agent has its own, and it reads nothing. | gate, listener, entry point |
 | Address list | The names and ports on the internet that one agent may reach. The person controls it. | allowlist, whitelist, firewall rules |
 | Ready-made list | A group of addresses that comes with Marrow and is added as one: for coding, for Claude Code or for Codex. | preset, bundle |
 | Any website | The choice that lets an agent reach every public name on the port for HTTPS. | full access, unrestricted |

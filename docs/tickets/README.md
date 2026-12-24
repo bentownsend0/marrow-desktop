@@ -38,7 +38,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [030: Take and restore snapshots](030-take-and-restore-snapshots.md) | 014, 028 |
 | [031: Give and take away direct access](031-give-and-take-away-direct-access.md) | 019, 025, 026, 030 |
 | [032: Block merging when checks fail](032-block-merging-when-checks-fail.md) | 016 |
-| [033: Limit each agent](033-limit-each-agent.md) | 010 |
+| [033: Limit each agent](completed/033-limit-each-agent.md) | finished |
 | [034: Open the desktop on the Mac](completed/034-open-the-desktop-on-the-mac.md) | finished |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.

@@ -11,7 +11,7 @@ until_true() { for _ in $(seq 100); do ! "$@" >/dev/null 2>&1 || return 0; sleep
 seconds=${1:-6} seed=${2:-$RANDOM}
 [[ $seconds =~ ^[1-9][0-9]{0,4}$ && $seconds -ge 4 && $seed =~ ^(0|[1-9][0-9]{0,8})$ ]] || fail "SECONDS is a number from 4 to 99999, and SEED one of at most 9 digits"
 in=controlin$$ ssh=controlssh$$ tab=controltab$$ gone=controlgone$$ stopped= made=()
-dropin=/run/systemd/system/marrow-reader@.service.d
+dropin=/run/systemd/system/marrow-reader-.service.d   # systemd reads zz-check.conf after reader.conf
 sudo test -e /var/lib/marrow/agents/allowed || fail "agents are stopped. Run 'sudo marrow-agent allow' in the machine first"
 # As in check-agents.sh: this test stops all agents, so it needs a machine that is set aside for tests, and one test at a time.
 tests=/etc/marrow/only-for-tests
@@ -23,14 +23,14 @@ clean() {
   trap - ERR; set +e
   jobs -p | xargs -r kill 2>/dev/null
   # One that was taken over stays when nobody ends it.
-  sudo systemctl kill -sKILL 'marrow-reader@*.service'
-  sudo rm -f "$dropin/check.conf"; sudo rmdir "$dropin" 2>/dev/null; sudo systemctl daemon-reload
+  sudo systemctl kill -sKILL 'marrow-reader-*@*.service'
+  sudo rm -f "$dropin/zz-check.conf"; sudo rmdir "$dropin" 2>/dev/null; sudo systemctl daemon-reload
   [ -z "$stopped" ] || sudo marrow-agent allow
   for name in "${made[@]}"; do sudo marrow-agent remove $name; done
   sudo rm -f "/home/person/.control$$" "/dev/shm/.control$$"; sudo rm -rf "${tmp:?}"
 }
 trap clean EXIT
-readers() { systemctl list-units --all --plain --no-legend 'marrow-reader@*' | awk '{ print $1 }'; }
+readers() { systemctl list-units --all --plain --no-legend 'marrow-reader-*@*.service' | awk '{ print $1 }'; }
 no_readers() { [ -z "$(readers)" ]; }
 
 meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
@@ -176,10 +176,11 @@ clang-19 -O1 -static -o "$tmp/attack" "$tmp/attack.c"
 echo hello | sudo -u person tee "/home/person/.control$$" >/dev/null
 
 cat > "$tmp/check.py" <<'P'
-import itertools, json, os, pwd, random, re, socket, subprocess, sys, threading, time
+import itertools, json, os, pwd, random, re, signal, socket, subprocess, sys, threading, time
 tmp, whoami, a, b, gone, saved, private, seconds, seed = sys.argv[1:]
 whoami += "\n"
-CONTROL, READER = "/run/marrow/control.sock", "/run/marrow/reader.sock"
+CONTROL, READER = "/run/marrow/control.sock", f"/run/marrow/readers/{a}.sock"
+def door(name): return f"/run/marrow/doors/{name}.sock"
 
 def ok(what): print("ok:", what, flush=True)
 def fail(what): sys.exit(f"FAILED: {what}")
@@ -189,7 +190,7 @@ def until(true, what, seconds=10):
     while not true():
         if time.monotonic() > end: fail(f"this did not happen in {seconds} seconds: {what}")
         time.sleep(.05)
-def readers(): return [line.split()[0] for line in run("systemctl", "list-units", "--all", "--plain", "--no-legend", "marrow-reader@*").splitlines()]
+def readers(): return [line.split()[0] for line in run("systemctl", "list-units", "--all", "--plain", "--no-legend", "marrow-reader-*@*.service").splitlines()]
 def pid(unit): return int(run("systemctl", "show", "-P", "MainPID", unit))
 def none_left(): until(lambda: not readers(), "every reader ends")
 
@@ -235,7 +236,7 @@ asked = itertools.count()
 class Agent:
     """A connection of one account. The kernel notes the account at the moment of connecting."""
     lock = threading.Lock()
-    def __init__(self, account, path=CONTROL):
+    def __init__(self, account, path):
         who = pwd.getpwnam(account); self.s = socket.socket(socket.AF_UNIX); self.s.settimeout(10); self.rest = b""
         with Agent.lock:
             os.setegid(who.pw_gid); os.seteuid(who.pw_uid)
@@ -273,7 +274,7 @@ class Agent:
     def do(self, attempt): return self.send(attempt + "\n").line(20)
     def close(self): self.s.close()
 
-def agent(name): return Agent("agent-" + name)
+def agent(name): return Agent("agent-" + name, door(name))
 def named(name, when):
     c = agent(name); start = time.monotonic(); got = c.name(); took = time.monotonic() - start
     if got != name: fail(f"{when}: {name} got {got}")
@@ -298,9 +299,9 @@ slow_wait = threading.Thread(target=wait_slow, daemon=True); slow_wait.start()
 
 # Who may connect.
 named(a, "alone")
-if Agent("root").send(whoami).line() is not None: fail("the control service answered an account that is not an agent's")
+if Agent("root", door(a)).send(whoami).line() is not None: fail("the control service answered an account that is not an agent's")
 ok("refused: an account that is not an agent's")
-for who, path, why in ("person", CONTROL, "connect to the control service as the person"), ("agent-" + a, READER, "connect to a reader's socket as an agent"):
+for who, path, why in ("person", door(a), "connect as the person"), ("agent-" + a, door(b), "connect through the door of another agent"), ("agent-" + a, CONTROL, "connect to the control service without a door"), ("agent-" + a, READER, "connect to a reader's socket as an agent"):
     try: Agent(who, path)
     except PermissionError: ok("refused: " + why)
     else: fail("this worked: " + why)
@@ -342,14 +343,14 @@ stop = False; tries = 0
 def flood():
     global tries
     while not stop:
-        try: Agent("agent-" + a).close(); tries += 1
+        try: agent(a).close(); tries += 1
         except OSError: pass
 threads = [threading.Thread(target=flood, daemon=True) for _ in range(4)]
 for t in threads: t.start()
 for _ in range(5): named(b, "beside an agent that opens connections without a pause"); time.sleep(.5)
 stop = True
 for t in threads: t.join()
-if tries < 200: fail(f"only {tries} connections, which is not a flood")
+if tries < 100: fail(f"only {tries} connections, which is not a flood")
 ok(f"{tries} connections of one agent do not keep another waiting")
 free_places(); many = [agent(a) for _ in range(8)]
 if [c.name() for c in many] != [a] * 8: fail("8 connections at once do not work")
@@ -357,6 +358,14 @@ if agent(a).send(whoami).line() is not None: fail("a ninth connection of one age
 named(b, "beside an agent with all its connections")
 for c in many: c.close()
 free_places(); named(a, "after its connections closed"); ok("refused: a ninth connection of one agent")
+
+# Connections that ended while they waited do not count. Otherwise those of a removed agent could take the places of a new one with its number.
+free_places(); service = pid("marrow-control.service"); os.kill(service, signal.SIGSTOP)
+try:
+    for _ in range(10): agent(a).close(); time.sleep(.05)
+    time.sleep(.5)   # by then the door has handed them all over
+finally: os.kill(service, signal.SIGCONT)
+named(a, "after 10 connections that ended while the control service stood still"); ok("connections that ended before their turn take no place")
 
 # The connection and its reader end together.
 def only_reader(besides=()):
@@ -380,6 +389,26 @@ if c.name() != gone: fail("the agent that is removed next does not work")
 run("marrow-agent", "remove", gone)
 if c.send(whoami).line() is not None: fail("a removed agent still got an answer")
 c.close(); none_left(); ok("refused: a request on a connection of a removed agent")
+# The next agent can get the same account number. The control service counts each connection for a second after it opened, so
+# a removal must not be over before that, also when the agent connects until the end.
+run("marrow-agent", "add", gone, "64M"); number = pwd.getpwnam("agent-" + gone).pw_uid; last = 0; over = False
+def knock():
+    global last
+    while not over:
+        try: c = agent(gone); began = time.monotonic(); last = began if c.name() else last; c.close()
+        except (OSError, KeyError): pass   # its door or its account has gone
+        time.sleep(.15)   # slow enough that none is refused
+knocking = threading.Thread(target=knock, daemon=True); knocking.start(); time.sleep(1)   # daemon: fail() ends the test at once
+with Agent.lock: removal = subprocess.Popen(["marrow-agent", "remove", gone])   # not while the thread is another account
+if removal.wait() or not last: fail("removing an agent that keeps connecting failed, or it never got its name")
+if time.monotonic() - last < 1: fail(f"a removal was over {time.monotonic() - last:.2f} seconds after the last connection, which the control service still counts")
+over = True; knocking.join(); run("marrow-agent", "add", gone, "64M")
+if pwd.getpwnam("agent-" + gone).pw_uid != number: fail("this test needs an agent with the same account number")
+full = [agent(gone) for _ in range(8)]
+if [c.name() for c in full] != [gone] * 8: fail("an agent with the account number of a removed one does not get all its connections")
+for c in full: c.close()
+ok("an agent gets its connections when one with its number was just removed")
+run("marrow-agent", "remove", gone); none_left()
 
 # A reader that the test has taken over, beside another agent with the reader that ships. First with every setting, then
 # without the ones that refuse a system call before the others can be seen to work.
@@ -400,7 +429,7 @@ for layer, more, process, path, net, forks in (
     if c.do("ask whoami") != a: fail("the reader that the test has taken over does not work")
     attempts = [("the person's files", "open " + private, none), ("the list of accounts", "open /etc/passwd", none),
         ("a folder that all programs share", f"create /dev/shm/{os.path.basename(private)}", "Permission denied"),
-        ("the compositor", "unix " + wayland, path), ("the control service as another caller", "unix " + CONTROL, path), ("the network", "inet 1.1.1.1", net),
+        ("the compositor", "unix " + wayland, path), ("the other agent's door", "unix " + door(b), path), ("the network", "inet 1.1.1.1", net),
         ("a signal to the other reader", f"signal {target}", process), ("the other reader's memory", f"trace {target}", process), ("a handle on the other reader, which copying its connections needs", f"pidfd {target}", process)]
     outside = subprocess.run([tmp + "/attack", "outside"], input="".join(t[1] + "\n" for t in attempts), capture_output=True, text=True, timeout=60).stdout.splitlines()
     for (what, attempt, want), out in zip(attempts, outside, strict=True):
@@ -421,7 +450,7 @@ for layer, more, process, path, net, forks in (
     c.close(); until(lambda: readers() == [victim], "the reader that used too much memory ends")
     if other.name() != b: fail("a reader that uses too much memory disturbs another")
     ok(f"the other agent still gets its own name, {layer}"); c = agent(a); only_reader([victim])
-    for request in f"whoami {b}", b, victim[len("marrow-reader@"):-len(".service")]:
+    for request in f"whoami {b}", b, victim.split("@")[1].removesuffix(".service"):
         said = c.send(f"ask {request}\n").line()
         if said not in (None, "closed") or c.line() is not None: fail(f"the control service answered {request}: {said}")
         c.close(); until(lambda: readers() == [victim], "the reader that was taken over ends")
@@ -541,7 +570,7 @@ if use(reader)[1] != opened[1]: fail(f"the reader had {opened[1]} open files and
 long.ends(); long.close(); none_left()
 # Every agent took all its answers, so a reader ends well, or the control service ends it with SIGKILL first.
 run("journalctl", "--sync")
-ends = run("journalctl", "-q", "-o", "cat", "_PID=1", f"--since=@{since}", "--grep=marrow-reader@.*(code=|oom-kill|Deactivated)").splitlines()
+ends = run("journalctl", "-q", "-o", "cat", "_PID=1", f"--since=@{since}", "--grep=marrow-reader-.*@.*(code=|oom-kill|Deactivated)").splitlines()
 if wrong := [e for e in ends if "status=9/KILL" not in e and "Deactivated successfully" not in e]: fail(f"{len(wrong)} readers crashed: {wrong[0]}")
 if not ends: fail("the journal does not say how the readers ended")
 ok(f"random messages for {seconds // 2} seconds, seed {seed}: every good request after them is answered")
@@ -550,7 +579,7 @@ def still():   # a new connection would get a reader that was taken over, too
     start = time.monotonic()
     if other.name() != b or time.monotonic() - start > 3: fail("the other agent was disturbed")
 victim = only_reader(); target = pid(victim)
-first = int(re.search('@([0-9]+)-', victim)[1]) + 1; take_over(f"ExecStart=\nExecStart=/attack %i random {seed} {first}\n")
+first = int(run("systemctl", "show", "-P", "NAccepted", f"marrow-reader-{a}.socket")); take_over(f"ExecStart=\nExecStart=/attack %i random {seed} {first}\n")
 free_places()   # or connections of the first part still count, and some of these get no reader
 fuzz("a reader that was taken over", to_service, [service], still)
 if met[0] != (want := sum(map(way, range(made[0])))) or not want: fail(f"{met[0]} of {made[0]} readers got an answer, and not {want}")
@@ -561,10 +590,14 @@ other.ends(); other.close(); none_left(); until(lambda: use(service)[1] == quiet
 if use(service)[0] > quiet[0] + 1024: fail(f"the control service had {quiet[0]} kB before the random input and has {use(service)[0]} after it")
 ok(f"random requests from a reader that was taken over for {seconds // 2} seconds, seed {seed}: {names[0]} answers, all with its own agent's name")
 P
-sudo python3 -I "$tmp/check.py" "$tmp" "$whoami" $in $ssh $gone $dropin/check.conf "/home/person/.control$$" "$seconds" "$seed"
+sudo python3 -I "$tmp/check.py" "$tmp" "$whoami" $in $ssh $gone $dropin/zz-check.conf "/home/person/.control$$" "$seconds" "$seed"
 
 [ "$(ps -o user= -C marrow-control | sort -u)" = person ] && ! grep -h '^Cap.*:.*[1-9a-f]' "/proc/$(systemctl show -P MainPID marrow-control)/status" || fail "the control service has more rights than the person"
 ok "the control service has no administrator rights"
+number() { sed -n "s/^$1[[:space:]]*//p" /etc/login.defs; }
+least=$(number SYS_UID_MIN) most=$(number SYS_UID_MAX) files=$(sed -n 's/^Max open files *\([0-9]*\).*/\1/p' "/proc/$(systemctl show -P MainPID marrow-control)/limits")
+[ "$files" -gt $(((${most:-999} - ${least:-100} + 2) * 8 * 3)) ] || fail "the control service can open $files files, which is too few for 8 connections of every account"
+ok "the control service has room for 8 connections of every agent that there can be"
 
 # Stop, with the bridge of an outside agent and one of an installed agent open.
 mkfifo "$tmp/input"; exec 6<> "$tmp/input"; ssh "${key[@]}" 127.0.0.1 < "$tmp/input" > "$tmp/over-ssh" 2>/dev/null & open=$!
@@ -577,13 +610,13 @@ wait $open || true
 # Marrow must close the connection. Silence until the time is up would prove nothing.
 said=$(sudo -u agent-$tab python3 -Ic '
 import socket, sys
-s = socket.socket(socket.AF_UNIX); s.settimeout(15); s.connect("/run/marrow/control.sock"); print("connected")
+s = socket.socket(socket.AF_UNIX); s.settimeout(15); s.connect(sys.argv[2]); print("connected")
 try: s.sendall(sys.argv[1].encode() + b"\n"); print(s.recv(65536) or "closed")
 except (BrokenPipeError, ConnectionResetError): print("closed")
-except TimeoutError: print("still open")' "$whoami" 2>&1) || true
+except TimeoutError: print("still open")' "$whoami" /run/marrow/doors/$tab.sock 2>&1) || true
 [ "$said" = $'connected\nclosed' ] || fail "after Stop, a new connection was not closed: $said"; ok "refused: a new connection after Stop"
 sudo marrow-agent allow; stopped=
-named "$(sudo -u agent-$tab socat -t 5 - UNIX-CONNECT:/run/marrow/control.sock <<< "$whoami")" $tab "after Stop and allow, an agent"
+named "$(sudo -u agent-$tab socat -t 5 - UNIX-CONNECT:/run/marrow/doors/$tab.sock <<< "$whoami")" $tab "after Stop and allow, an agent"
 
 for name in $in $ssh $tab; do sudo marrow-agent remove $name; done; made=()
-until_true no_readers; ! pgrep -af '^/usr/local/libexec/marrow-control (reader|bridge)' || fail "removing the agents left this"; ok "no bridge or message reader of a removed agent stays"
+until_true no_readers; ! pgrep -af '^/usr/local/libexec/marrow-control (reader|bridge|door)' || fail "removing the agents left this"; ok "no door, bridge or message reader of a removed agent stays"

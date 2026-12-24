@@ -4,13 +4,15 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 union control {
     struct cmsghdr header;
     char bytes[CMSG_SPACE(sizeof(int))];
 };
 
-int marrow_send_fd(int channel, int fd) {
+static int send_fd(int channel, int fd, int flags) {
     char byte = 0;
     struct iovec part = {&byte, 1};
     union control control;
@@ -26,7 +28,21 @@ int marrow_send_fd(int channel, int fd) {
     header->cmsg_type = SCM_RIGHTS;
     header->cmsg_len = CMSG_LEN(sizeof fd);
     memcpy(CMSG_DATA(header), &fd, sizeof fd);
-    return sendmsg(channel, &message, MSG_DONTWAIT | MSG_NOSIGNAL) == 1 ? 0 : -1;
+    return sendmsg(channel, &message, flags | MSG_NOSIGNAL) == 1 ? 0 : -1;
+}
+
+int marrow_send_fd(int channel, int fd) { return send_fd(channel, fd, MSG_DONTWAIT); }
+
+// Gives the control service a connection. Only the person can open this socket. It waits when many are on their way.
+int marrow_hand_over(int fd) {
+    struct sockaddr_un control = {.sun_family = AF_UNIX, .sun_path = "/run/marrow/control.sock"};
+    int channel = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (channel < 0) return -1;
+    int sent = connect(channel, (struct sockaddr *)&control, sizeof control) ? -1 : send_fd(channel, fd, 0);
+    int why = errno;
+    close(channel);
+    errno = why;
+    return sent;
 }
 
 int marrow_recv_fd(int channel) {

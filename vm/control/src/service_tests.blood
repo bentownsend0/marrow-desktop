@@ -12,9 +12,9 @@ test "only an agent account has an agent's name" {
 }
 
 test "a reader can only name a reader's unit" {
-    assert kill_path(std.bytes.of_str("12-345-1000\n")) == .Some("/sys/fs/cgroup/agents.slice/marrow-reader@12-345-1000.service/cgroup.kill")
+    assert kill_path("one", std.bytes.of_str("12-345-1000\n")) == .Some("/sys/fs/cgroup/agents.slice/agents-one.slice/marrow-reader-one@12-345-1000.service/cgroup.kill")
     for bad in ["", "\n", "1", "1\n2\n", "../x\n", "1/2\n", "1.service\n"] {
-        assert kill_path(std.bytes.of_str(bad)) == .None
+        assert kill_path("one", std.bytes.of_str(bad)) == .None
     }
 }
 
@@ -26,15 +26,14 @@ test "a reader can ask for one thing" {
     }
 }
 
-test "one agent cannot take every place" {
+test "one agent has a limit of its own" {
     let all: Vec<Connection> = Vec.new()
-    for i in 0..TOTAL {
-        let uid = (100 + i / EACH).to_u32()
-        assert has_room(all, uid)
-        all.push(Connection { uid, name: "", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new() })
-        if i == EACH - 1 { assert !has_room(all, 100u32) }
+    for _ in 0..EACH {
+        assert has_room(all, 100u32)
+        all.push(Connection { uid: 100u32, name: "", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new() })
     }
-    assert !has_room(all, 999u32)
+    assert !has_room(all, 100u32)
+    assert has_room(all, 101u32)
 }
 
 test "a connection goes to another process whole" {
@@ -52,6 +51,19 @@ test "a connection goes to another process whole" {
         let none = try { control.sys.Sys.recv_fd(reader)? } catch { std.os.Errno { .. } => NONE }
         assert none == NONE
         for fd in [channel, reader, agent, given] { let _ = control.sys.Sys.close(fd) }
+    }
+}
+
+test "a caller that has gone is noticed" {
+    provide { std.os.Libc, control.sys.Sys } {
+        let (agent, ours) = pair()?
+        assert !hung_up(ours)
+        // One that has only finished sending still wants its answer.
+        let _ = control.sys.Sys.shutdown(agent, 1i32)
+        assert !hung_up(ours)
+        let _ = control.sys.Sys.close(agent)
+        assert hung_up(ours)
+        let _ = control.sys.Sys.close(ours)
     }
 }
 

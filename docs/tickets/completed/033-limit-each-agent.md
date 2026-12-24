@@ -28,9 +28,19 @@ The control service kept running, the person could still start programs, and Sto
 - All agents wait in one queue for the control service, and its limit of 8 connections counts only after the queue. A test with 4 threads that connect without a pause did not keep a second agent waiting. Try it with as many as the limit allows, and give each agent its own queue if it does.
 - Keep Stop as it is. Its `cgroup.kill` on `agents.slice` must still reach everything, and `marrow-agent remove` must leave no slice behind.
 
+## What was built
+
+- `agents-NAME.slice` holds everything of one agent, with at most 15% of the machine's memory and 500 processes, and the same share of processor time as each other agent. Three agents that use all of theirs leave room for a fourth. All agents together keep their limit of half of the memory, and may now have 4000 processes.
+- Each agent has its own socket for message readers, so systemd knows whose limit a reader counts towards.
+- Each agent has a door: a small program that takes the agent's connections and hands them to the control service. With one queue for all, three agents that connected without a pause with 500 processes each made a fourth wait for 9 to 15 seconds. With doors it waits for 1 or 2. There is still one control service, as [ADR 0004](../../adr/0004-one-control-service.md) says.
+- When an agent has used up its memory, the kernel ends one of its programs and the others go on. If that is the agent's main program, the agent ends.
+
+An agent that was added before this change must be removed and added again.
+
 ## Done when
 
-- [ ] One agent holds as many processes as it can get. A second agent can still start, sign in over SSH, open a new bridge and get its own name.
-- [ ] The same is true when the first agent uses all the memory it can get.
-- [ ] A test shows that an agent's programs, SSH sessions, bridges and message readers count towards one limit.
-- [ ] Stop ends all of them, and removing the agent leaves nothing behind.
+- [x] One agent holds as many processes as it can get. A second agent can still start, sign in over SSH, open a new bridge and get its own name.
+- [x] The same is true when the first agent uses all the memory it can get.
+- [x] A test shows that an agent's programs, SSH sessions, bridges and message readers count towards one limit.
+- [x] The same is true when three agents connect without a pause.
+- [x] Stop ends all of them, and removing the agent leaves nothing behind.

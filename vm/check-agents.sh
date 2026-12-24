@@ -88,7 +88,7 @@ if c.syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise OSError(ctypes
     [[ $found == *"/dev/null"* ]] || { echo find is broken >&2; exit 1; }
     # A tab has one more device, its own terminal. ps names it, because tty only works on standard input.
     tty=$(ps -o tty= -p $$)
-    ! grep -vxE "/dev/${tty// /}|/workspace|/tmp|/var/tmp|/dev/(shm|mqueue|null|zero|full|u?random|tty|ptmx)|/run/marrow/control.sock|/sys/kernel/security/(apparmor|tomoyo)/.*|/sys/fs/cgroup/memory.pressure" <<< "$found" || exit 0
+    ! grep -vxE "/dev/${tty// /}|/workspace|/tmp|/var/tmp|/dev/(shm|mqueue|null|zero|full|u?random|tty|ptmx)|/run/marrow/door.sock|/sys/kernel/security/(apparmor|tomoyo)/.*|/sys/fs/cgroup/memory.pressure" <<< "$found" || exit 0
     echo only its own >&2; exit 1'
   echo "setsid sleep 987.$$ >/dev/null 2>&1 &"
   echo 'echo "finished as $(id -un)"'
@@ -100,6 +100,25 @@ won=0; sudo marrow-agent add $in 64M 2>/dev/null & first=$!
 if sudo marrow-agent add $in 64M 2>/dev/null; then won=1; fi; if wait $first; then won=$((won + 1)); fi
 [ $won = 0 ] || made+=($in)
 [ $won = 1 ] && id agent-$in >/dev/null && sudo mountpoint -q /var/lib/agents/$in || fail "two that add the same agent at once: $won of them worked"; ok "adding an agent twice at once makes one"
+# An `add` that fails when systemd does not make the sockets, and a removal that fails too. usage: without WORD
+mkdir "$tmp/faulty"; faulty=(sudo env "PATH=$tmp/faulty:$PATH:/usr/sbin" /usr/local/sbin/marrow-agent)
+without() { printf '#!/bin/sh\ncase " $* " in *" %s "*) exit 1 ;; esac\nexec %s "$@"\n' "$1" "$(command -v systemctl)" > "$tmp/faulty/systemctl"; chmod 755 "$tmp/faulty/systemctl"; }
+nothing_of() { ! id agent-$1 >/dev/null 2>&1 && [ -z "$(sudo find /etc /run /var/lib -name "*$1*" 2>/dev/null)" ]; }
+without enable; refused "an agent whose sockets cannot be made" "this failed, so $tab is removed again: systemctl enable" "${faulty[@]}" add $tab 64M
+nothing_of $tab || fail "an \`add\` that failed left something behind"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/faulty/mkfs.ext4"; chmod 755 "$tmp/faulty/mkfs.ext4"
+without disable; refused "an agent that cannot be removed again either" "Run this again until it works: marrow-agent remove $tab" "${faulty[@]}" add $tab 64M
+id agent-$tab >/dev/null || fail "the account of an agent that could not be removed is gone, so nobody can try again"
+sudo marrow-agent remove $tab; nothing_of $tab || fail "removing an agent the second time left something behind"
+ok "an agent that could not be added leaves nothing behind, or can be removed later"
+# A removal that fails when the account has gone already, with a connection left that had not signed in. This stands in for one.
+sudo marrow-agent add $tab 64M; made+=($tab); sudo bash -c "exec -a 'sshd-session: agent-$tab [priv]' sleep 983" & jobs=$!
+until_true pgrep -U 0 -f "^sshd-session: agent-$tab "; rm "$tmp/faulty/"*
+printf '#!/bin/sh\ncase "$*" in *sshd-session*) exit 3 ;; esac\nexec %s "$@"\n' "$(command -v pkill)" > "$tmp/faulty/pkill"; chmod 755 "$tmp/faulty/pkill"
+refused "to call a removal a success when its last step failed" "pkill does not work" "${faulty[@]}" remove $tab
+! id agent-$tab >/dev/null 2>&1 || fail "the test of the last step of a removal did not get that far"
+sudo marrow-agent remove $tab; ! pgrep -a -U 0 -f "^sshd-session: agent-$tab " || fail "removing an agent the second time left its connection"; wait $jobs || true
+refused "to remove an agent that is not there" "there is no agent called $tab" sudo marrow-agent remove $tab; ok "a removal whose last step failed works the second time"
 sudo marrow-agent add $tab 64M; made+=($tab); sudo marrow-agent add $ssh 64M "$(cat "$tmp/key.pub")"; made+=($ssh)
 for name in $in $ssh $tab; do sudo install -m 755 "$tmp/tries" /var/lib/agents/$name/home/tries; done
 # This takes the bridge's place for the test. check-control.sh tests the real one.
@@ -267,7 +286,7 @@ two() { [ "$(pgrep -c -u "agent-$1" -f "^sleep $2\$")" = 2 ]; }
 until_true two $in 983; until_true two $tab 984; until_true two $ssh 985
 # While the connection is open: SSH itself runs only sshd and our launcher as the agent, and passes on no keys.
 [[ $(ssh-agent ssh -A -p 2222 "${key[@]}" 127.0.0.1 'ls -l "$SSH_AUTH_SOCK"' 2>/dev/null) == s* ]] || fail "the person's keys are not passed on without our settings either"
-sockets=$(sudo find /tmp /run /workspace -type s -user "agent-$ssh"); [ "$sockets" = "/run/marrow-agents/$ssh.sock" ] || fail "SSH made these for an agent: $sockets"; ok "refused: the person's keys over SSH"
+sockets=$(sudo find /tmp /run /workspace -type s -user "agent-$ssh" | sort | xargs); [ "$sockets" = "/run/marrow-agents/$ssh.sock /run/marrow/doors/$ssh.sock" ] || fail "SSH made these for an agent: $sockets"; ok "refused: the person's keys over SSH"
 around() { for pid in $(pgrep "$@"); do echo "$(ps -o comm= -p "$pid") $(cat "/proc/$pid/cgroup")"; done; }
 out=$(around -u "agent-$ssh"; around -U 0 -f "^sshd-session: agent-$ssh "); ! grep -v ' 0::/agents.slice/' <<< "$out" || fail "SSH runs this outside the agents' control group"
 beside=$(grep "/marrow-agent-ssh-$ssh\.[0-9]*\.scope$" <<< "$out" | cut -d' ' -f1 | sort | paste -sd' ')

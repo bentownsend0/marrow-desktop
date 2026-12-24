@@ -62,6 +62,7 @@ units=/etc/systemd/system
 install -m 755 files/agents/marrow-agent /usr/local/sbin/
 install -D -m 755 files/agents/bridge /usr/local/libexec/marrow-agent-bridge
 install -m 644 files/agents/agents.slice $units/
+install -D -m 644 files/agents/agent-slice.conf $units/agents-.slice.d/limits.conf
 install -D -m 644 files/agents/sandbox.conf $units/marrow-agent-.service.d/sandbox.conf
 install -D -m 644 files/agents/run.conf $units/marrow-agent-run-.service.d/run.conf
 install -D -m 644 files/agents/tab.conf $units/marrow-agent-tab-.service.d/tab.conf
@@ -113,12 +114,16 @@ echo "== Control service"
 chmod 711 "$tmp"; install -d -o dev "$tmp/control"; cp -r control/. "$tmp/control"; chown -R dev "$tmp/control"
 runuser -u dev -- env -C "$tmp/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/control/marrow-control"
 install -m 755 "$tmp/control/marrow-control" /usr/local/libexec/
-# systemd makes the other folders, but not the two that marrow-reader@.service hides. Without them no reader starts.
+# systemd makes the other folders, but not the two that reader-service.conf hides. Without them no reader starts.
 install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
 install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
-install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-reader.socket files/control/marrow-reader@.service $units/
+install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-door@.{socket,service} $units/
+install -D -m 644 files/control/reader-socket.conf $units/marrow-reader-.socket.d/reader.conf
+install -D -m 644 files/control/reader-service.conf $units/marrow-reader-.service.d/reader.conf
+# From before each agent had its own. Then the control service took the connections itself.
+if [ -e $units/marrow-reader.socket ]; then systemctl stop marrow-control.socket marrow-control.service; systemctl disable -q --now marrow-reader.socket; rm $units/marrow-reader.socket $units/marrow-reader@.service; fi
 # The sockets are not started again, because the agents that run now would lose the way to them.
-systemctl daemon-reload; systemctl enable -q --now marrow-control.socket; systemctl try-restart marrow-control.service
+systemctl daemon-reload; systemctl enable -q --now marrow-control.socket; systemctl try-restart marrow-control.service "marrow-door@*.service"
 # `make fuzz` compares this, so that it does not test an older version than the one in the checkout.
 find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
 

@@ -3,13 +3,14 @@ namespace control.bridge
 // The bridge. An agent starts it inside its sandbox and speaks MCP with it on standard input
 // and output. MCP looks the same on a socket, so the bridge copies bytes and reads nothing.
 
-const CONTROL: str = "/run/marrow/control.sock"
+// The door of this agent. Outside the sandbox it has another name.
+const DOOR: str = "/run/marrow/door.sock"
 const NONE: i32 = -1i32
 // Time for the agent to read the last answers after the service has closed.
 const DRAIN_MS: u64 = 10_000u64
 
 pub fn carry() needs { std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
-    copy(0i32, 1i32, std.os.into_raw(move std.os.unix_connect(CONTROL)?), DRAIN_MS)?
+    copy(0i32, 1i32, std.os.into_raw(move std.os.unix_connect(DOOR)?), DRAIN_MS)?
 }
 
 // Ends when the service closes the connection, or when nobody is left to read the output.

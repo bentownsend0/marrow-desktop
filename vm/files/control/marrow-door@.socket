@@ -1,0 +1,13 @@
+[Unit]
+Description=Where agent %i connects to Marrow
+
+[Socket]
+ListenStream=/run/marrow/doors/%i.sock
+SocketUser=agent-%i
+SocketMode=0600
+# More than these wait. Otherwise thousands that have closed already would be ahead of an agent's next connection.
+Backlog=16
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

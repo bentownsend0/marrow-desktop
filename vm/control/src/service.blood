@@ -1,15 +1,14 @@
 namespace control.service
 
-// The control service. It runs as the person and never reads what an agent sends. For each
-// connection it asks the kernel which account called, starts a message reader and hands the
-// connection to it. What a reader asks counts as a request from that account because of the
-// channel it arrives on, not because of anything the reader says. systemd gives the
-// listening socket as descriptor 0.
+// The control service. It runs as the person and never reads what an agent sends. Doors hand it
+// the agents' connections. For each it asks the kernel which account called, starts a message
+// reader and hands the connection to it. What a reader asks counts as a request from that account
+// because of the channel it arrives on, not because of anything the reader says. systemd gives the
+// socket for the doors as descriptor 0.
 
-const READERS: str = "/run/marrow/reader.sock"
+const READERS: str = "/run/marrow/readers"
 const CGROUPS: str = "/sys/fs/cgroup/agents.slice"
 const EACH: u64 = 8u64
-const TOTAL: u64 = 64u64
 const START_MS: u64 = 10_000u64
 // A connection keeps its place this long, so that an agent cannot make systemd start
 // readers without a pause. systemd stops a socket for good above 100 starts a second.
@@ -33,8 +32,6 @@ enum Heard { Part, Whoami, Wrong }
 
 pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
     std.os.fcntl_nonblocking(0i32, true)?
-    let listener = std.os.from_raw(0i32)
-    defer std.os.close_quiet(move listener)
     let all: Vec<Connection> = Vec.new()
     let fds: Vec<std.os.PollFd> = Vec.new()
     while true {
@@ -59,19 +56,21 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
         }
         let after = control.sys.now_ms()
         all.retain({ c => c.channel != NONE || after < c.opened + HOLD_MS })
-        if fds[0].revents != 0i16 { accept(listener, mut all)? }
+        if fds[0].revents != 0i16 { take(mut all) }
     }
 }
 
-fn accept(listener: std.os.Fd, mut all: Vec<Connection>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
-    let caller = try { std.os.unix_accept(listener)? } catch {
-        std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.ECONNABORTED => return
-        _ => ?
-    }
+fn take(mut all: Vec<Connection>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
+    let caller = try { std.os.from_raw(control.sys.Sys.recv_fd(0i32)?) } catch { std.os.Errno { .. } => return }
     let uid: Option<u32> = try { .Some(std.os.unix_peer(caller)?.uid()) } catch { std.os.Errno { .. } => .None }
     let agent = std.os.into_raw(move caller)
-    if uid is .Some(uid) && has_room(all, uid) && agent_name(accounts(), uid) is .Some(name) {
-        let channel = try { std.os.into_raw(move std.os.unix_connect_nonblocking(READERS)?) } catch {
+    // From before the last look, so that the place is free again a second after the caller went, however long this waits in
+    // between. `marrow-agent remove` relies on it.
+    let opened = control.sys.now_ms()
+    // The last look comes after the account's name. If the caller is still there, the name is its own, and not that of a
+    // later agent with the same number. One that has gone takes no place.
+    if uid is .Some(uid) && has_room(all, uid) && agent_name(accounts(), uid) is .Some(name) && !hung_up(agent) {
+        let channel = try { std.os.into_raw(move std.os.unix_connect_nonblocking("${READERS}/${name}.sock")?) } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("Cannot start a message reader for ${name}: error ${code}")
                 NONE
@@ -79,7 +78,7 @@ fn accept(listener: std.os.Fd, mut all: Vec<Connection>) needs { std.sys.Fs, std
         }
         // A failed one keeps its place too, so that an agent cannot repeat it without a pause and fill the journal.
         let kept = if channel == NONE { NONE } else { agent }
-        all.push(Connection { uid, name: name.clone(), opened: control.sys.now_ms(), agent: kept, channel, heard: std.bytes.Bytes.new() })
+        all.push(Connection { uid, name: name.clone(), opened, agent: kept, channel, heard: std.bytes.Bytes.new() })
         if channel != NONE { return }
     }
     let _ = control.sys.Sys.close(agent)
@@ -115,10 +114,10 @@ fn hear(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } 
     }
 }
 
-// The reader's first line names its own unit. It has read nothing from the agent yet.
+// The reader's first line says which of the agent's units it is. It has read nothing from the agent yet.
 fn hand_over(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
     if c.heard.len() <= 64 && std.bytes.find_byte_opt(c.heard, 10u8) is .None { return }
-    let .Some(path) = kill_path(c.heard) else {
+    let .Some(path) = kill_path(c.name, c.heard) else {
         end(mut c, "its reader did not name its unit")
         return
     }
@@ -152,10 +151,16 @@ fn end(mut c: Connection, why: str) needs { std.sys.Stdio, control.sys.Sys } {
     c.kill = NONE
 }
 
+fn hung_up(fd: i32) -> bool needs { control.sys.Sys } {
+    let look = [std.os.PollFd { fd, events: 0i16, revents: 0i16 }]
+    try { control.sys.wait(mut look, 0i32)? } catch { std.os.Errno { .. } => return true }
+    look[0].revents != 0i16
+}
+
 fn has_room(all: Vec<Connection>, uid: u32) -> bool {
     let same = 0u64
     for c in all { if c.uid == uid { same += 1 } }
-    all.len() < TOTAL && same < EACH
+    same < EACH
 }
 
 fn accounts() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/etc/passwd") ?? "" }
@@ -173,14 +178,14 @@ fn agent_name(passwd: str, uid: u32) -> Option<str> {
     .None
 }
 
-fn kill_path(heard: [u8]) -> Option<str> {
+fn kill_path(agent: str, heard: [u8]) -> Option<str> {
     if heard.len() < 2 || heard[heard.len() - 1] != 10u8 { return .None }
     let name = heard[0..heard.len() - 1]
     for b in name {
         if b != 45u8 && (b < 48u8 || b > 57u8) { return .None }
     }
     let text = std.text.from_utf8_slice(name) ?? ""
-    .Some("${CGROUPS}/marrow-reader@${text}.service/cgroup.kill")
+    .Some("${CGROUPS}/agents-${agent}.slice/marrow-reader-${agent}@${text}.service/cgroup.kill")
 }
 
 // A reader may have one question open at a time, so anything after one is wrong too.

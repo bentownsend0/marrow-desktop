@@ -2,6 +2,7 @@
 Description=Every program of every agent
 
 [Slice]
+# Each agent has its own limit below these (see agent-slice.conf).
 MemoryMax=50%
-TasksMax=2000
+TasksMax=4000
 CPUWeight=20

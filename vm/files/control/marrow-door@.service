@@ -1,0 +1,21 @@
+# This is a part of Marrow, like the control service. It runs no code of the agent and reads nothing that the agent sends, so
+# it stays after Stop. It must: the control service then closes each new connection, which would otherwise wait unanswered.
+[Unit]
+Description=Hands the connections of agent %i to the control service
+Requires=marrow-door@%i.socket
+After=marrow-door@%i.socket
+# If it ever crashes several times, the next connection still starts it again.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=person
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/local/libexec/marrow-control door
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

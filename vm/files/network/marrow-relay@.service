@@ -9,7 +9,7 @@ StartLimitIntervalSec=0
 
 [Service]
 # Stop ends everything in this group at once, and with it every connection.
-Slice=agents.slice
+Slice=agents-%i.slice
 User=marrow-relay
 Group=marrow-proxy
 ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd "$(sed -n "s/^http_port //p" /etc/marrow/addresses/%i)"'

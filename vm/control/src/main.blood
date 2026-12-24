@@ -1,7 +1,8 @@
 namespace control
 
-// One program with three roles. Without arguments it is the control service, with
-// `reader UNIT` the message reader for one connection, and with `bridge` the bridge.
+// One program with four roles. Without arguments it is the control service, with
+// `reader UNIT` the message reader for one connection, with `door` the door of one agent,
+// and with `bridge` the bridge.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
         let args = std.os.args()
@@ -10,6 +11,8 @@ pub fn main() -> u8 {
                 control.reader.read(args[1])?
             } else if args.len() == 1 && args[0] == "bridge" {
                 control.bridge.carry()?
+            } else if args.len() == 1 && args[0] == "door" {
+                control.door.open()?
             } else {
                 control.service.serve()?
             }

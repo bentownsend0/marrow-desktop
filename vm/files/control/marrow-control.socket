@@ -1,10 +1,10 @@
 [Unit]
-Description=Where agents connect to Marrow
+Description=Where the doors hand connections to the control service
 
 [Socket]
-ListenStream=/run/marrow/control.sock
-SocketGroup=agents
-SocketMode=0660
+ListenDatagram=/run/marrow/control.sock
+SocketUser=person
+SocketMode=0600
 # Above this limit systemd would close the socket for good. It has another limit that only makes callers wait.
 TriggerLimitIntervalSec=0
 

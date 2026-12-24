@@ -12,7 +12,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-Slice=agents.slice
+Slice=agents-%i.slice
 User=marrow-proxy
 ExecStart=/usr/sbin/squid -N -f /etc/marrow/squid.conf -n %i
 # Reads the list again and leaves open connections alone. For a new address only.
