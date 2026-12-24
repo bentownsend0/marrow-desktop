@@ -4,7 +4,7 @@ usage: view.py NAME
 The machine opens no port for this, and its SSH server still forwards none. This program takes connections on the Mac's
 own loopback address and joins each one, over a normal command, to a socket that only the person's account can open.
 Other programs on the Mac can reach that address too, so it asks for a password, which is new each time."""
-import ctypes, fcntl, os, secrets, signal, socket, subprocess, sys, threading
+import ctypes, fcntl, os, secrets, signal, socket, struct, subprocess, sys, threading
 
 machine = ["limactl", "shell", "--workdir", "/", sys.argv[1]]
 desktop = [*machine, "on-desktop"]
@@ -17,13 +17,13 @@ STOP = "systemctl --user stop marrow-view 2>/dev/null; systemctl --user show -P 
 
 
 def exactly(read, size):
-    data = b""
+    data = bytearray()
     while len(data) < size:
-        more = read(size - len(data))
+        more = read(min(size - len(data), 1 << 16))
         if not more:
             raise ConnectionError("closed")
         data += more
-    return data
+    return bytes(data)
 
 
 def right(password, challenge, answer):
@@ -64,14 +64,49 @@ def pump(come, go):
             go.sendall(data)
     except OSError:
         pass
-    shut(come)
-    shut(go)
+    finally:
+        shut(come)
+        shut(go)
+
+
+def ask(caller, desk):
+    """Copies what the caller says, and changes the list of formats that it takes: only ones that work and that need no
+    message this does not know. The library of wayvnc, neatvnc 0.9.1, makes broken pictures in ZRLE when a part of the
+    screen has some colours, and Screen Sharing then hangs up. The others are more kinds of key, size, fence and update."""
+    rest = {0: 19, 2: 3, 3: 9, 4: 7, 5: 5, 6: 7}   # the size of each message after its first byte, without what varies
+    broken, unknown, most = {16}, {-258, -308, -312, -313}, 10_000_004   # a clipboard: neatvnc takes no more either
+    try:
+        desk.sendall(exactly(caller.recv, 1))   # whether others may look too
+        while True:
+            kind = exactly(caller.recv, 1)
+            if kind[0] not in rest:
+                raise ConnectionError(f"Screen Sharing sent a message of the unknown kind {kind[0]}")
+            head = exactly(caller.recv, rest[kind[0]])
+            more = b""
+            if kind[0] == 2:
+                formats = struct.unpack(f">{int.from_bytes(head[1:], 'big')}i", exactly(caller.recv, 4 * int.from_bytes(head[1:], "big")))
+                formats = [each for each in formats if each not in broken | unknown]
+                head, more = head[:1] + len(formats).to_bytes(2, "big"), struct.pack(f">{len(formats)}i", *formats)
+            elif kind[0] == 6:   # a size below zero marks the newer form
+                size = abs(int.from_bytes(head[3:], "big", signed=True))
+                if size > most:
+                    raise ConnectionError(f"Screen Sharing sent a clipboard of {size} bytes")
+                more = exactly(caller.recv, size)
+            desk.sendall(kind + head + more)
+    except OSError as error:
+        if str(error) != "closed":
+            print(f"A connection ended: {error}", flush=True)
+    finally:
+        shut(caller)
+        shut(desk)
 
 
 def join(caller):
     """Joins a caller that has signed in to the desktop, which needs no password and has a newer version of the protocol."""
     # Sockets and not pipes, because shutting one ends a read whatever the programs at the other end do.
     desk, theirs = socket.socketpair()
+    for each in caller, desk:   # a side that takes nothing for a minute is gone, and the other may have hung up unseen
+        each.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", 60, 0))
     with desk:
         with theirs:   # in a group of its own, because limactl starts ssh, which would go on without it
             there = subprocess.Popen([*desktop, "sh", "-c", 'exec socat - "UNIX-CONNECT:$XDG_RUNTIME_DIR/marrow-view"'],
@@ -88,18 +123,20 @@ def join(caller):
             if exactly(desk.recv, 4) != bytes(4):
                 raise ConnectionError("the desktop refused")
             late.cancel()
-            up = threading.Thread(target=pump, args=(caller, desk), daemon=True)
+            up = threading.Thread(target=ask, args=(caller, desk), daemon=True)
             up.start()
             pump(desk, caller)
             up.join()
         finally:
             late.cancel()
             shut(desk)   # without input, socat and then ssh and limactl end by themselves
-            try:
-                there.wait(5)
-            except subprocess.TimeoutExpired:
-                os.killpg(there.pid, signal.SIGTERM)
-                there.wait()
+            for end in signal.SIGTERM, signal.SIGKILL, None:
+                try:
+                    there.wait(5)
+                    break
+                except subprocess.TimeoutExpired:
+                    if end:
+                        os.killpg(there.pid, end)
 
 
 def serve(caller, password, places):
