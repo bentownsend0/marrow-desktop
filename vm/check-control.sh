@@ -2,11 +2,14 @@
 # Runs inside the virtual machine as the development account. check.sh sends it.
 # It makes agents and connects them to the control service: over SSH, installed and in a tab. Then it sends hostile
 # input and takes over a message reader. Each refused attempt also runs as the administrator outside, where it must work.
+# usage: check-control.sh [SECONDS [SEED]]. It sends random input for this long. `make fuzz` does it for 10 minutes.
 set -Eeuo pipefail
 trap 'echo "FAILED: line $LINENO: $BASH_COMMAND" >&2' ERR
 fail() { echo "FAILED: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 until_true() { for _ in $(seq 100); do ! "$@" >/dev/null 2>&1 || return 0; sleep .1; done; fail "this did not happen in 10 seconds: $*"; }
+seconds=${1:-6} seed=${2:-$RANDOM}
+[[ $seconds =~ ^[1-9][0-9]{0,4}$ && $seconds -ge 4 && $seed =~ ^(0|[1-9][0-9]{0,8})$ ]] || fail "SECONDS is a number from 4 to 99999, and SEED one of at most 9 digits"
 in=controlin$$ ssh=controlssh$$ tab=controltab$$ gone=controlgone$$ stopped= made=()
 dropin=/run/systemd/system/marrow-reader@.service.d
 sudo test -e /var/lib/marrow/agents/allowed || fail "agents are stopped. Run 'sudo marrow-agent allow' in the machine first"
@@ -19,6 +22,8 @@ tmp=$(mktemp -d); chmod 755 "$tmp"
 clean() {
   trap - ERR; set +e
   jobs -p | xargs -r kill 2>/dev/null
+  # One that was taken over stays when nobody ends it.
+  sudo systemctl kill -sKILL 'marrow-reader@*.service'
   sudo rm -f "$dropin/check.conf"; sudo rmdir "$dropin" 2>/dev/null; sudo systemctl daemon-reload
   [ -z "$stopped" ] || sudo marrow-agent allow
   for name in "${made[@]}"; do sudo marrow-agent remove $name; done
@@ -30,7 +35,7 @@ no_readers() { [ -z "$(readers)" ]; }
 
 meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
 whoami='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{'$meta',"name":"whoami","arguments":{}}}'
-named() { grep -qF "\"content\":[{\"type\":\"text\",\"text\":\"$2\"}]" <<< "$1" || fail "$3: $2 did not get its own name: $1"; ok "$3 gets its own name"; }
+named() { [ "$1" = '{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"'$2'"}],"isError":false,"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"marrow","version":"0.1.0"}}}}' ] || fail "$3: $2 did not get its own name: $1"; ok "$3 gets its own name"; }
 
 # Each way in, through the bridge.
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/key"
@@ -87,10 +92,47 @@ static int take_agent(void) {
   return fd;
 }
 
+// Passes everything on both ways, so that the agent itself speaks to the control service. It stays when both have gone.
+static void relay(int agent) {
+  char all[4096]; struct pollfd p[2] = {{.fd = 0, .events = POLLIN}, {.fd = agent, .events = POLLIN}};
+  for (;;) {
+    poll(p, 2, -1);
+    for (int i = 0; i < 2; i++) if (p[i].fd >= 0 && p[i].revents) {
+      ssize_t got = read(p[i].fd, all, sizeof all);
+      if (got <= 0 || write(i ? 0 : agent, all, got) != got) p[i].fd = -1;
+    }
+  }
+}
+
+// Names its unit well most of the time, and otherwise in a way that no reader should. It never gives the name of another
+// reader's unit, which the control service would believe: a reader says this before it has anything from an agent, and
+// once, so no agent can have taken it over yet. The number in the unit's name and the seed decide, as in way() below.
+static void introduce(const char *unit, const char *seed, const char *first) {
+  uint32_t n = (uint32_t)strtoul(unit, 0, 10) - (uint32_t)strtoul(first, 0, 10), way = ((uint32_t)atoi(seed) + n) * 2654435761u;
+  way = (way ^ way >> 16) % 24;
+  if (n < 40 && (way == 0 || way == 7)) way = 8;  // these take 10 seconds, which a short run does not have
+  if (n == 3) way = 5;  // so that every run has a wrong one
+  switch (way) {
+    case 0: break;  // it ends when the service gives up, because no agent reaches a reader before it has named its unit
+    case 1: _exit(0);
+    case 2: dprintf(0, "%.3s", unit); poll(0, 0, 50); dprintf(0, "%s\n", unit + 3); break;
+    case 3: dprintf(0, "%0300d", 1); break;
+    case 4: dprintf(0, "%s\nwhoami\n", unit); break;
+    case 5: dprintf(0, "9-9-9\n"); break;
+    case 6: dprintf(0, "../%s\n", unit); break;
+    case 7: dprintf(0, "%s", unit); break;
+    default: dprintf(0, "%s\n", unit);
+  }
+}
+
 int main(int n, char **args) {
   char line[256], *what, *to;
   int outside = n > 1 && !strcmp(args[1], "outside"), from = 0;
   signal(SIGPIPE, SIG_IGN);
+  if (n > 4) {
+    introduce(args[1], args[3], args[4]); int agent = take_agent();
+    dprintf(agent, "%s\n", args[1]); relay(agent);   // the test then knows how this reader introduced itself
+  }
   if (!outside) { dprintf(0, "%s\n", args[1]); from = out = take_agent(); }
   for (;;) {
     size_t at = 0;
@@ -134,8 +176,8 @@ clang-19 -O1 -static -o "$tmp/attack" "$tmp/attack.c"
 echo hello | sudo -u person tee "/home/person/.control$$" >/dev/null
 
 cat > "$tmp/check.py" <<'P'
-import json, os, pwd, socket, subprocess, sys, threading, time
-tmp, whoami, a, b, gone, saved, private = sys.argv[1:]
+import itertools, json, os, pwd, random, re, socket, subprocess, sys, threading, time
+tmp, whoami, a, b, gone, saved, private, seconds, seed = sys.argv[1:]
 whoami += "\n"
 CONTROL, READER = "/run/marrow/control.sock", "/run/marrow/reader.sock"
 
@@ -151,6 +193,45 @@ def readers(): return [line.split()[0] for line in run("systemctl", "list-units"
 def pid(unit): return int(run("systemctl", "show", "-P", "MainPID", unit))
 def none_left(): until(lambda: not readers(), "every reader ends")
 
+def answers(data, name=a):
+    """The whole answer that a message must get, as answer() in message.blood decides it, or none."""
+    def refuse(what): raise ValueError(what)
+    def reply(id, **what): return [{"jsonrpc": "2.0", **({} if id is None else {"id": id}), **what}]
+    def error(id, code, message, **more): return reply(id, error={"code": code, "message": message, **more})
+    def result(**fields): return reply(given, result={"resultType": "complete", **fields, "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "marrow", "version": "0.1.0"}}})
+    cacheable = {"ttlMs": 3600000, "cacheScope": "public"}
+    def unsupported(asked): return error(given, -32022, "Unsupported protocol version", data={"supported": ["2026-07-28"], "requested": asked})
+    def text(of, key): return of[key] if isinstance(of, dict) and isinstance(of.get(key), str) else ""
+    no_json, no_request = (-32700, "This is not JSON"), (-32600, "This is not a JSON-RPC 2.0 request")
+    try: said = json.loads(data.decode(), parse_constant=refuse)
+    except (ValueError, RecursionError): return error(None, *no_json)
+    if data.startswith(b'{"a":' * 129): return error(None, *no_json)   # Blood reads 128 levels at most
+    if not isinstance(said, dict): return error(None, *no_request)
+    given = said.get("id") if type(said.get("id")) in (int, str) else None
+    method, params = text(said, "method"), said.get("params")
+    if not method or text(said, "jsonrpc") != "2.0": return error(given, *no_request)
+    if "id" not in said: return []
+    if given is None: return error(None, *no_request)
+    if method == "initialize": return unsupported(text(params, "protocolVersion"))
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    version = text(meta, "io.modelcontextprotocol/protocolVersion")
+    if not version or not isinstance(meta.get("io.modelcontextprotocol/clientCapabilities"), dict): return error(given, -32602, "_meta must have a protocolVersion and clientCapabilities")
+    if version != "2026-07-28": return unsupported(version)
+    if method == "server/discover": return result(supportedVersions=["2026-07-28"], capabilities={"tools": {}}, **cacheable)
+    if method == "tools/list": return result(tools=[{"name": "whoami", "description": "Returns the name that Marrow knows this agent by.", "inputSchema": {"type": "object", "additionalProperties": False}}], **cacheable)
+    if method != "tools/call": return error(given, -32601, "Marrow does not have this method")
+    if text(params, "name") != "whoami" or params.get("arguments", {}) != {}: return error(given, -32602, "The only tool is whoami, and it takes no arguments")
+    return result(content=[{"type": "text", "text": name}], isError=False)
+def read(line):
+    """An answer. Python would keep only the last of two fields with the same name."""
+    def once(fields):
+        if len(dict(fields)) != len(fields): raise ValueError(f"an answer has a field twice: {line[:300]}")
+        return dict(fields)
+    return json.loads(line, object_pairs_hook=once)
+def same(line, want):   # as text, because 1, 1.0 and True are equal in Python
+    return json.dumps(read(line), sort_keys=True) == json.dumps(want, sort_keys=True)
+asked = itertools.count()
+
 class Agent:
     """A connection of one account. The kernel notes the account at the moment of connecting."""
     lock = threading.Lock()
@@ -161,29 +242,44 @@ class Agent:
             try: self.s.connect(path)
             finally: os.seteuid(0); os.setegid(0)
     def send(self, data):
+        self.s.settimeout(10)
         try: self.s.sendall(data.encode() if isinstance(data, str) else data)
         except (BrokenPipeError, ConnectionResetError): pass   # line() then says that the connection is closed
         return self
     def line(self, seconds=10):
-        """The next line, or None when the connection is closed."""
-        self.s.settimeout(seconds)
+        """The next line, or None when the connection is closed. All of it must be there in time."""
+        end = time.monotonic() + seconds
         while b"\n" not in self.rest:
+            left = end - time.monotonic()
+            if left <= 0: raise TimeoutError(f"no whole line in {seconds} seconds")
+            self.s.settimeout(left)
             try: got = self.s.recv(65536)
             except ConnectionResetError: got = b""
+            if not got and self.rest: raise Exception(f"the connection ended in the middle of a line: {self.rest[:300]}")
             if not got: return None
             self.rest += got
         line, self.rest = self.rest.split(b"\n", 1); return line.decode()
+    def ends(self):
+        """Says that no more comes, and nothing more may come back."""
+        self.s.shutdown(socket.SHUT_WR)
+        if (more := self.line()) is not None: raise Exception(f"more than the answers: {more[:300]}")
     def name(self):
-        said = self.send(whoami).line(); return said and json.loads(said)["result"]["content"][0]["text"]
+        """The name in the answer to a new request, or None when the connection is closed. The rest of the answer must be right too."""
+        message = whoami.replace('"id":1', f'"id":"name {next(asked)}"'); said = self.send(message).line()
+        if said is None: return None
+        name = read(said)["result"]["content"][0]["text"]
+        if not same(said, answers(message.strip().encode(), name)[0]): raise Exception(f"a wrong answer to {message.strip()}: {said[:300]}")
+        return name
     def do(self, attempt): return self.send(attempt + "\n").line(20)
     def close(self): self.s.close()
 
 def agent(name): return Agent("agent-" + name)
 def named(name, when):
-    c = agent(name); start = time.monotonic(); got = c.name(); c.close()
+    c = agent(name); start = time.monotonic(); got = c.name(); took = time.monotonic() - start
     if got != name: fail(f"{when}: {name} got {got}")
-    if time.monotonic() - start > 3: fail(f"{when}: {name} waited {time.monotonic() - start:.1f} seconds")
-def code(line): return line and json.loads(line)["error"]["code"]
+    if took > 3: fail(f"{when}: {name} waited {took:.1f} seconds")
+    c.ends(); c.close()
+def code(line): return line and read(line)["error"]["code"]
 
 # A message that never ends. The rest of the tests run beside it. The pause shows that its time counts from its first bytes, not
 # from the answer before it.
@@ -221,11 +317,12 @@ for text, want in (b"{", -32700), (b"\xff\xfe\n", -32700), (b"\0" * 100, -32700)
     got = code(c.send(text.rstrip(b"\n") + b"\n").line())
     if got != want: fail(f"{text[:30]}: {got} and not {want}")
     if c.name() != a: fail(f"the connection does not work after {text[:30]}")
-if [json.loads(line)["id"] for line in (c.send(whoami * 50) and [c.line() for _ in range(50)])] != [1] * 50: fail("many requests at once")
-c.close(); ok("malformed messages get an error, and the connection still works")
+every = [whoami.replace('"id":1', f'"id":{n}') for n in range(50)]; c.send("".join(every))
+if not all(same(c.line(), *answers(one.strip().encode())) for one in every): fail("many requests at once")
+c.ends(); c.close(); ok("malformed messages get an error, and the connection still works")
 c = agent(a); full = whoami.rstrip("\n").ljust(65536) + "\n"
-if json.loads(c.send(full).line())["result"]["content"][0]["text"] != a: fail("a message of the full size does not work")
-c.close(); c = agent(a)
+if not same(c.send(full).line(), *answers(full.strip().encode())): fail("a message of the full size does not work")
+c.ends(); c.close(); c = agent(a)
 if code(c.send(b"x" * 65537).line()) != -32600 or c.line() is not None: fail("a message above the limit was not refused")
 c.close(); ok("refused: a message above the limit")
 c = agent(a).send(whoami); c.s.shutdown(socket.SHUT_WR)
@@ -335,10 +432,136 @@ for layer, more, process, path, net, forks in (
     c.close(); until(lambda: readers() == [victim], "a reader that wants to stay ends")
     ok("a reader that wants to stay ends with its connection")
     if other.name() != b: fail("the other agent's connection has ended")
-    other.close(); none_left()
+    other.ends(); other.close(); none_left()
 os.remove(saved); run("systemctl", "daemon-reload"); named(a, "at the end"); none_left()
+
+# Random input. The first agent sends it, and the other one must not notice.
+def fail(what): sys.exit(f"FAILED: {what}. This was random input with seed {seed}")
+seconds, seed = int(seconds), int(seed)
+service = pid("marrow-control.service")
+def use(process):
+    with Agent.lock:   # while an agent connects, this whole program has its account
+        try:
+            with open(f"/proc/{process}/status") as f: kilobytes = int(re.search(r"VmRSS:\s+(\d+)", f.read())[1])
+            return kilobytes, len(os.listdir(f"/proc/{process}/fd"))
+        except (OSError, TypeError): fail(f"process {process} ended")
+def junk(r):
+    """One wrong message without its end. A damaged one can still be a good request, or a notification, which gets no answer."""
+    good = whoami.strip().replace("tools/call", r.choice(("tools/call", "tools/list", "server/discover"))).encode(); kind = r.randrange(7)
+    if kind == 0: return r.randbytes(r.randrange(300)).replace(b"\n", b" ")
+    if kind == 1: return b"[" * r.randrange(1, 60000)
+    if kind == 2: return good.replace(b":1,", b":" + json.dumps("\u2028\\" * r.randrange(4000)).encode() + b",", 1)
+    if kind == 3: return b'{"a":' * r.randrange(200) + b"1" + b"}" * r.randrange(200)
+    damaged = bytearray(good)
+    for _ in range(r.randrange(1, 6)):
+        at = r.randrange(len(damaged))
+        if kind == 4: damaged[at] = r.choice(b'"{}[]:,\\ 0\xff')
+        elif kind == 5: del damaged[at:at + r.randrange(20)]; damaged = damaged or bytearray(b" ")
+        else: damaged[at:at] = damaged[r.randrange(len(damaged)):][:50]
+    return bytes(damaged)
+def in_pieces(c, r, data):
+    while data: size = r.choice((1, 7, 100, 5000, 100000)); c.send(data[:size]); data = data[size:]
+def to_reader(r, end, i):
+    """Whatever came before, the next good request on the same connection gets its answer."""
+    for n in itertools.count():
+        c = long if i == 0 else agent(a); opened = time.monotonic()   # the first worker stays with one reader, whose memory is watched
+        for turn in itertools.count() if i == 0 else range(r.choice((1, 5, 100))):
+            if time.monotonic() > end: break
+            messages = [junk(r) for _ in range(r.randrange(4))] + [whoami.strip().replace('"id":1', f'"id":"turn {turn}"').encode()]
+            data = b"".join(m + b"\n" for m in messages)
+            at[i] = f"connection {n}, turn {turn}, {len(data)} bytes that start with {data[:300]}"; in_pieces(c, r, data)
+            for message in messages:
+                for want in answers(message):
+                    line = c.line()
+                    if not line or not same(line, want): raise Exception(f"the answer to {message[:300]} is not {want}: {line and line[:300]}")
+        if i == 0: return   # its end comes after the look at the reader's memory
+        if r.random() < .3: c.send(junk(r))
+        c.ends()
+        if time.monotonic() > end: return
+        c.close(); time.sleep(max(0, opened + 1.1 - time.monotonic()))
+def way(n):
+    """How the n-th reader introduces itself, as in introduce() above. True when the control service must accept that."""
+    x = (seed + n) * 2654435761 % 2**32; x = (x ^ x >> 16) % 24
+    return n != 3 and (x == 2 or x > 7 or n < 40 and x in (0, 7))
+def to_service(r, end, i):
+    """A reader that was taken over gets the name of its own agent for a good request, and is ended for any other."""
+    def hear(answers):
+        """The answers until the connection ends, or this many."""
+        for got in range(answers):
+            line = c.line()
+            if line is None: return got
+            if line != a: raise Exception(f"the control service said {line}")
+            names[0] += 1
+        return answers
+    for n in itertools.count():
+        if time.monotonic() > end: return
+        c = agent(a); opened = time.monotonic(); at[i] = f"connection {n}, the first request"; made[0] += 1
+        unit = c.send("whoami\n").line(15)   # a reader has 10 seconds to introduce itself
+        if unit is not None:
+            if not way(int(unit.split("-")[0]) - first): raise Exception(f"the control service accepted reader {unit}, which introduced itself wrongly")
+            met[0] += 1
+        going = unit is not None
+        if going and hear(1) != 1: raise Exception("the first request got no answer")
+        for turn in range(r.randrange(1, 200)):
+            if not going or time.monotonic() > end: break
+            bad = b"" if r.random() < .8 else r.choice((b"whoami", b"\n", b"whoami\nwhoami\n", f"whoami {b}\n".encode(), b"\0", r.randbytes(r.randrange(1, 5000))))
+            at[i] = f"connection {n}, turn {turn}, {bad[:300]} and a good request"
+            # Good requests that each wait for their answer all count. Of those that arrive together none does.
+            if bad.count(b"whoami\n") == 2:
+                for _ in range(3):
+                    c.send("whoami\n")
+                    if hear(1) != 1: raise Exception("a good request got no answer")
+                c.send(bad + b"whoami\n")
+            else: in_pieces(c, r, bad + b"whoami\n")
+            got = hear(1); going = not bad
+            if got != going: raise Exception(f"{got} answers and not {int(going)}")
+        if going:
+            c.send("nothing\n")
+            if hear(1): raise Exception("an answer to a wrong request")
+        c.close(); time.sleep(max(0, opened + 1.1 - time.monotonic()))
+def fuzz(what, send, processes, beside):
+    end = time.monotonic() + seconds / 2; wrong = []; before = [use(p) for p in processes]
+    def one(i):
+        try: send(random.Random(f"{seed} {i}"), end, i)
+        except Exception as e: wrong.append(f"worker {i}, {at[i]}: {e!r}")
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(6)]
+    for t in threads: t.start()
+    while time.monotonic() < end and not wrong: beside(); time.sleep(.3)
+    for t in threads: t.join(max(0, end + 40 - time.monotonic()))
+    if wrong or any(t.is_alive() for t in threads): fail(f"{what}: {wrong or 'it hangs: ' + str(at)}")
+    if pid("marrow-control.service") != service: fail(f"{what}: the control service started again")
+    after = [use(p) for p in processes]
+    print("memory in kB, open files:", before, after)
+    if any(new[0] > old[0] + 1024 for old, new in zip(before, after)): fail(f"{what}: memory grows from {before} to {after}")
+print("random input with seed", seed, flush=True)
+free_places(); quiet = use(service); at = [""] * 6; names, made, met = [0], [0], [0]
+since = int(time.time()); long = agent(a); long.name(); reader = pid(only_reader()); opened = use(reader)
+fuzz("random messages", to_reader, [service, reader], lambda: named(b, "beside random input"))
+if use(reader)[1] != opened[1]: fail(f"the reader had {opened[1]} open files and has {use(reader)[1]}")
+long.ends(); long.close(); none_left()
+# Every agent took all its answers, so a reader ends well, or the control service ends it with SIGKILL first.
+run("journalctl", "--sync")
+ends = run("journalctl", "-q", "-o", "cat", "_PID=1", f"--since=@{since}", "--grep=marrow-reader@.*(code=|oom-kill|Deactivated)").splitlines()
+if wrong := [e for e in ends if "status=9/KILL" not in e and "Deactivated successfully" not in e]: fail(f"{len(wrong)} readers crashed: {wrong[0]}")
+if not ends: fail("the journal does not say how the readers ended")
+ok(f"random messages for {seconds // 2} seconds, seed {seed}: every good request after them is answered")
+other = agent(b); other.name()
+def still():   # a new connection would get a reader that was taken over, too
+    start = time.monotonic()
+    if other.name() != b or time.monotonic() - start > 3: fail("the other agent was disturbed")
+victim = only_reader(); target = pid(victim)
+first = int(re.search('@([0-9]+)-', victim)[1]) + 1; take_over(f"ExecStart=\nExecStart=/attack %i random {seed} {first}\n")
+free_places()   # or connections of the first part still count, and some of these get no reader
+fuzz("a reader that was taken over", to_service, [service], still)
+if met[0] != (want := sum(map(way, range(made[0])))) or not want: fail(f"{met[0]} of {made[0]} readers got an answer, and not {want}")
+os.remove(saved); run("systemctl", "daemon-reload"); until(lambda: readers() == [victim], "the readers that were taken over end", 15)
+still()
+if pid(victim) != target: fail("the other agent's reader was disturbed")
+other.ends(); other.close(); none_left(); until(lambda: use(service)[1] == quiet[1], "the control service closes every connection")
+if use(service)[0] > quiet[0] + 1024: fail(f"the control service had {quiet[0]} kB before the random input and has {use(service)[0]} after it")
+ok(f"random requests from a reader that was taken over for {seconds // 2} seconds, seed {seed}: {names[0]} answers, all with its own agent's name")
 P
-sudo python3 -I "$tmp/check.py" "$tmp" "$whoami" $in $ssh $gone $dropin/check.conf "/home/person/.control$$"
+sudo python3 -I "$tmp/check.py" "$tmp" "$whoami" $in $ssh $gone $dropin/check.conf "/home/person/.control$$" "$seconds" "$seed"
 
 [ "$(ps -o user= -C marrow-control | sort -u)" = person ] && ! grep -h '^Cap.*:.*[1-9a-f]' "/proc/$(systemctl show -P MainPID marrow-control)/status" || fail "the control service has more rights than the person"
 ok "the control service has no administrator rights"

@@ -33,4 +33,9 @@ make vm-check  # check that the machine and its agent accounts are closed off as
 
 Checking or building a program with an interface takes about 4 GB of memory, and the virtual machine has 6 GB. Run only one of `make run`, `make check`, `make pictures` and `make graphics` at a time.
 
+`make fuzz` sends random input to the message reader and the control service, in the machine set aside for tests. Run `make vm` there first, and then `make fuzz` after a change to [vm/control](vm/control). It has two parts:
+
+- Blood's own seeded tests call the code directly for 20 seconds each. A failure prints a token, and `blood test --replay TOKEN` in `vm/control` repeats it. `make check` runs the same tests for a moment each time.
+- The live part talks to the running service for ten minutes, or for `FOR` seconds. A failure prints its seed, and `make fuzz FOR=60 SEED=77` makes the same random choices again. Timing can still change what is sent, so a failure may not come back. `make vm-check` runs it for 6 seconds.
+
 `make pictures` compares pictures of the gallery, a glass panel and the menu bar with the colours in the mockup. It also checks that a maximised window does not cover the bar, and that its menus work from the keyboard under labwc. It needs the desktop's own compositor and theme, so it is not part of `make check`. Run it after a change to [apps/marrow_ui](apps/marrow_ui), [apps/menu_bar](apps/menu_bar), [vm/blood.patch](vm/blood.patch) or the window theme.

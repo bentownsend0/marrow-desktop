@@ -16,6 +16,6 @@ It reads messages from programs we do not trust, in a young language.
 
 ## Done when
 
-- [ ] A 10-minute run finds no crash, hang or memory growth.
-- [ ] The message reader that was taken over reaches only what its own agent can.
-- [ ] Each crash found becomes a permanent test.
+- [x] A 10-minute run finds no crash, hang or memory growth. `make fuzz` does this.
+- [x] The message reader that was taken over reaches only what its own agent can. Ticket 010 added these tests to `vm/check-control.sh`.
+- [x] Each crash found becomes a permanent test. There was none. Every `make check` runs a short version of the tests in Blood, and every `make vm-check` one of the live test.

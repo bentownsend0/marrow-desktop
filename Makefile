@@ -3,13 +3,15 @@ VM ?= marrow
 APP ?= docs/research/graphics
 ARGS ?= window
 SHOT ?= build/desktop.png
+FOR ?= 600
+export FOR SEED
 IN := limactl shell --workdir / $(VM)
 # Runs a command with a /mnt of its own. What the command mounts there is in memory and is gone when it ends.
 ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run view shot vm-check isolation graphics pictures kernel check check-fast
+.PHONY: vm run view shot vm-check isolation graphics pictures kernel check check-fast fuzz
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
@@ -26,6 +28,14 @@ shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual 
 
 vm-check: ## Check the virtual machine, and that agent accounts are closed off. It stops all agents, so it runs only in a machine that you have set aside for tests
 	vm/check.sh '$(VM)'
+
+fuzz: ## Send random input to the message reader and the control service for 10 minutes, or for FOR seconds, after about a minute of tests in Blood. A failure in the live part names its SEED. Only for an up-to-date machine for tests, like vm-check
+	$(SEND) vm pins.env control files/control | $(ASIDE) sh -ec 'fail() { echo "FAILED: $$*" >&2; exit 1; }; \
+	  [ -e /etc/marrow/only-for-tests ] || fail "this machine is not set aside for tests"; \
+	  mount -t tmpfs tmpfs /mnt; cd /mnt; tar -x; \
+	  find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cmp -s - /usr/local/lib/marrow-control.sum || fail "this machine runs another version of the control service or of Blood. Run make vm first"; \
+	  cd control; BLOOD_CC=clang-19 blood test . --fuzz 20s'
+	$(IN) bash -c 'script=$$(cat); [ -n "$$script" ] && exec bash -c "$$script" fuzz "$$@" </dev/null' fuzz "$$FOR" "$$SEED" < vm/check-control.sh
 
 kernel: ## Build the kernel and test it in QEMU, inside the virtual machine
 	$(SEND) kernel --exclude build . | $(ASIDE) sh -ec 'mount -t tmpfs tmpfs /mnt; cd /mnt; tar -x; make -s -j4 test'

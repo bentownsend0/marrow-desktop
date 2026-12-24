@@ -93,6 +93,7 @@ if ! [ -e "$blood" ]; then
   ./fetch.sh "$BLOOD_URL" "$BLOOD_SHA256" "$tmp/blood.tar.gz"
   mkdir "$tmp/blood"; tar -xzf "$tmp/blood.tar.gz" -C "$tmp/blood" --no-same-owner; chmod 755 "$tmp/blood"; mv "$tmp/blood" "$blood"
 fi
+rm -f /usr/local/lib/marrow-control.sum   # from here on Blood and the control service may not match, until both are done
 ln -sfn "$blood/blood" /usr/local/bin/blood
 if [ "$(cat /usr/local/lib/wgpu.sha256 2>/dev/null)" != "$WGPU_SHA256" ]; then
   ./fetch.sh "$WGPU_URL" "$WGPU_SHA256" "$tmp/wgpu.zip"
@@ -117,6 +118,8 @@ install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
 install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-reader.socket files/control/marrow-reader@.service $units/
 # The sockets are not started again, because the agents that run now would lose the way to them.
 systemctl daemon-reload; systemctl enable -q --now marrow-control.socket; systemctl try-restart marrow-control.service
+# `make fuzz` compares this, so that it does not test an older version than the one in the checkout.
+find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
 
 echo "== Desktop"
 # Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11.

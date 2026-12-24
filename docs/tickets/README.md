@@ -22,7 +22,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
 | [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033 |
 | [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
-| [017: Test malformed input to the control service](017-test-malformed-input-to-the-control-service.md) | 010 |
+| [017: Test malformed input to the control service](completed/017-test-malformed-input-to-the-control-service.md) | finished |
 | [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
 | [019: Limit agents' network access](completed/019-limit-agents-network-access.md) | finished |
 | [020: Add grants and file actions](020-add-grants-and-file-actions.md) | 010, 023 |

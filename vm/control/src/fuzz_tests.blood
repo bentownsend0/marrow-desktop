@@ -1,0 +1,108 @@
+namespace control.message
+
+// An agent may send anything, so these tests draw what it sends. Each `blood test` tries a
+// little of it. `make fuzz` goes on for longer, and gives a token that repeats a failure.
+
+const VALUES: [str; 23] = ["", "null", "true", "0", "-0", "7", "-1", "1.5", "1e9", "99999999999999999999999999", "\"\"", "\"2.0\"", "\"a\\\"b\\n\"",
+    "\"\\ud800\"", "\"\\u0000\"", "\"\u{2028}\u{202e}é\"", "[]", "{}", "[[[1]]]", "{\"id\":1}", "\"tools/call\"", "\"whoami\"", "\"2026-07-28\""]
+const METHODS: [str; 5] = ["\"tools/call\"", "\"tools/list\"", "\"server/discover\"", "\"initialize\"", "\"other\""]
+const METAS: [str; 2] = ["{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}",
+    "{\"io.modelcontextprotocol/protocolVersion\":\"2025-06-18\",\"io.modelcontextprotocol/clientCapabilities\":{}}"]
+
+test "any bytes get a well-formed answer" (seed: u64, mut t: std.Tape) {
+    let line = t.bytes(200)
+    check(line)?
+}
+
+test "any mix of fields gets a well-formed answer" (seed: u64, mut t: std.Tape) {
+    let line = message(mut t)
+    check(std.bytes.of_str(line))?
+}
+
+test "a damaged message gets a well-formed answer" (seed: u64, mut t: std.Tape) {
+    let line = std.bytes.Bytes.new()
+    line.push_bytes(std.bytes.of_str(message(mut t)))
+    for _ in 0..t.uint_span(1, 4) {
+        let at = t.pick(line.len())
+        let rest = line.view_of()[at..line.len()].to_vec()
+        line.truncate(at)
+        match t.pick(3) {
+            0 => line.push_byte(t.pick(256).to_u8())
+            1 => line.push_bytes(t.bytes(8))
+            _ => line.push_bytes(rest)
+        }
+        line.push_bytes(rest[t.pick(rest.len())..rest.len()])
+    }
+    check(line.view_of())?
+}
+
+// A request with some fields right, some wrong, some missing and some twice.
+fn message(mut t: std.Tape) -> str {
+    let call = "{${field(mut t, "name", ["\"whoami\""])}${field(mut t, "arguments", ["{}"])}${field(mut t, "_meta", METAS)}\"x\":0}"
+    "{${field(mut t, "jsonrpc", ["\"2.0\""])}${field(mut t, "id", ["1", "\"a\""])}${field(mut t, "method", METHODS)}${field(mut t, "params", [call])}\"x\":0}"
+}
+
+fn field(mut t: std.Tape, key: str, right: [str]) -> str {
+    let good = "\"${key}\":${right[t.pick(right.len())]},"
+    // A tape that has run out gives 0, so 0 must be right. Otherwise few messages get past the first checks.
+    match t.pick(12) {
+        1 => ""
+        2 => "\"${key}\":${VALUES[t.pick(VALUES.len())]},"
+        3 => "${good}\"${key}\":${VALUES[t.pick(VALUES.len())]},"
+        _ => good
+    }
+}
+
+fn check(line: [u8]) needs { std.test.Asserts } fails { std.json.Bad, NotFound } {
+    let sent: Option<std.json.Value> = try { .Some(std.json.Value.parse_bytes(line)?) } catch { std.json.Bad { .. } => .None }
+    let id: Option<str> = match sent {
+        .Some(v) => match v.get_view("id") {
+            .Some(id) => .Some(id.encode())
+            .None => .None
+        }
+        .None => .None
+    }
+    // The answer must have this id, or none when the request had none that counts.
+    let good: Option<str> = match id {
+        .Some(id) if may_be_id(id) => .Some(id.clone())
+        _ => .None
+    }
+    match answer(line) {
+        .Silent => { assert sent is .Some(_) && id is .None }
+        .Reply { text } => {
+            reply_fits(text, good)?
+            if id is .Some(_) && good is .None {
+                let error = std.json.Value.parse_bytes(std.bytes.of_str(text))?.get("error")?
+                assert error.get("code")?.encode() == "-32600"
+            }
+        }
+        .Whoami { id: asked } => {
+            assert good is .Some(_) && good == .Some(asked.encode())
+            let text = whoami(asked, "claude")
+            reply_fits(text, good)?
+            assert std.json.Value.parse_bytes(std.bytes.of_str(text))?.get_view("error") is .None
+        }
+    }
+}
+
+// Text or a whole number, from the JSON itself, so that a mistake in `is_id` shows.
+fn may_be_id(json: str) -> bool {
+    if json.starts_with("\"") { return true }
+    for other in [".", "e", "E", "[", "{", "t", "n"] {
+        if json.contains(other) { return false }
+    }
+    true
+}
+
+// One line of JSON with a result or an error, for the request that was sent and no other.
+fn reply_fits(text: str, id: Option<str>) needs { std.test.Asserts } fails { std.json.Bad, NotFound } {
+    let bytes = std.bytes.of_str(text)
+    assert std.bytes.find_byte_opt(bytes, 10u8) is .None
+    let v = std.json.Value.parse_bytes(bytes)?
+    assert control.message.text(v, "jsonrpc") == "2.0"
+    assert (v.get_view("result") is .Some(_)) != (v.get_view("error") is .Some(_))
+    match v.get_view("id") {
+        .Some(found) => { assert id == .Some(found.encode()) }
+        .None => { assert id is .None && v.get_view("error") is .Some(_) }
+    }
+}
