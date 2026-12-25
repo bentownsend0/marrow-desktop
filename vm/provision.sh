@@ -54,10 +54,11 @@ if ! [ -e /home/person ]; then   # It gets its name last, so an interrupted run 
 fi
 # Agent accounts (ADR 0005). marrow-agent adds them.
 getent group agents >/dev/null || groupadd --system agents
-install -d /workspace /etc/marrow/agent-keys; install -d -m 700 /var/lib/agents
+install -d /workspace /etc/marrow/agent-keys /etc/marrow/apps; install -d -m 700 /var/lib/agents
 if ! [ -e /var/lib/marrow/agents ]; then   # The first time, agents are allowed. Later, Stop stays in force.
   mkdir -m 700 "$tmp/agents"; touch "$tmp/agents/allowed"; mv "$tmp/agents" /var/lib/marrow/
 fi
+chown root:person /var/lib/marrow/agents; chmod 710 /var/lib/marrow/agents   # the control service and the windows of agents look whether the file is there
 units=/etc/systemd/system
 install -m 755 files/agents/marrow-agent /usr/local/sbin/
 install -D -m 755 files/agents/bridge /usr/local/libexec/marrow-agent-bridge
@@ -114,8 +115,9 @@ echo "== Control service"
 chmod 711 "$tmp"; install -d -o dev "$tmp/control"; cp -r control/. "$tmp/control"; chown -R dev "$tmp/control"
 runuser -u dev -- env -C "$tmp/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/control/marrow-control"
 install -m 755 "$tmp/control/marrow-control" /usr/local/libexec/
-# systemd makes the other folders, but not the two that reader-service.conf hides. Without them no reader starts.
-install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
+# From nothing each time, so that a machine that has had older versions works the same as a new one. systemd makes the other
+# folders, but not the two that reader-service.conf hides, and without them no reader starts.
+rm -rf /usr/local/lib/marrow-reader; install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
 install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
 install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-door@.{socket,service} $units/
 install -D -m 644 files/control/reader-socket.conf $units/marrow-reader-.socket.d/reader.conf
@@ -128,14 +130,16 @@ systemctl daemon-reload; systemctl enable -q --now marrow-control.socket; system
 find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
 
 echo "== Desktop"
-# Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11.
-if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$DEBIAN_SNAPSHOT" ]; then
+# Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11. And it gives each new window the keyboard before its
+# rules can minimise the window, which labwc.patch turns round (docs/adr/0011).
+labwc="$DEBIAN_SNAPSHOT $(sha256sum < labwc.patch)"
+if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$labwc" ]; then
   apt-get build-dep -qq -y --no-install-recommends labwc >/dev/null
   mkdir "$tmp/labwc"; chown _apt "$tmp/labwc"; chmod 711 "$tmp"
-  (cd "$tmp/labwc"; apt-get source -qq labwc >/dev/null; cd labwc-*/
+  (cd "$tmp/labwc"; apt-get source -qq labwc >/dev/null; cd labwc-*/; patch -s -p1
    eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"
-   meson setup build --prefix=/usr/local --buildtype=plain --wrap-mode=nofallback -Dxwayland=disabled >/dev/null; meson install -C build >/dev/null)
-  echo "$DEBIAN_SNAPSHOT" > /usr/local/lib/labwc.snapshot
+   meson setup build --prefix=/usr/local --buildtype=plain --wrap-mode=nofallback -Dxwayland=disabled >/dev/null; meson install -C build >/dev/null) < labwc.patch
+  echo "$labwc" > /usr/local/lib/labwc.snapshot
 fi
 install -m 755 files/marrow-run files/on-desktop /usr/local/bin/
 install -D -m 755 files/marrow-desktop /usr/local/libexec/marrow-desktop

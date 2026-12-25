@@ -29,7 +29,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [021: Build the activity view](021-build-the-activity-view.md) | 014 |
 | [022: Carry out approved actions](022-carry-out-approved-actions.md) | 013, 014, 020, 027 |
 | [023: Add file changes to Files](023-add-file-changes-to-files.md) | 007 |
-| [024: Let agents see their own windows](024-let-agents-see-their-own-windows.md) | 004, 010 |
+| [024: Let agents see their own windows](completed/024-let-agents-see-their-own-windows.md) | finished |
 | [025: Add agent and network settings](025-add-agent-and-network-settings.md) | 009, 019, 020 |
 | [026: Add Stop](026-add-stop.md) | 014, 022, 025 |
 | [027: Build the agent lane](027-build-the-agent-lane.md) | 013, 014, 025 |
@@ -40,6 +40,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [032: Block merging when checks fail](032-block-merging-when-checks-fail.md) | 016 |
 | [033: Limit each agent](completed/033-limit-each-agent.md) | finished |
 | [034: Open the desktop on the Mac](completed/034-open-the-desktop-on-the-mac.md) | finished |
+| [035: Make Marrow easy to install](035-make-marrow-easy-to-install.md) | 007, 008 |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 

@@ -29,7 +29,7 @@ pub fn layer(move s: Layer) -> u8 needs { ui.WindowHost, ui.WaylandHost } {
     let sh = ui.Window.open_layer(SCREEN.w, SCREEN.h, "layer", s.look.theme(), .FloatingPanel {}, place)
     defer sh.close()
     let l = s.look
-    let _ = marrow_ui.run_with(mut sh, SCREEN.w, SCREEN.h, mut s, l, { _ => ui.Menu.new<Msg>() }, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) }, { _, _, _, _ => (0u32, .None) })
+    let _ = marrow_ui.run_with(mut sh, SCREEN.w, SCREEN.h, mut s, l, { _ => ui.Menu.new<Msg>() }, { _, _ => () }, draw_layer, { mut s, move _msg, move cmds => (s.look, move cmds) }, { mut _sh, mut _s, mut _scene, _, _, _ => (0u32, .None) })
     0u8
 }
 

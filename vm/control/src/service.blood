@@ -6,6 +6,13 @@ namespace control.service
 // because of the channel it arrives on, not because of anything the reader says. systemd gives the
 // socket for the doors as descriptor 0.
 
+// Where `marrow-agent apps` keeps what each agent may open.
+const GIVEN: str = "/etc/marrow/apps"
+const PROGRAMS: str = "/opt/marrow/bin"
+// Holds a file for each Stop that nobody has undone.
+const STOPS: str = "/run/marrow-agents-stopped"
+// It exists while the person allows agents, also after a restart.
+const ALLOWED: str = "/var/lib/marrow/agents/allowed"
 const READERS: str = "/run/marrow/readers"
 const CGROUPS: str = "/sys/fs/cgroup/agents.slice"
 const EACH: u64 = 8u64
@@ -15,7 +22,15 @@ const START_MS: u64 = 10_000u64
 const HOLD_MS: u64 = 1_000u64
 const NONE: i32 = -1i32
 
+// A reader that does not take its answer in this time has stopped.
+const READ_MS: u64 = 10_000u64
+
+// An answer waits this long for windows that say more than one turn can read.
+const UNSURE_MS: u64 = 5_000u64
+
 struct Connection {
+    // Never the same for two connections.
+    serial: u64
     uid: u32
     name: str
     opened: u64
@@ -25,42 +40,252 @@ struct Connection {
     // Ends the reader's processes. The reader gets the connection only after this is open.
     kill: i32 = NONE
     heard: std.bytes.Bytes
+    // What the reader has not taken yet, and since when.
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    since: u64 = 0
+    // The window that the open question is about, or 0. It stays until the reader has the whole answer.
+    window: u64 = 0
+    // It waits for that window to start.
+    opening: bool = false
+    // `out` holds what windows show: the window `window` in its state `number`, or without a window the list `list`.
+    content: bool = false
+    number: u32 = 0u32
+    list: str = ""
+    // The reader has some of it.
+    begun: bool = false
 }
 
-@derive(Copy)
-enum Heard { Part, Whoami, Wrong }
+// The highest number that a window of this agent had.
+struct Last { uid: u32, id: u64 }
+
+enum Heard { Part, Wrong, Whoami, Windows, Open { app: str }, Read { id: u64 }, Shot { id: u64 }, Close { id: u64 } }
 
 pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
     std.os.fcntl_nonblocking(0i32, true)?
     let all: Vec<Connection> = Vec.new()
+    let windows: Vec<control.windows.Window> = Vec.new()
     let fds: Vec<std.os.PollFd> = Vec.new()
+    let lasts: Vec<Last> = Vec.new()
+    let serial = 0u64
     while true {
         let now = control.sys.now_ms()
         fds.clear()
         fds.push(std.os.PollFd { fd: 0i32, events: std.os.POLLIN, revents: 0i16 })
-        let timeout = -1i32
+        // When the first of them has taken too long.
+        let first = 0xffff_ffff_ffff_ffffu64
         for c in mut all {
             if c.channel != NONE && c.kill == NONE && now >= c.opened + START_MS { end(mut c, "its reader did not start") }
-            if c.kill == NONE { timeout = 1000i32 }
+            if c.channel != NONE && c.kill == NONE { first = std.num.min(first, c.opened + START_MS) }
+            if !c.out.is_empty() { first = std.num.min(first, c.since + READ_MS) }
             // poll skips a descriptor below zero, and reports a hang-up even when asked for nothing.
-            fds.push(std.os.PollFd { fd: c.channel, events: std.os.POLLIN, revents: 0i16 })
+            let events = if c.out.is_empty() { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+            fds.push(std.os.PollFd { fd: c.channel, events, revents: 0i16 })
             fds.push(std.os.PollFd { fd: c.agent, events: 0i16, revents: 0i16 })
         }
+        for w in windows {
+            if w.more { first = now } else if control.windows.deadline(w) is .Some(at) { first = std.num.min(first, at) }
+            fds.push(std.os.PollFd { fd: w.fd, events: std.os.POLLIN, revents: 0i16 })
+        }
+        let timeout = if first == 0xffff_ffff_ffff_ffffu64 { -1i32 } else if first <= now { 0i32 } else { (first - now).to_i32() }
         control.sys.wait(mut fds.items.slice_mut(0, fds.len()), timeout)?
+        // Stop has ended the agents by now, or is about to. Nothing of theirs goes on here.
+        if is_stopped(ALLOWED, STOPS) {
+            for c in mut all { end(mut c, "agents are stopped") }
+            for w in mut windows { control.windows.close(mut w) }
+        }
+        // Agents that have gone come first, and those whose message reader has, so that no app opens a window for one of them.
         for i in 0..all.len() {
-            if fds[2 * i + 2].revents != 0i16 {
-                end(mut all[i], "")
-            } else if fds[2 * i + 1].revents != 0i16 {
-                hear(mut all[i])
+            let reader = fds[2 * i + 1].revents & (std.os.POLLHUP | std.os.POLLERR)
+            if fds[2 * i + 2].revents != 0i16 || reader != 0i16 { end(mut all[i], "") }
+        }
+        // The windows come next, so that an answer never goes out before a change that the app has already sent.
+        for i in 0..windows.len() {
+            let uid = windows[i].uid
+            // `tidy` closes them.
+            if !is_here(all, uid) { continue }
+            // Before anything goes out that windows show, this asks each of them again, and not only those that poll saw.
+            let due = false
+            for c in all { if c.content && c.uid == uid { due = true } }
+            if fds[2 * all.len() + 1 + i].revents == 0i16 && !windows[i].more && !due { continue }
+            // What comes too late counts for nothing. `tidy` closes the window.
+            if windows[i].fd == NONE || control.windows.is_late(windows[i], control.sys.now_ms()) { continue }
+            if control.windows.hear(mut windows[i], { path => granted(uid, path) }) is .Some(reply) {
+                let sees = sees(windows[i])
+                deliver(mut all, reply, sees, windows[i].number)
             }
         }
+        // All answers, also those that their readers do not take now. A window can change back before they do.
+        for c in mut all { withdraw(mut c, windows, { w => sees(w) }) }
+        for w in mut windows { w.relisted = false }
+        for i in 0..all.len() {
+            let events = fds[2 * i + 1].revents
+            if is_stuck(all[i], events, now) { end(mut all[i], "its reader does not read") }
+            if (events & std.os.POLLOUT) != 0i16 { pass_on(mut all[i], windows, control.sys.now_ms(), { w => sees(w) }) }
+            if (events & ~std.os.POLLOUT) != 0i16 { hear(mut all, i, mut windows, mut lasts) }
+        }
         let after = control.sys.now_ms()
+        tidy(mut all, mut windows, after)
         all.retain({ c => c.channel != NONE || after < c.opened + HOLD_MS })
-        if fds[0].revents != 0i16 { take(mut all) }
+        lasts.retain({ last => count(all, last.uid) != 0 })
+        if fds[0].revents != 0i16 {
+            serial += 1
+            take(mut all, serial)
+        }
     }
 }
 
-fn take(mut all: Vec<Connection>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
+// Whether the person gave this agent the file or folder at `path`. Nobody can yet: ticket 020 adds grants.
+fn granted(_uid: u32, _path: str) -> bool { false }
+
+// Whether the agent may see this window now.
+fn sees(w: control.windows.Window) -> bool needs { std.sys.Fs } {
+    is_given(w.agent, w.app) && control.windows.visible(w, { path => granted(w.uid, path) })
+}
+
+fn is_given(agent: str, app: str) -> bool needs { std.sys.Fs } {
+    let given = std.sys.Fs.read_text("${GIVEN}/${agent}") ?? ""
+    for line in given.lines() { if line == app { return true } }
+    false
+}
+
+// The apps that this agent can open: given by the person and on this machine.
+fn apps_of(agent: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for app in control.windows.APPS {
+        if is_given(agent, app) && (std.sys.Fs.exists("${PROGRAMS}/${app}") ?? false) { out.push(app.clone()) }
+    }
+    out
+}
+
+// Whether the person has stopped all agents. When nobody can tell, they are.
+fn is_stopped(allowed: str, stops: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if !(std.sys.Fs.exists(allowed) ?? false) { return true }
+    try { std.os.list_dir(stops)?.len() != 0 } catch { std.os.Errno { code } => code != std.os.ENOENT }
+}
+
+// Closes windows that took too long or whose agent has gone, and tells every reader that waits for one of them.
+fn tidy(mut all: Vec<Connection>, mut windows: Vec<control.windows.Window>, now: u64) needs { std.sys.Stdio, control.sys.Sys } {
+    for w in mut windows {
+        if control.windows.is_late(w, now) {
+            std.sys.Stdio.eprintln("Closed a window of ${w.app}: it took too long")
+            control.windows.close(mut w)
+        }
+        if !is_here(all, w.uid) {
+            control.windows.close(mut w)
+            // The next connection with this account number counts from 1, and can be another agent's. It must not hear about this one.
+            w.id = 0
+        }
+        for c in mut all {
+            if c.channel == NONE || c.window == 0 || c.uid != w.uid || c.window != w.id || !c.out.is_empty() { continue }
+            if control.windows.is_gone(w) {
+                say(mut c, "no", std.bytes.of_str("Window ${w.id} has closed."))
+            } else if c.opening && w.number != 0u32 {
+                say(mut c, "ok", std.bytes.of_str("Window ${w.id} is open."))
+            }
+        }
+    }
+    windows.retain({ w => control.windows.has_place(w, now) })
+}
+
+// Takes back what windows showed before they changed. When some of it has gone out, its connection ends. The reader gives the
+// agent nothing before it has the whole answer, so the agent gets none of it.
+fn withdraw(mut c: Connection, windows: Vec<control.windows.Window>, sees: |control.windows.Window| -> bool) needs { std.sys.Stdio, control.sys.Sys } {
+    if c.channel == NONE || !c.content { return }
+    let changed = false
+    for w in windows { if w.uid == c.uid && w.relisted { changed = true } }
+    let text = if c.window == 0 { control.windows.list(windows, c.uid, sees) } else { no_window(c.window) }
+    if c.window == 0 && !changed && text == c.list { return }
+    for w in windows {
+        if w.uid != c.uid || w.id != c.window || !sees(w) { continue }
+        if w.number == c.number { return }
+        text = "Window ${w.id} has changed. Ask again."
+    }
+    if c.begun {
+        end(mut c, "a window changed while the answer went out")
+        return
+    }
+    c.out.clear()
+    if c.window == 0 {
+        // An app that changes its title all the time must not hold up this answer for good.
+        let since = c.since
+        show(mut c, text)
+        c.since = since
+        return
+    }
+    c.content = false
+    say(mut c, "no", std.bytes.of_str(text))
+}
+
+// Whether the reader has taken too long. `now` is from before poll said in `events` whether it takes something, so a reader
+// that is ready loses nothing when the service itself stood still, or held the answer back.
+fn is_stuck(c: Connection, events: i16, now: u64) -> bool {
+    !c.out.is_empty() && (events & std.os.POLLOUT) == 0i16 && now >= c.since + READ_MS
+}
+
+// Sends what the reader takes now, if the windows have said nothing against it.
+fn pass_on(mut c: Connection, windows: Vec<control.windows.Window>, now: u64, sees: |control.windows.Window| -> bool) needs { std.sys.Stdio, control.sys.Sys } {
+    if is_unsure(c, windows, now) {
+        if now < c.since + UNSURE_MS { return }
+        // An app that never stops talking must not cost its agent the connection.
+        if c.begun {
+            end(mut c, "a window did not stop changing while the answer went out")
+            return
+        }
+        c.out.clear()
+        c.content = false
+        say(mut c, "no", std.bytes.of_str("Your windows change too fast. Ask again."))
+        return
+    }
+    // Once more right before each one, because a connection before it in this turn can have closed a window.
+    withdraw(mut c, windows, sees)
+    flush(mut c)
+}
+
+// Whether a window that this answer is about may have sent something that nobody has read. Either one turn could not read all of
+// it, or the window is too late for another answer, and `tidy` is about to close it. This answer waits meanwhile.
+fn is_unsure(c: Connection, windows: Vec<control.windows.Window>, now: u64) -> bool {
+    if !c.content { return false }
+    for w in windows {
+        if w.uid == c.uid && (c.window == 0 || c.window == w.id) && (w.more || control.windows.is_late(w, now)) { return true }
+    }
+    false
+}
+
+// Answers with a list of windows.
+fn show(mut c: Connection, list: str) needs { std.sys.Stdio, control.sys.Sys } {
+    c.content = true
+    c.list = list.clone()
+    say(mut c, "ok", std.bytes.of_str(list))
+}
+
+// `number` is the state of the window that the reply is from.
+fn deliver(mut all: Vec<Connection>, reply: control.windows.Reply, sees: bool, number: u32) needs { std.sys.Stdio, control.sys.Sys } {
+    for c in mut all {
+        // The one that asked may be gone.
+        if c.serial != reply.to || c.channel == NONE { continue }
+        match reply.bytes {
+            .Some(bytes) if sees => {
+                // An app sends nothing when it could not draw the window.
+                if bytes.is_empty() {
+                    say(mut c, "no", std.bytes.of_str("Window ${c.window} gave no answer."))
+                } else {
+                    c.content = true
+                    c.number = number
+                    say(mut c, if reply.what == .Tree { "ok" } else { "png" }, bytes)
+                }
+            }
+            _ => {
+                let gone = no_window(c.window)
+                say(mut c, "no", std.bytes.of_str(gone))
+            }
+        }
+    }
+}
+
+// The same words for a window that does not exist, that is not this agent's, and that the agent may not see now.
+fn no_window(id: u64) -> str { "You have no window ${id}." }
+
+fn take(mut all: Vec<Connection>, serial: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
     let caller = try { std.os.from_raw(control.sys.Sys.recv_fd(0i32)?) } catch { std.os.Errno { .. } => return }
     let uid: Option<u32> = try { .Some(std.os.unix_peer(caller)?.uid()) } catch { std.os.Errno { .. } => .None }
     let agent = std.os.into_raw(move caller)
@@ -78,39 +303,149 @@ fn take(mut all: Vec<Connection>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc
         }
         // A failed one keeps its place too, so that an agent cannot repeat it without a pause and fill the journal.
         let kept = if channel == NONE { NONE } else { agent }
-        all.push(Connection { uid, name: name.clone(), opened, agent: kept, channel, heard: std.bytes.Bytes.new() })
+        all.push(Connection { serial, uid, name: name.clone(), opened, agent: kept, channel, heard: std.bytes.Bytes.new() })
         if channel != NONE { return }
     }
     let _ = control.sys.Sys.close(agent)
 }
 
-fn hear(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, mut lasts: Vec<Last>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
     let chunk: [u8; 64] = [0u8; 64]
-    let got = try { control.sys.receive(c.channel, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
+    let got = try { control.sys.receive(all[i].channel, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
     let .Some(got) = got else { return }
     if got == 0 {
-        end(mut c, "")
+        end(mut all[i], "")
         return
     }
-    c.heard.push_bytes(chunk[0..got])
-    if c.kill == NONE {
-        hand_over(mut c)
+    all[i].heard.push_bytes(chunk[0..got])
+    if all[i].kill == NONE {
+        hand_over(mut all[i])
         return
     }
-    match request(c.heard) {
-        .Part => ()
-        .Wrong => end(mut c, "its reader asked for something else")
+    let asked = request(all[i].heard)
+    if asked is .Part { return }
+    // A reader has one question open at a time.
+    if asked is .Wrong || all[i].window != 0 || !all[i].out.is_empty() {
+        end(mut all[i], "its reader asked for something else")
+        return
+    }
+    all[i].heard.clear()
+    let uid = all[i].uid
+    // The agent may have been removed since it connected.
+    if agent_name(accounts(), uid) != .Some(all[i].name.clone()) {
+        end(mut all[i], "this agent was removed")
+        return
+    }
+    match asked {
+        .Part | .Wrong => ()
         .Whoami => {
-            c.heard.clear()
-            // The agent may have been removed since it connected.
-            if agent_name(accounts(), c.uid) != .Some(c.name.clone()) {
-                end(mut c, "this agent was removed")
-                return
-            }
-            let reply = std.bytes.of_str("${c.name}\n")
-            let sent = try { control.sys.send(c.channel, reply)? } catch { std.os.Errno { .. } => 0u64 }
-            if sent != reply.len() { end(mut c, "its reader does not read") }
+            let name = "${all[i].name}\n"
+            queue(mut all[i], std.bytes.of_str(name))
         }
+        .Windows => show(mut all[i], control.windows.list(windows, uid, { w => sees(w) }))
+        .Open { app } => open(mut all, i, mut windows, mut lasts, app)
+        .Read { id } => ask(mut all, i, mut windows, id, .Tree)
+        .Shot { id } => ask(mut all, i, mut windows, id, .Picture)
+        .Close { id } => {
+            // The agent opened it, so it may close it whatever it shows now.
+            if find(windows, uid, id) is .Some(at) {
+                control.windows.close(mut windows[at])
+                say(mut all[i], "ok", std.bytes.of_str("Window ${id} is closed."))
+            } else { say(mut all[i], "no", std.bytes.of_str(no_window(id))) }
+        }
+    }
+}
+
+fn open(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, mut lasts: Vec<Last>, app: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
+    let uid = all[i].uid
+    let name = all[i].name.clone()
+    let now = control.sys.now_ms()
+    let apps = apps_of(name)
+    if !apps.contains(app) {
+        let help = if apps.is_empty() { "The person has not let you open any app." } else { "You cannot open an app with this name. You can open: " }
+        for n in 0..apps.len() { help.push("${apps[n]}${if n + 1 == apps.len() { "." } else { ", " }}") }
+        say(mut all[i], "no", std.bytes.of_str(help))
+        return
+    }
+    if !control.windows.has_room(windows, uid, now) {
+        say(mut all[i], "no", std.bytes.of_str("Too many windows are open. Close one first."))
+        return
+    }
+    // Each agent has numbers of its own, so that they say nothing about the windows of others.
+    let at = 0u64
+    while at < lasts.len() && lasts[at].uid != uid { at += 1 }
+    if at == lasts.len() { lasts.push(Last { uid, id: 0 }) }
+    // How many windows others have is not for this agent to know. A reader takes numbers of nine digits.
+    if control.windows.is_full(windows, now) || lasts[at].id >= 999_999_999 {
+        say(mut all[i], "no", std.bytes.of_str("This app cannot start now."))
+        return
+    }
+    let id = lasts[at].id + 1
+    try {
+        windows.push(control.windows.open(id, uid, name, app)?)
+        lasts[at].id = id
+        all[i].window = id
+        all[i].opening = true
+    } catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("Cannot open ${app} for ${name}: error ${code}")
+            say(mut all[i], "no", std.bytes.of_str("This app cannot start now."))
+        }
+    }
+}
+
+fn ask(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, id: u64, what: control.windows.What) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    let uid = all[i].uid
+    if find(windows, uid, id) is .Some(at) && sees(windows[at]) {
+        // It stays busy until the last answer has left, so the service never holds more than one for each window.
+        let busy = windows[at].question is .Some(_)
+        for c in all { if c.channel != NONE && c.uid == uid && c.window == id { busy = true } }
+        if busy {
+            say(mut all[i], "no", std.bytes.of_str("Window ${id} is still answering another question. Ask again."))
+            return
+        }
+        all[i].window = id
+        control.windows.ask(mut windows[at], what, all[i].serial, control.sys.now_ms())
+    } else { say(mut all[i], "no", std.bytes.of_str(no_window(id))) }
+}
+
+fn find(windows: Vec<control.windows.Window>, uid: u32, id: u64) -> Option<u64> {
+    for i in 0..windows.len() { if windows[i].uid == uid && windows[i].id == id && !control.windows.is_gone(windows[i]) { return .Some(i) } }
+    .None
+}
+
+// Answers a question about windows: what kind of answer it is, its length, and the answer.
+fn say(mut c: Connection, kind: str, bytes: [u8]) needs { std.sys.Stdio, control.sys.Sys } {
+    c.opening = false
+    let head = std.bytes.of_str("${kind} ${bytes.len()}\n")
+    c.out.push_bytes(head)
+    queue(mut c, bytes)
+}
+
+fn queue(mut c: Connection, bytes: [u8]) needs { std.sys.Stdio, control.sys.Sys } {
+    c.out.push_bytes(bytes)
+    c.since = control.sys.now_ms()
+    // What windows show goes out only from the loop, which has just heard them.
+    if !c.content { flush(mut c) }
+}
+
+// Sends what the reader takes now.
+fn flush(mut c: Connection) needs { std.sys.Stdio, control.sys.Sys } {
+    if c.channel == NONE { return }
+    let sent = try { control.sys.send(c.channel, c.out.view_of())? } catch {
+        std.os.Errno { .. } => {
+            end(mut c, "its reader does not read")
+            return
+        }
+    }
+    c.out.consume(sent)
+    if sent != 0 { c.begun = true }
+    if c.out.is_empty() {
+        c.out = std.bytes.Bytes.new()
+        c.content = false
+        c.list = ""
+        c.begun = false
+        c.window = 0
     }
 }
 
@@ -149,6 +484,11 @@ fn end(mut c: Connection, why: str) needs { std.sys.Stdio, control.sys.Sys } {
     c.agent = NONE
     c.channel = NONE
     c.kill = NONE
+    c.out = std.bytes.Bytes.new()
+    c.content = false
+    c.list = ""
+    c.begun = false
+    c.window = 0
 }
 
 fn hung_up(fd: i32) -> bool needs { control.sys.Sys } {
@@ -157,10 +497,18 @@ fn hung_up(fd: i32) -> bool needs { control.sys.Sys } {
     look[0].revents != 0i16
 }
 
-fn has_room(all: Vec<Connection>, uid: u32) -> bool {
+// Whether this agent still has a connection.
+fn is_here(all: Vec<Connection>, uid: u32) -> bool {
+    for c in all { if c.channel != NONE && c.uid == uid { return true } }
+    false
+}
+
+fn has_room(all: Vec<Connection>, uid: u32) -> bool { count(all, uid) < EACH }
+
+fn count(all: Vec<Connection>, uid: u32) -> u64 {
     let same = 0u64
     for c in all { if c.uid == uid { same += 1 } }
-    same < EACH
+    same
 }
 
 fn accounts() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/etc/passwd") ?? "" }
@@ -188,9 +536,33 @@ fn kill_path(agent: str, heard: [u8]) -> Option<str> {
     .Some("${CGROUPS}/agents-${agent}.slice/marrow-reader-${agent}@${text}.service/cgroup.kill")
 }
 
-// A reader may have one question open at a time, so anything after one is wrong too.
+// One question, up to the end of its line. Anything after that is wrong, because a reader waits for its answer.
 fn request(heard: [u8]) -> Heard {
-    let whoami = std.bytes.of_str("whoami\n")
-    if heard.len() > whoami.len() || !std.bytes.eq(heard, whoami[0..heard.len()]) { return .Wrong }
-    if heard.len() == whoami.len() { .Whoami } else { .Part }
+    for verb in ["whoami", "windows", "open ", "read ", "shot ", "close "] {
+        let word = std.bytes.of_str(verb)
+        if heard.len() <= word.len() {
+            if std.bytes.eq(heard, word[0..heard.len()]) { return .Part }
+            continue
+        }
+        if !std.bytes.eq(heard[0..word.len()], word) { continue }
+        let rest = heard[word.len()..heard.len()]
+        let whole = rest[rest.len() - 1] == 10u8
+        let given = if whole { rest[0..rest.len() - 1] } else { rest }
+        if verb == "whoami" || verb == "windows" {
+            if !whole || given.len() != 0 { return .Wrong }
+            return if verb == "whoami" { .Whoami } else { .Windows }
+        }
+        let number = verb != "open "
+        if given.len() > (if number { 9 } else { 32 }) { return .Wrong }
+        for b in given {
+            if number && (b < 48u8 || b > 57u8) || !number && b != 95u8 && (b < 97u8 || b > 122u8) { return .Wrong }
+        }
+        if !whole { return .Part }
+        if given.len() == 0 { return .Wrong }
+        if !number { return .Open { app: std.text.from_utf8_slice(given) ?? "" } }
+        let id = 0u64
+        for b in given { id = id * 10 + (b - 48u8).to_u64() }
+        return if verb == "read " { .Read { id } } else if verb == "shot " { .Shot { id } } else { .Close { id } }
+    }
+    .Wrong
 }

@@ -207,7 +207,7 @@ priv fn turn_of(mut s: State, mut w: World, mut there: bool) -> Option<Msg> need
 priv fn panel(mut low: ui.Window, mut s: State, mut w: World) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     let (wide, look) = (s.wide, s.look)
     let there = true
-    let own = marrow_ui.run_with(mut low, wide, DEEP, mut s, look, menus, settle, draw, on) { mut s, _, _, _ => (0u32, turn_of(mut s, mut w, mut there)) }
+    let own = marrow_ui.run_with(mut low, wide, DEEP, mut s, look, menus, settle, draw, on) { mut _sh, mut s, mut _scene, _, _, _ => (0u32, turn_of(mut s, mut w, mut there)) }
     there && own
 }
 
@@ -216,7 +216,7 @@ priv fn panel(mut low: ui.Window, mut s: State, mut w: World) -> bool needs { st
 priv fn panel_over(mut over: ui.Window, mut low: ui.Window, mut unseen: ui.Scene<Msg>, mut below: State, mut late: bool, mut s: State, mut w: World, h: f32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     let (wide, look) = (s.wide, s.look)
     let there = true
-    let own = marrow_ui.run_with(mut over, wide, h, mut s, look, menus, settle, draw, on) { mut s, _, _, _ =>
+    let own = marrow_ui.run_with(mut over, wide, h, mut s, look, menus, settle, draw, on) { mut _sh, mut s, mut _scene, _, _, _ =>
         let msg = turn_of(mut s, mut w, mut there)
         if late {
             if still(mut low, mut below) is .Some(done) { late = !done } else { there = false }
@@ -249,7 +249,7 @@ priv fn still(mut low: ui.Window, mut s: State) -> Option<bool> needs { ui.Windo
     let (wide, look) = (s.wide, s.look)
     let last = false
     // The second turn hears that the frame before has been shown at last, and draws again.
-    let own = marrow_ui.run_with(mut low, wide, DEEP, mut s, look, menus, settle, draw, on) { mut _s, _, _, _ =>
+    let own = marrow_ui.run_with(mut low, wide, DEEP, mut s, look, menus, settle, draw, on) { mut _sh, mut _s, mut _scene, _, _, _ =>
         let msg: Option<Msg> = if last { .Some(.Swap) } else { .None }
         last = true
         (0u32, msg)

@@ -213,7 +213,7 @@ for verb in start stop restart kill; do try_as_person "systemctl $verb for an ag
 try_as_person "a start that cancels the jobs of other services" systemctl --no-ask-password --job-mode=flush start "$run"
 try_as_person "a program as the administrator" systemd-run --no-ask-password true
 try_as_person "a program as the administrator with sudo" sudo -n true
-for words in "allow" "remove $in" "add another 64M" "start $in --job-mode=flush" "start $in 1 2" "stop now"; do try_as_person "marrow-agent $words" sudo -n marrow-agent $words; done
+for words in "allow" "remove $in" "apps $in add gallery" "add another 64M" "start $in --job-mode=flush" "start $in 1 2" "stop now"; do try_as_person "marrow-agent $words" sudo -n marrow-agent $words; done
 refused "an agent that does not exist" "there is no agent called nobody" "${as_person[@]}" start nobody
 refused "a tab on another account's terminal, to the person" "is not the person's" python3 -c '
 import os, pty, subprocess, sys
@@ -320,7 +320,9 @@ rm "$tmp/broken/systemctl"; printf '#!/bin/sh\n[ "$1" != 7 ] && exec %s "$@"\n' 
 sudo marrow-agent allow
 refused "to call Stop a success when its mark has no lock" "a step of Stop failed" sudo env "PATH=$tmp/broken:$PATH" /usr/local/sbin/marrow-agent stop
 refused "to allow agents after a Stop that did not work" "a Stop did not work" sudo marrow-agent allow
-sudo marrow-agent stop; sudo marrow-agent allow; ok "a Stop that works makes up for one that did not"
+sudo marrow-agent stop; rm "$tmp/broken/flock"; ln -s /bin/false "$tmp/broken/ls"
+refused "to allow agents when nobody can read the marks of Stop" "cannot tell whether a Stop is in force" sudo env "PATH=$tmp/broken:$PATH" /usr/local/sbin/marrow-agent allow
+sudo marrow-agent allow; ok "a Stop that works makes up for one that did not"
 
 # From here on a program can be held: it says that it was started, and goes on when the test lets it. usage: hold PROGRAM
 hold() {

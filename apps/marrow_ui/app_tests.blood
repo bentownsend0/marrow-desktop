@@ -16,7 +16,7 @@ priv fn ends(from_outside: bool) -> bool needs { ui.WindowHost } {
             cmds.quit()
             (LIGHT, move cmds)
         }
-        { mut _s, _, _, _ => (0u32, if from_outside { .None } else { .Some(.Now) }) }
+        { mut _sh, mut _s, mut _scene, _, _, _ => (0u32, if from_outside { .None } else { .Some(.Now) }) }
     )
     assert sh.is_open()
     own

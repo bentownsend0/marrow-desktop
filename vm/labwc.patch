@@ -1,0 +1,19 @@
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -28,12 +28,15 @@
+ void
+ view_impl_map(struct view *view)
+ {
+-	desktop_focus_view(view, /*raise*/ true);
+ 	view_update_title(view);
+ 	view_update_app_id(view);
+ 	if (!view->been_mapped) {
+ 		window_rules_apply(view, LAB_WINDOW_RULE_EVENT_ON_FIRST_MAP);
+ 	}
++	/* Marrow: a window that a rule minimises never gets the keyboard */
++	if (!view->minimized) {
++		desktop_focus_view(view, /*raise*/ true);
++	}
+ 
+ 	/*
+ 	 * It's tempting to just never create the foreign-toplevel handle in the

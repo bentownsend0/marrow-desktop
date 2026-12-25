@@ -16,9 +16,10 @@ priv const MOST_NAME: u64 = 40
 @derive(Copy, Eq)
 pub enum Art { Files, Terminal, Settings, Activity, Bin, Other }
 
-/// `key` names the item to the program, and no two have the same. `on` means that the app runs. `apart` items stand after a line.
+/// `key` names the item to the program, and no two have the same. `on` means that the app runs. `apart` items stand after a line. An
+/// `agent` item stands for windows that agents opened, and has their colour.
 @derive(Eq)
-pub struct DockItem { key: str, name: str, art: Art, on: bool = false, apart: bool = false }
+pub struct DockItem { key: str, name: str, art: Art, on: bool = false, apart: bool = false, agent: bool = false }
 
 /// `At` is the item that the focus goes to, and `Pick` the one that was pressed.
 @derive(Eq)
@@ -135,7 +136,7 @@ priv fn dock_button<Msg>(mut v: ui.View<Msg>, l: Look, items: [DockItem], i: u64
         if item.on {
             // Below the focus ring, which ends 4 points from the tile.
             v.col("on", ui.Box { w: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 59.0, bottom: 0.0 } }) { mut v =>
-                v.rect("dot", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { radius: 2.0, bg: .Some(solid(l.ink)) }) })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { radius: 2.0, bg: .Some(solid(if item.agent { l.agent } else { l.ink })) }) })
             }
             v.decorative()
         }
@@ -150,7 +151,7 @@ priv fn art<Msg>(mut v: ui.View<Msg>, l: Look, item: DockItem) {
         .Settings => (0xece5dau32, 0xece5dau32, ui.Color.from_rgb(0x17181c, 0.28))
         .Activity => (0x0b5f65u32, 0x0b5f65u32, CLEAR)
         .Bin => (0xd5d9e2u32, 0xd5d9e2u32, ui.Color.from_rgb(0x17181c, 0.28))
-        .Other => (l.raise, l.raise, l.ctl())
+        .Other => if item.agent { (l.agent, l.agent, solid(l.agent_ink)) } else { (l.raise, l.raise, l.ctl()) }
     }
     let base = v.style(ui.Style { radius: 14.0, gradient: .Some(ui.Gradient { from: solid(from), to: solid(to), vertical: true }) })
     let rim = v.style(ui.Style { radius: 14.0, border: .Some(edge), border_w: 1.0 })
@@ -158,7 +159,7 @@ priv fn art<Msg>(mut v: ui.View<Msg>, l: Look, item: DockItem) {
     v.col("rim", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(1.0) }) { mut v => v.rect("tile", ui.Box { w: .Fill, h: .Fill, style: rim }) }
     if item.art == .Other {
         v.col("letter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            say(mut v, "first", first_letter(item.name), 22.0, ui.FACE_SEMIBOLD, l.ink)
+            say(mut v, "first", first_letter(item.name), 22.0, ui.FACE_SEMIBOLD, if item.agent { l.agent_on } else { l.ink })
         }
         return
     }

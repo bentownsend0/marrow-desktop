@@ -191,14 +191,14 @@
      out[o] = 0;
  }
  
-+/* Marrow's Dock groups windows by program, and a title can change. The name is "marrow." and the program's file. */
++/* Marrow's Dock groups windows by program, and a title can change. The name is "marrow." and the program's file, with ".agent" in a window that an agent opened. */
 +static void app_id_of_exe(char *out, size_t cap) {
 +    char path[4096];
 +    ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
 +    if (n <= 0) return;
 +    path[n] = 0;
 +    const char *file = strrchr(path, '/');
-+    if (file && file[1]) snprintf(out, cap, "marrow.%s", file + 1);
++    if (file && file[1]) snprintf(out, cap, "marrow.%s%s", file + 1, getenv("MARROW_FOR_AGENT") ? ".agent" : "");
 +}
 +
  UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {

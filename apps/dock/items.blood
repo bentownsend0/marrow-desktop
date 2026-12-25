@@ -14,10 +14,14 @@ pub struct App {
     on: bool = false
     /// It stands after the line.
     apart: bool = false
+    /// Its windows were opened by agents.
+    agent: bool = false
 }
 
 /// Blood gives each window this and the file of its program (vm/blood.patch).
 priv const OURS: str = "marrow."
+/// Such a window has this after it when an agent opened it (docs/adr/0011).
+priv const FOR_AGENT: str = ".agent"
 
 /// The apps that are always there, once they are installed. The Bin is a folder in Files.
 priv fn fixed() -> Vec<App> {
@@ -35,7 +39,7 @@ pub fn key_of(a: App) -> str { if a.program == "" { "app ${a.id}" } else { "own 
 
 pub fn shown(apps: [App]) -> Vec<marrow_ui.DockItem> {
     let out: Vec<marrow_ui.DockItem> = []
-    for a in apps { out.push(marrow_ui.DockItem { key: key_of(a), name: a.name.clone(), art: a.art, on: a.on, apart: a.apart }) }
+    for a in apps { out.push(marrow_ui.DockItem { key: key_of(a), name: a.name.clone(), art: a.art, on: a.on, apart: a.apart, agent: a.agent }) }
     out
 }
 
@@ -46,22 +50,45 @@ pub fn installed(folder: str) -> Vec<App> needs { std.sys.Fs } {
     out
 }
 
-/// The fixed apps, and between them the others that have a window, in the order in which they opened. `most` is how
-/// many have room: the last of the others stay out.
+/// The fixed apps, and between them the others that have a window, in the order in which they opened. The item for an app's
+/// windows of agents stands right after the app itself. `most` is how many have room: agents' windows stay out first, and then the
+/// last of the others.
 pub fn items(fixed: [App], windows: Windows, most: u64) -> Vec<App> {
-    let out: Vec<App> = []
     let others: Vec<App> = []
-    for a in fixed { if !a.apart { out.push(App { on: running(windows, a.id), ..a.clone() }) } }
-    for o in windows.open {
-        if !o.known || fixed.len() + others.len() >= most { continue }
-        let there = false
-        for a in fixed { if a.id == o.app && a.id != "" { there = true } }
-        for a in others { if a.id == o.app { there = true } }
-        if !there { others.push(App { id: o.app.clone(), name: name_of(o.app), art: .Other, on: true }) }
+    for agents in [false, true] {
+        for o in windows.open {
+            let own = own_of(o.app)
+            if !o.known || (own != "") != agents || fixed.len() + others.len() >= most { continue }
+            let there = false
+            for a in fixed { if a.id == o.app && a.id != "" { there = true } }
+            for a in others { if a.id == o.app { there = true } }
+            if there { continue }
+            let name = if agents { "${name_of(own)} for agents" } else { name_of(o.app) }
+            others.push(App { id: o.app.clone(), name, art: .Other, on: true, agent: agents })
+        }
     }
-    for a in others { out.push(a.clone()) }
+    let out: Vec<App> = []
+    for a in fixed { if !a.apart { put(mut out, App { on: running(windows, a.id), ..a.clone() }, others) } }
+    for a in others { if !a.agent { put(mut out, a, others) } }
+    // Agents have opened these apps, and the person has not.
+    for a in others {
+        let placed = false
+        for b in out { if b.id == a.id { placed = true } }
+        if !placed { out.push(a.clone()) }
+    }
     for a in fixed { if a.apart { out.push(App { on: running(windows, a.id), ..a.clone() }) } }
     out
+}
+
+/// Adds `a`, and after it the item for agents' windows of the same app.
+priv fn put(mut out: Vec<App>, a: App, others: [App]) {
+    out.push(a.clone())
+    for b in others { if b.agent && own_of(b.id) == a.id { out.push(b.clone()) } }
+}
+
+/// The app whose window an agent opened: "marrow.files" for "marrow.files.agent". "" for every other window.
+priv fn own_of(id: str) -> str {
+    if id.starts_with(OURS) && id.ends_with(FOR_AGENT) && id.len > OURS.len + FOR_AGENT.len { id[0..id.len - FOR_AGENT.len].clone() } else { "" }
 }
 
 priv fn running(w: Windows, id: str) -> bool {

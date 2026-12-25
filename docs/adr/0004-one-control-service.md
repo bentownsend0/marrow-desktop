@@ -28,7 +28,7 @@ One control service owns agent access to the desktop. It offers:
 
 The one way round the service is a folder the person has given an agent direct access to ([0005](0005-agent-permissions.md)).
 
-**Windows.** Each built-in app connects to the control service over a socket in the person's session, which agent accounts cannot open. It sends each window's title, screen tree and screenshot, and the file or folder on show.
+**Windows.** The control service connects to a built-in app over a socket in the person's session, which agent accounts cannot open. The app sends the window's title, screen tree and screenshot, and the file or folder on show. [0011](0011-agents-see-windows-through-the-control-service.md) has the details.
 
 An agent sees only its own windows: those it opened and those the person shares with it. A window leaves the agent's view as soon as it shows something the agent has no grant for. Each built-in app draws the screenshot of its own window, so overlapping windows cannot leak in. If a built-in app cannot do that, screenshots stay off.
 

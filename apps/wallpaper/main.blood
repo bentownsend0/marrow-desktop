@@ -43,7 +43,7 @@ pub fn main() -> u8 {
         let s = State { look: l }
         // Again for each new size of the screen.
         loop {
-            let there = marrow_ui.run_with(mut sh, s.size.w, s.size.h, mut s, l, menus, settle, draw, on) { mut s, _, _, _ =>
+            let there = marrow_ui.run_with(mut sh, s.size.w, s.size.h, mut s, l, menus, settle, draw, on) { mut _sh, mut s, mut _scene, _, _, _ =>
                 (0u32, if s.size != s.made { .Some(.Size) } else { .None })
             }
             // Without its panel the program is of no use, and systemd starts it again.

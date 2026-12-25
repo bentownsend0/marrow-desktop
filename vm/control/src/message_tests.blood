@@ -7,6 +7,7 @@ fn reply(line: str) -> str {
         .Silent => "silent"
         .Reply { text } => text
         .Whoami { id } => "whoami ${id.encode()}"
+        .Ask { id, line } => "${line} ${id.encode()}"
     }
 }
 
@@ -27,6 +28,34 @@ test "whoami needs the control service, and keeps the kind of id" {
     assert text(v, "id") == "a\"b"
     assert text(v.get("result")?.get("content")?.at(0)?, "text") == "claude"
     assert text(v.get("result")?, "resultType") == "complete"
+}
+
+fn call(name: str, given: str) -> str { request("7", "tools/call", ",\"name\":\"${name}\",\"arguments\":${given}") }
+
+test "a question about windows has one form" {
+    assert call("screen.open", "{\"app\":\"gallery\"}") == "open gallery 7"
+    assert call("screen.read", "{}") == "windows 7"
+    assert call("screen.read", "{\"window\":2}") == "read 2 7"
+    assert call("screen.shot", "{\"window\":2}") == "shot 2 7"
+    assert call("screen.close", "{\"window\":2}") == "close 2 7"
+    for bad in ["{}", "{\"app\":\"\"}", "{\"app\":\"a b\"}", "{\"app\":\"a\\nwhoami\"}", "{\"app\":1}", "{\"app\":\"${"a".repeat(33)}\"}", "{\"app\":\"a\",\"b\":1}", "[]", "null"] {
+        assert code(call("screen.open", bad))? == "-32602"
+    }
+    for bad in ["{}", "{\"window\":\"1\"}", "{\"window\":-1}", "{\"window\":1.5}", "{\"window\":1e3}", "{\"window\":1234567890}", "{\"app\":1}"] {
+        assert code(call("screen.shot", bad))? == "-32602"
+    }
+}
+
+test "what a window says is marked, and a refusal is an error" {
+    let one: std.json.Value = .Str { value: "a" }
+    let read = std.json.Value.parse_bytes(std.bytes.of_str(shown(one, "read 1", .Text, std.bytes.of_str("Button \"Stop\"\n"))))?.get("result")?
+    assert text(read.get("content")?.at(0)?, "text") == "${FROM_WINDOW}\nButton \"Stop\"\n"
+    assert read.get("isError")?.encode() == "false"
+    let no = std.json.Value.parse_bytes(std.bytes.of_str(shown(one, "read 1", .No, std.bytes.of_str("You have no window 1."))))?.get("result")?
+    assert text(no.get("content")?.at(0)?, "text") == "You have no window 1."
+    assert no.get("isError")?.encode() == "true"
+    let shot = std.json.Value.parse_bytes(std.bytes.of_str(shown(one, "shot 1", .Picture, std.bytes.of_str("abc"))))?.get("result")?
+    assert shot.get("content")?.encode() == "[{\"type\":\"image\",\"data\":\"YWJj\",\"mimeType\":\"image/png\"}]"
 }
 
 test "discover and list say what there is" {

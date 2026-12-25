@@ -1,7 +1,7 @@
 /// Opening a window and running it, the same way in every built-in app.
 namespace marrow_ui
 
-/// Runs the window `sh` until it closes.
+/// Runs the window `sh` until it closes. `opener` comes from `meet`, which the app calls before it opens the window.
 /// Returns the program's exit code. `on` answers with the look to use from now on, so a change of
 /// light, dark or motion shows at once and keeps the focus where it was. `settle` runs before each
 /// draw, for state that depends on where things are, such as an open menu.
@@ -9,13 +9,18 @@ namespace marrow_ui
 /// `menus` names what the app can do. The menu bar shows it while a window of the app has the keyboard,
 /// and the shortcuts in it work in the window. It may depend only on what `on` changes. A line does its work on
 /// the state of the moment, so one that works on something in particular must name it: "Delete Notes.txt".
+///
+/// `shows` gives the title and names every file and folder that `draw` puts in the window. When an agent opened it, that decides
+/// what the agent may see (docs/adr/0011), so a path that is left out is a path that leaks.
 pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
     mut sh: ui.Window,
+    opener: Opener,
     w: f32,
     h: f32,
     move state: S,
     move look: Look,
     menus: |S| -> ui.Menu<Msg> from {},
+    shows: |S| -> Shows from {},
     settle: |mut S, ui.Scene<Msg>| -> () from { settle },
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> (Look, ui.Cmds<Msg>) from { on },
@@ -23,9 +28,25 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
     if !sh.is_open() { return 2u8 }
     let link = Link {}
     defer { hang_up(move link) }
-    let _ = run_with(mut sh, w, h, mut state, look, menus, settle, draw, on) { mut _s, menu, turn, front => (share(mut link, menu, turn, front), .None) }
+    let caller = caller(opener)
+    defer { part(move caller) }
+    let agent = has_agent(caller)
+    let _ = run_with(
+        mut sh, w, h, mut state, calm(look, agent), menus, settle, draw
+        { mut s, move msg, move cmds =>
+            let (next, cmds) = on(mut s, move msg, move cmds)
+            (calm(next, agent), move cmds)
+        }
+        { mut sh, mut s, mut scene, menu, turn, front =>
+            if !answer(mut caller, sh, mut scene, shows(s)) { scene.quit = true }
+            (share(mut link, menu, turn, front), .None)
+        }
+    )
     0u8
 }
+
+/// Something that fades out in a window of an agent would still be in the picture after the window has moved on.
+priv fn calm(l: Look, agent: bool) -> Look { if agent { Look { still: true, ..l } } else { l } }
 
 /// What the line `id` of the menus does. The bar can send the number of one that is off, or of none.
 priv fn act_of<Msg>(mut menu: ui.Menu<Msg>, id: u32) -> Option<Msg> { if menu.is_enabled(id) { menu.take(id) } else { .None } }
@@ -33,7 +54,7 @@ priv fn act_of<Msg>(mut menu: ui.Menu<Msg>, id: u32) -> Option<Msg> { if menu.is
 /// `run` for a panel from `ui.Window.open_layer`, which has no menus in the bar. It calls `poll` about
 /// 60 times a second, with the menus, a number that is new each time they may have changed, and whether the
 /// window has the keyboard. It gives the line of the menus that the person picked, or 0, and a message. One of them
-/// goes to `on`, the line first.
+/// goes to `on`, the line first. The scene holds the frame of the state, and its `quit` ends the window.
 ///
 /// `true` when `on` ended it. `false` when the window was closed from outside or the compositor has gone: `is_open` still
 /// says yes then, but nothing shows the panel any more.
@@ -49,7 +70,7 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
     settle: |mut S, ui.Scene<Msg>| -> () from { settle },
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> (Look, ui.Cmds<Msg>) from { on },
-    poll: |mut S, ui.Menu<Msg>, u64, bool| -> (u32, Option<Msg>),
+    poll: |mut ui.Window, mut S, mut ui.Scene<Msg>, ui.Menu<Msg>, u64, bool| -> (u32, Option<Msg>),
 ) -> bool needs { ui.WindowHost } {
     if !sh.is_open() { return false }
     let scene = ui.Scene.new<Msg>(w, h)
@@ -78,7 +99,8 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
             menu = menus(state)
             built = turn
         }
-        let (line, told) = poll(mut state, menu, turn, front)
+        let (line, told) = poll(mut sh, mut state, mut scene, menu, turn, front)
+        if scene.quit { return true }
         let todo = if act_of(mut menu, line) is .Some(msg) { Option.Some(msg) } else { move told }
         if move todo is .Some(msg) {
             turn += 1

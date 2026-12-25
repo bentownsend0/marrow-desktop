@@ -19,8 +19,19 @@ test "the fixed apps stand still, and others that run stand between them" {
     assert read(items([], w, 20)) == "Text editor* Files* Calculator* Activity* "
 }
 
+test "windows that agents opened have an item of their own, next to the person's windows of that app" {
+    let all = items(fixed(), desk(["marrow.files.agent", "marrow.gallery", "marrow.gallery.agent", "other.agent", "marrow.agent"]), 20)
+    assert read(all) == "Files Files for agents* Terminal Settings Gallery* Gallery for agents* Agent* Agent* | Activity | Bin "
+    for i in shown(all) { assert i.agent == i.name.ends_with(" for agents") }
+    // The order in which they opened makes no difference to that.
+    let turned = desk(["marrow.gallery.agent", "notes", "marrow.gallery", "marrow.probe.agent"])
+    assert read(items([], turned, 20)) == "Notes* Gallery* Gallery for agents* Probe for agents* "
+}
+
 test "only as many others are shown as have room" {
     assert read(items(fixed(), desk(["a", "b", "c"]), 7)) == "Files Terminal Settings A* B* | Activity | Bin "
+    // A window of an agent never takes the place of one that the person opened.
+    assert read(items([], desk(["marrow.gallery.agent", "marrow.gallery"]), 1)) == "Gallery* "
 }
 
 test "an app without a proper name still has one, and none can look like a built-in app to the Dock" {

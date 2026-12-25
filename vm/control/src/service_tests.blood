@@ -21,7 +21,14 @@ test "a reader can only name a reader's unit" {
 test "a reader can ask for one thing" {
     assert request(std.bytes.of_str("whoami\n")) is .Whoami
     assert request(std.bytes.of_str("who")) is .Part
-    for bad in ["whoami\nwhoami\n", "whoami two\n", "x", "\n", "WHOAMI\n"] {
+    assert request(std.bytes.of_str("windows\n")) is .Windows
+    assert request(std.bytes.of_str("open gallery\n")) is .Open { app } && app == "gallery"
+    assert request(std.bytes.of_str("read 12\n")) is .Read { id } && id == 12
+    assert request(std.bytes.of_str("shot 3\n")) is .Shot { id } && id == 3
+    assert request(std.bytes.of_str("close 3\n")) is .Close { id } && id == 3
+    for part in ["w", "open ", "open gal", "read", "read 1"] { assert request(std.bytes.of_str(part)) is .Part }
+    for bad in ["whoami\nwhoami\n", "whoami two\n", "x", "\n", "WHOAMI\n", "open \n", "open ../x\n", "open a\nb\n", "read x", "read \n", "read 1234567890\n",
+        "read 1\nread 1\n", "open ${"a".repeat(33)}", "windows 1\n"] {
         assert request(std.bytes.of_str(bad)) is .Wrong
     }
 }
@@ -30,10 +37,30 @@ test "one agent has a limit of its own" {
     let all: Vec<Connection> = Vec.new()
     for _ in 0..EACH {
         assert has_room(all, 100u32)
-        all.push(Connection { uid: 100u32, name: "", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new() })
+        all.push(Connection { serial: 1, uid: 100u32, name: "", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new() })
     }
     assert !has_room(all, 100u32)
     assert has_room(all, 101u32)
+}
+
+test "a new connection hears nothing about the windows of an agent that has gone" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let all: Vec<Connection> = []
+        let windows: Vec<control.windows.Window> = []
+        windows.push(window(3u32, "A"))
+        // It has closed, and keeps its place.
+        windows[0].fd = NONE
+        tidy(mut all, mut windows, 0)
+        assert windows.len() == 1
+        // One that waits for its own window 1, and one that asked nothing.
+        for asked in [1u64, 0u64] {
+            let (channel, reader) = pair()?
+            all = [Connection { serial: 1, uid: 100u32, name: "two", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new(), window: asked, opening: asked != 0 }]
+            tidy(mut all, mut windows, 0)
+            assert taken(reader)? == ""
+            for fd in [channel, reader] { let _ = control.sys.Sys.close(fd) }
+        }
+    }
 }
 
 test "a connection goes to another process whole" {
@@ -64,6 +91,187 @@ test "a caller that has gone is noticed" {
         let _ = control.sys.Sys.close(agent)
         assert hung_up(ours)
         let _ = control.sys.Sys.close(ours)
+    }
+}
+
+// A connection whose question about `window` was answered with `bytes`, and what its reader has taken by then.
+fn answered(channel: i32, window: u64, bytes: [u8]) -> Connection needs { std.sys.Stdio, control.sys.Sys } {
+    let all: Vec<Connection> = []
+    all.push(Connection { serial: 7, uid: 100u32, name: "one", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new(), window })
+    deliver(mut all, control.windows.Reply { to: 7, what: .Tree, bytes: .Some(bytes.to_vec()) }, true, 3u32)
+    all[0].clone()
+}
+
+fn window(number: u32, move title: str) -> control.windows.Window {
+    control.windows.Window { id: 1, uid: 100u32, agent: "one", app: "gallery", opened: 0, fd: 5i32, title, number, shown: .Paths { all: [] } }
+}
+
+// Everything that the reader can take now, and "end" when nothing comes after it.
+fn taken(reader: i32) -> str needs { control.sys.Sys } fails { std.os.Errno } {
+    let out = std.bytes.Bytes.new()
+    let chunk: [u8; 65536] = [0u8; 65536]
+    while control.sys.receive(reader, mut chunk)? is .Some(got) {
+        if got == 0 { return "${std.text.from_utf8_slice(out.view_of()) ?? ""}end" }
+        out.push_bytes(chunk[0..got])
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+test "an answer that waits is taken back when its window changes" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let gone = "no 21\nYou have no window 1."
+        let changed = "no 32\nWindow 1 has changed. Ask again."
+        // The state of the window by the time that the reader takes the answer, and whether the agent may see it.
+        for (number, sees, want) in [(3u32, true, "ok 6\nsecret"), (3u32, false, gone.clone()), (4u32, true, changed), (4u32, false, gone.clone())] {
+            let (channel, reader) = pair()?
+            let c = answered(channel, 1, std.bytes.of_str("secret"))
+            // Nothing leaves before the loop has heard the window once more.
+            assert taken(reader)? == ""
+            withdraw(mut c, [window(number, "A")], { _ => sees })
+            flush(mut c)
+            assert taken(reader)? == want
+            assert c.out.is_empty() && !c.content && c.window == 0
+            for fd in [channel, reader] { let _ = control.sys.Sys.close(fd) }
+        }
+        // The window has closed.
+        let (channel, reader) = pair()?
+        let c = answered(channel, 1, std.bytes.of_str("secret"))
+        withdraw(mut c, [], { _ => true })
+        assert taken(reader)? == gone
+        for fd in [channel, reader] { let _ = control.sys.Sys.close(fd) }
+    }
+}
+
+test "an answer that is partly out never gets there whole after a change" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let text = "x".repeat(4_000_000)
+        let big = std.bytes.of_str(text)
+        for (number, whole) in [(3u32, true), (4u32, false)] {
+            let (channel, reader) = pair()?
+            let c = answered(channel, 1, big)
+            flush(mut c)
+            assert c.begun && !c.out.is_empty()
+            let got = taken(reader)?.len
+            withdraw(mut c, [window(number, "A")], { _ => true })
+            assert (c.channel != NONE) == whole
+            while whole && !c.out.is_empty() {
+                flush(mut c)
+                got += taken(reader)?.len
+            }
+            assert (got == "ok 4000000\n".len + big.len()) == whole
+            if whole { let _ = control.sys.Sys.close(channel) } else { assert taken(reader)? == "end" }
+            let _ = control.sys.Sys.close(reader)
+        }
+    }
+}
+
+test "a list that waits has the titles of the moment that it goes out" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        for (now, sees, want) in [("Secret", true, "window 1, gallery: \"Secret\"\n"), ("Other", true, "window 1, gallery: \"Other\"\n"), ("Secret", false, "You have no windows open.\n")] {
+            let (channel, reader) = pair()?
+            let c = Connection { serial: 7, uid: 100u32, name: "one", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new() }
+            show(mut c, control.windows.list([window(3u32, "Secret")], 100u32, { _ => true }))
+            assert taken(reader)? == ""
+            c.since = 1
+            withdraw(mut c, [window(3u32, now.clone())], { _ => sees })
+            assert c.since == 1
+            flush(mut c)
+            assert taken(reader)? == "ok ${want.len}\n${want}"
+            for fd in [channel, reader] { let _ = control.sys.Sys.close(fd) }
+        }
+        // The window was hidden for a moment, or had another title.
+        let (channel, reader) = pair()?
+        let c = Connection { serial: 7, uid: 100u32, name: "one", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new() }
+        let other = window(4u32, "Secret")
+        other.relisted = true
+        show(mut c, control.windows.list([window(3u32, "Secret")], 100u32, { _ => true }))
+        c.begun = true
+        withdraw(mut c, [other], { _ => true })
+        assert c.channel == NONE && taken(reader)? == "end"
+        let _ = control.sys.Sys.close(reader)
+        // Half of it has gone out.
+        let (channel, reader) = pair()?
+        let c = Connection { serial: 7, uid: 100u32, name: "one", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new() }
+        show(mut c, control.windows.list([window(3u32, "Secret")], 100u32, { _ => true }))
+        c.begun = true
+        withdraw(mut c, [window(3u32, "Secret")], { _ => true })
+        assert c.channel != NONE
+        withdraw(mut c, [window(3u32, "Other")], { _ => true })
+        assert c.channel == NONE && taken(reader)? == "end"
+        let _ = control.sys.Sys.close(reader)
+    }
+}
+
+test "an answer waits for a window that may have said something that nobody has read" {
+    let c = Connection { serial: 7, uid: 100u32, name: "one", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new(), window: 1, content: true }
+    let all: Vec<control.windows.Window> = []
+    all.push(window(3u32, "A"))
+    assert !is_unsure(c, all, 0)
+    all[0].more = true
+    assert is_unsure(c, all, 0)
+    c.window = 2
+    assert !is_unsure(c, all, 0)
+    // A list is about every window of the agent.
+    c.window = 0
+    assert is_unsure(c, all, 0)
+    all[0].more = false
+    assert !is_unsure(c, all, 0)
+    // A part of a message is no change yet, so an app that never sends the rest holds nothing up.
+    all[0].heard.push_byte(9u8)
+    assert !is_unsure(c, all, 0)
+    all[0].heard.clear()
+    // The window has begun to say something and does not end it.
+    all[0].partial = 1
+    assert !is_unsure(c, all, 0) && is_unsure(c, all, 1_000_000)
+    all[0].uid = 101u32
+    assert !is_unsure(c, all, 1_000_000)
+}
+
+test "only a reader that takes nothing for ten seconds has stopped" {
+    let c = Connection { serial: 7, uid: 100u32, name: "one", opened: 0, agent: NONE, channel: NONE, heard: std.bytes.Bytes.new(), since: 1_000 }
+    assert !is_stuck(c, 0i16, 11_000)
+    c.out.push_byte(9u8)
+    assert !is_stuck(c, 0i16, 10_999) && is_stuck(c, 0i16, 11_000)
+    // It is ready, so the wait was not its fault.
+    assert !is_stuck(c, std.os.POLLOUT, 60_000)
+}
+
+test "an app that never stops talking does not cost its agent the connection" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        for about in [0u64, 1u64] {
+            let (channel, reader) = pair()?
+            let c = answered(channel, about, std.bytes.of_str("secret"))
+            let busy = window(3u32, "A")
+            busy.more = true
+            c.since = 1_000
+            pass_on(mut c, [busy.clone()], 5_999, { _ => true })
+            assert taken(reader)? == "" && c.since == 1_000
+            pass_on(mut c, [busy], 6_000, { _ => true })
+            assert taken(reader)? == "no 40\nYour windows change too fast. Ask again."
+            // The reader can ask again.
+            assert c.channel != NONE && c.out.is_empty() && !c.content && c.window == 0
+            for fd in [channel, reader] { let _ = control.sys.Sys.close(fd) }
+        }
+        // Some of the answer is out, so the reader cannot get another one.
+        let (channel, reader) = pair()?
+        let c = answered(channel, 1, std.bytes.of_str("secret"))
+        let busy = window(3u32, "A")
+        busy.more = true
+        c.begun = true
+        c.since = 1_000
+        pass_on(mut c, [busy], 6_000, { _ => true })
+        assert c.channel == NONE && taken(reader)? == "end"
+        let _ = control.sys.Sys.close(reader)
+    }
+}
+
+test "agents are stopped unless the saved file is there and nothing says otherwise" {
+    provide { std.sys.Host, std.os.Libc } {
+        assert !is_stopped("/etc/passwd", "/none")
+        // As after a restart, when the folder is not there yet.
+        assert is_stopped("/none", "/none")
+        assert is_stopped("/etc/passwd", "/etc")
+        assert is_stopped("/etc/passwd", "/etc/passwd")
     }
 }
 

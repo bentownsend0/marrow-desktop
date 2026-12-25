@@ -43,3 +43,8 @@ pub fn send(fd: i32, buf: [u8]) -> u64 needs { Sys } fails { std.os.Errno } {
         _ => ?
     }
 }
+
+// A descriptor for writing to the file at `path`, or -1.
+pub fn open_to_write(path: str) -> i32 needs { std.sys.Fs } {
+    try { std.os.into_raw(move std.sys.Fs.open(path, std.sys.OpenHow.WriteOnly)?) } catch { std.sys.IoError { .. } => -1i32 }
+}

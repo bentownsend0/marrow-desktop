@@ -1,0 +1,348 @@
+namespace control.windows
+
+// The windows that agents opened (docs/adr/0011). Each is one connection that the control service made to a built-in app.
+// An app says what its window shows, with a number, and answers one question at a time.
+
+// The apps that the person can let an agent open. The agent lane, the approval prompt, the activity view and old versions
+// of a folder must never be here.
+pub const APPS: [str; 1] = ["gallery"]
+const EACH: u64 = 4u64
+const ALL: u64 = 12u64
+const START_MS: u64 = 10_000u64
+const ANSWER_MS: u64 = 5_000u64
+// A window keeps its place this long, so that an agent cannot start apps without a pause.
+const HOLD_MS: u64 = 2_000u64
+const MOST_TREE: u64 = 262_144u64
+const MOST_PICTURE: u64 = 2_097_152u64
+// Most bytes of one message about what a window shows.
+const MOST_SHOWS: u64 = 16_384u64
+// Most messages of one window in one turn, so that the others get theirs.
+const TURN: u64 = 16u64
+const NONE: i32 = -1i32
+
+const SHOWS: u8 = 1u8
+const ANSWER: u8 = 2u8
+
+// Still: whether the window shows what it showed at the last answer.
+@derive(Copy, Eq)
+pub enum What { Tree, Picture, Still }
+
+// What a window shows now.
+pub enum Shown {
+    // It has not said so yet.
+    Unknown,
+    Private,
+    // The files and folders on show. None means that it shows no file.
+    Paths { all: Vec<str> },
+}
+
+pub struct Question {
+    id: u32
+    what: What
+    // The connection that asked. It may be gone by now.
+    from: u64
+    since: u64
+    // The question that goes to the app now. It is Still once the answer is here.
+    now: What
+    kept: Vec<u8> = []
+    number: u32 = 0u32
+}
+
+pub struct Window {
+    id: u64
+    uid: u32
+    agent: str
+    app: str
+    opened: u64
+    // NONE once the window has closed.
+    fd: i32
+    // Ends every process of the app. It is NONE until systemd has named the app's unit.
+    kill: i32 = NONE
+    // The app runs and got the agent's name. Before that it opens nothing.
+    named: bool = false
+    title: str = ""
+    shown: Shown = .Unknown
+    // The number of what it shows now.
+    number: u32 = 0u32
+    asked: u32 = 0u32
+    question: Option<Question> = .None
+    // An answer that came, before the service has read everything after it.
+    ready: Option<Ready> = .None
+    heard: std.bytes.Bytes = std.bytes.Bytes.new()
+    // Since when a message is here only in part, or 0.
+    partial: u64 = 0
+    // There may be more to read or to take, which waits for the next turn.
+    more: bool = false
+    // It said something in this turn that made every list of windows from before wrong, even if it has changed back since.
+    relisted: bool = false
+}
+
+pub struct Ready { number: u32, bytes: Vec<u8> }
+
+// An answer for the connection `to`, or nothing when the agent may not see the window any more.
+pub struct Reply { to: u64, what: What, bytes: Option<Vec<u8>> }
+
+// Whether this agent may have one more window.
+pub fn has_room(all: Vec<Window>, uid: u32, now: u64) -> bool {
+    let same = 0u64
+    for w in all { if w.uid == uid && has_place(w, now) { same += 1 } }
+    same < EACH
+}
+
+// Whether all agents together have as many windows as they can.
+pub fn is_full(all: Vec<Window>, now: u64) -> bool {
+    let open = 0u64
+    for w in all { if has_place(w, now) { open += 1 } }
+    open >= ALL
+}
+
+// Asks systemd for a window of `app` by connecting to its socket. The app gets `name`, the agent, for its title.
+pub fn open(id: u64, uid: u32, name: str, app: str) -> Window needs { std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
+    let me = std.os.current_euid() ?? 0u32
+    let fd = std.os.into_raw(move std.os.unix_connect_nonblocking("/run/user/${me}/marrow-window-${app}.sock")?)
+    Window { id, uid, agent: name.clone(), app: app.clone(), opened: control.sys.now_ms(), fd }
+}
+
+pub fn is_gone(w: Window) -> bool { w.fd == NONE }
+
+// Whether the agent may see everything that this window shows. `granted` says it for one path. A change counts when all of the
+// app's message about it is here. An app that stops in the middle of one would otherwise hold up its agent's answers.
+pub fn visible(w: Window, granted: |str| -> bool) -> bool {
+    if is_gone(w) { return false }
+    match w.shown {
+        .Unknown | .Private => false
+        .Paths { all } => {
+            for path in all { if !granted(path) { return false } }
+            true
+        }
+    }
+}
+
+pub fn ask(mut w: Window, what: What, from: u64, since: u64) needs { control.sys.Sys } {
+    put(mut w, Question { id: 0u32, what, from, since, now: what })
+}
+
+fn put(mut w: Window, move q: Question) needs { control.sys.Sys } {
+    w.asked = if w.asked == 0xffffffffu32 { 1u32 } else { w.asked + 1u32 }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(w.asked)
+    out.push_byte(match q.now { .Tree => 1u8, .Picture => 2u8, .Still => 3u8 })
+    let sent = try { control.sys.send(w.fd, out.view_of())? } catch { std.os.Errno { .. } => 0u64 }
+    w.question = .Some(Question { id: w.asked, ..q })
+    if sent != out.len() { close(mut w) }
+}
+
+// Reads what the app sent. The answer to a question comes back only when the app has said after it that the window still shows
+// the same, and nothing more is waiting to be read.
+pub fn hear(mut w: Window, granted: |str| -> bool) -> Option<Reply> needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    if !w.named && !meet(mut w) { return .None }
+    let chunk: [u8; 65536] = [0u8; 65536]
+    let dry = false
+    // A picture takes several turns, and the other windows get theirs in between.
+    for _ in 0..4 {
+        if !take(mut w, granted) {
+            std.sys.Stdio.eprintln("Closed a window of ${w.app}: it sent something else than an answer")
+            close(mut w)
+            return .None
+        }
+        if w.more { break }
+        let got = try { control.sys.receive(w.fd, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
+        match got {
+            .None => {
+                dry = true
+                break
+            }
+            .Some(0u64) => {
+                close(mut w)
+                return .None
+            }
+            .Some(n) => w.heard.push_bytes(chunk[0..n])
+        }
+    }
+    if !dry { w.more = true }
+    if dry && w.heard.is_empty() { settle(mut w, granted) } else { .None }
+}
+
+// The first line comes from systemd, before the app starts, and says which unit this is. Then the app sends an empty line and
+// waits for the agent's name. So an app that systemd starts after its window has closed never opens one: it finds the
+// connection closed. `false` until all of that has happened.
+fn meet(mut w: Window) -> bool needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    let byte: [u8; 1] = [0u8]
+    while w.heard.len() <= 64 {
+        let got = try { control.sys.receive(w.fd, mut byte)? } catch { std.os.Errno { .. } => .Some(0u64) }
+        if got is .None { return false }
+        if got == .Some(0u64) { break }
+        if byte[0] != 10u8 {
+            w.heard.push_byte(byte[0])
+            continue
+        }
+        if w.kill == NONE {
+            if kill_path(w.app, std.os.current_euid() ?? 0u32, w.heard) is .Some(path) { w.kill = control.sys.open_to_write(path) }
+            // Without its unit nobody could end the app later.
+            if w.kill == NONE { break }
+            w.heard.clear()
+            continue
+        }
+        if !w.heard.is_empty() { break }
+        let hello = std.bytes.of_str("${w.agent}\n")
+        let sent = try { control.sys.send(w.fd, hello)? } catch { std.os.Errno { .. } => 0u64 }
+        w.named = sent == hello.len()
+        if w.named { return true }
+        break
+    }
+    std.sys.Stdio.eprintln("Closed a window of ${w.app}: it did not start as it should")
+    close(mut w)
+    false
+}
+
+pub fn kill_path(app: str, uid: u32, name: [u8]) -> Option<str> {
+    if name.len() == 0 { return .None }
+    for b in name { if b != 45u8 && (b < 48u8 || b > 57u8) { return .None } }
+    let text = std.text.from_utf8_slice(name) ?? ""
+    // systemd makes this slice itself. A unit's name has \\x2d there for each "-".
+    .Some("/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/app-marrow\\x2dwindow\\x2d${app}.slice/marrow-window-${app}@${text}.service/cgroup.kill")
+}
+
+// What follows from the last answer. One from before a change is thrown away, and the question goes out again.
+fn settle(mut w: Window, granted: |str| -> bool) -> Option<Reply> needs { control.sys.Sys } {
+    let .Some(ready) = std.mem.replace(mut w.ready, .None) else { return .None }
+    let .Some(q) = std.mem.replace(mut w.question, .None) else { return .None }
+    if !visible(w, granted) { return .Some(Reply { to: q.from, what: q.what, bytes: .None }) }
+    if q.now != .Still {
+        let next: What = if ready.number == w.number { .Still } else { q.what }
+        put(mut w, Question { now: next, kept: ready.bytes, number: ready.number, ..q })
+        return .None
+    }
+    if q.number != w.number || ready.number != q.number {
+        put(mut w, Question { now: q.what, kept: [], ..q })
+        return .None
+    }
+    .Some(Reply { to: q.from, what: q.what, bytes: .Some(q.kept) })
+}
+
+// Takes whole messages off what the app sent, as many as one turn allows. `false` when one of them is wrong.
+fn take(mut w: Window, granted: |str| -> bool) -> bool {
+    let at = 0u64
+    let taken = 0u64
+    let fine = true
+    w.more = false
+    while w.heard.len() >= at + 5 {
+        if taken == TURN {
+            w.more = true
+            break
+        }
+        let len = std.bytes.load_u32_le(w.heard.view_of(), at).to_u64()
+        let kind = w.heard.view_of()[at + 4]
+        let most = if kind == SHOWS { MOST_SHOWS } else if kind != ANSWER { 0u64 } else {
+            match w.question {
+                .Some(q) => 8 + (match q.now { .Tree => MOST_TREE, .Picture => MOST_PICTURE, .Still => 0u64 })
+                .None => 0u64
+            }
+        }
+        if len < 8 && kind == ANSWER || len < 5 || len > most {
+            fine = false
+            break
+        }
+        if w.heard.len() < at + 5 + len { break }
+        let body = w.heard.view_range(at + 5, at + 5 + len).to_vec()
+        at += 5 + len
+        taken += 1
+        let title = w.title.clone()
+        let seen = visible(w, granted)
+        if !(if kind == SHOWS { shows(mut w, body) } else { answer(mut w, body) }) {
+            fine = false
+            break
+        }
+        if visible(w, granted) != seen || seen && w.title != title { w.relisted = true }
+    }
+    w.heard.consume(at)
+    if w.heard.is_empty() || w.more { w.partial = 0 } else if w.partial == 0 || taken > 0 { w.partial = control.sys.now_ms() }
+    fine
+}
+
+// A number, what kind of thing the window shows, its title and the paths, with a zero byte after each text.
+fn shows(mut w: Window, body: [u8]) -> bool {
+    let number = std.bytes.load_u32_le(body, 0)
+    if w.number == 0xffffffffu32 || number != w.number + 1u32 { return false }
+    let texts: Vec<str> = []
+    let from = 5u64
+    for i in 5..body.len() {
+        if body[i] != 0u8 { continue }
+        let text = try { std.text.from_utf8_slice(body[from..i])? } catch { std.Malformed { .. } => return false }
+        texts.push(text)
+        from = i + 1
+    }
+    if from != body.len() || texts.len() == 0 { return false }
+    w.number = number
+    w.title = texts[0].clone()
+    let paths: Vec<str> = []
+    for i in 1..texts.len() { paths.push(texts[i].clone()) }
+    w.shown = match body[4] {
+        0u8 => .Private
+        // The app has more on show than fits.
+        1u8 => .Unknown
+        2u8 => .Paths { all: paths }
+        _ => return false
+    }
+    true
+}
+
+fn answer(mut w: Window, body: [u8]) -> bool {
+    let .Some(q) = w.question else { return false }
+    let number = std.bytes.load_u32_le(body, 4)
+    // The app says that something new is on show before it answers from it.
+    if w.ready is .Some(_) || std.bytes.load_u32_le(body, 0) != q.id || number > w.number { return false }
+    w.ready = .Some(Ready { number, bytes: body[8..body.len()].to_vec() })
+    true
+}
+
+// When the window has taken too long, to start, to answer or to end what it began to say.
+pub fn deadline(w: Window) -> Option<u64> {
+    if is_gone(w) { return .None }
+    let first = if w.number == 0u32 { w.opened + START_MS } else { 0xffff_ffff_ffff_ffffu64 }
+    if w.question is .Some(q) { first = std.num.min(first, q.since + ANSWER_MS) }
+    if w.partial != 0 { first = std.num.min(first, w.partial + ANSWER_MS) }
+    if first == 0xffff_ffff_ffff_ffffu64 { .None } else { .Some(first) }
+}
+
+pub fn is_late(w: Window, now: u64) -> bool { deadline(w) is .Some(at) && now >= at }
+
+// Ends the app with every process that it started. One that systemd is still starting ends itself, see `meet`.
+pub fn close(mut w: Window) needs { control.sys.Sys } {
+    w.more = false
+    if w.fd == NONE { return }
+    if w.kill != NONE {
+        // This fails only when the app has ended already.
+        let _ = control.sys.Sys.write(w.kill, "1") ?? 0i64
+        let _ = control.sys.Sys.close(w.kill)
+        w.kill = NONE
+    }
+    let _ = control.sys.Sys.close(w.fd)
+    w.fd = NONE
+}
+
+// Whether the window still takes one of the places. One that closed early may still be starting: systemd gives up after START_MS.
+pub fn has_place(w: Window, now: u64) -> bool { w.fd != NONE || now < w.opened + (if w.named { HOLD_MS } else { START_MS }) }
+
+// One line for each window that the agent may see: its number, its app and its title.
+pub fn list(all: Vec<Window>, uid: u32, sees: |Window| -> bool) -> str {
+    let out = ""
+    for w in all {
+        if w.uid == uid && sees(w) { out.push("window ${w.id}, ${w.app}: ${quoted(w.title)}\n") }
+    }
+    if out == "" { "You have no windows open.\n" } else { out }
+}
+
+// A title can hold any text, and must not look like a line of its own or turn the text after it around.
+fn quoted(text: str) -> str {
+    let w = std.json.Writer.new()
+    w.str(text)
+    let out = ""
+    for c: u32 in w.finish().chars() {
+        if c == 0x61cu32 || c == 0xfeffu32 || c >= 0x7fu32 && c <= 0x9fu32 || c >= 0x200bu32 && c <= 0x200fu32 || c >= 0x2028u32 && c <= 0x202eu32 || c >= 0x2060u32 && c <= 0x206fu32 {
+            out.push("\\u")
+            for shift in [12u32, 8u32, 4u32, 0u32] { out.push("0123456789abcdef"[((c >> shift) & 15u32).to_u64()..((c >> shift) & 15u32).to_u64() + 1]) }
+        } else { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}

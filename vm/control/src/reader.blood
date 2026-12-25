@@ -26,6 +26,11 @@ pub fn read(unit: str) needs { control.sys.Sys } fails { std.os.Errno } {
                 .Silent => ()
                 .Reply { text } => write(agent, "${text}\n")?
                 .Whoami { id } => write(agent, "${control.message.whoami(id, ask()?)}\n")?
+                .Ask { id, line } => {
+                    write(SERVICE, "${line}\n")?
+                    let (kind, bytes) = heard()?
+                    write(agent, "${control.message.shown(id, line, kind, bytes)}\n")?
+                }
             }
             pending.consume(end + 1)
             // What is left came with the last read, however long the answer took.
@@ -48,14 +53,44 @@ pub fn read(unit: str) needs { control.sys.Sys } fails { std.os.Errno } {
 // The control service knows whose connection this is. Nothing here can tell it that.
 fn ask() -> str needs { control.sys.Sys } fails { std.os.Errno } {
     write(SERVICE, "whoami\n")?
+    line()?
+}
+
+// An answer about windows: what kind it is and how long, on a line of its own, and then the answer.
+fn heard() -> (control.message.Kind, Vec<u8>) needs { control.sys.Sys } fails { std.os.Errno } {
+    let head = line()?
+    let (kind, length): (control.message.Kind, str) = if head.starts_with("ok ") { (.Text, head[3..head.len].clone()) }
+        else if head.starts_with("no ") { (.No, head[3..head.len].clone()) }
+        else if head.starts_with("png ") { (.Picture, head[4..head.len].clone()) }
+        else { fail std.os.Errno { code: std.os.EPROTO } }
+    let length = std.num.parse_u64(length) ?? 0u64
+    let all = std.bytes.Bytes.new()
+    let chunk: [u8; 65536] = [0u8; 65536]
+    while all.len() < length {
+        let want = std.num.min(length - all.len(), chunk.len())
+        let got = some(mut chunk[0..want])?
+        all.push_bytes(chunk[0..got])
+    }
+    (kind, all.view_of().to_vec())
+}
+
+fn line() -> str needs { control.sys.Sys } fails { std.os.Errno } {
     let name = std.bytes.Bytes.new()
     let byte: [u8; 1] = [0u8]
     loop {
+        let _ = some(mut byte)?
+        if byte[0] == 10u8 { return name.to_str() ?? "" }
+        name.push_byte(byte[0])
+    }
+}
+
+// Waits for something from the control service.
+fn some(mut into: [u8]) -> u64 needs { control.sys.Sys } fails { std.os.Errno } {
+    loop {
         if !ready(SERVICE, std.os.POLLIN, .Some(control.sys.now_ms() + LIMIT_MS))? { fail std.os.Errno { code: std.os.ETIMEDOUT } }
-        if control.sys.receive(SERVICE, mut byte)? is .Some(got) {
+        if control.sys.receive(SERVICE, mut into)? is .Some(got) {
             if got == 0 { fail std.os.Errno { code: std.os.EPIPE } }
-            if byte[0] == 10u8 { return name.to_str() ?? "" }
-            name.push_byte(byte[0])
+            return got
         }
     }
 }

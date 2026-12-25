@@ -194,6 +194,13 @@ def readers(): return [line.split()[0] for line in run("systemctl", "list-units"
 def pid(unit): return int(run("systemctl", "show", "-P", "MainPID", unit))
 def none_left(): until(lambda: not readers(), "every reader ends")
 
+TOOLS = [{"name": tool, "description": about, "inputSchema": {"type": "object", **takes, "additionalProperties": False}} for tool, about, takes in (
+    ("whoami", "Returns the name that Marrow knows this agent by.", {}),
+    ("screen.open", "Opens an app in a window of your own and returns the number of the window. The window is minimised on the person's screen.", {"properties": {"app": {"type": "string", "description": "The name of an app that the person lets you open. With any other name you get the names."}}, "required": ["app"]}),
+    ("screen.read", "Returns what is in one of your windows as text: each control with its role, name, value, state and place. Without a window it lists your windows.", {"properties": {"window": {"type": "integer"}}}),
+    ("screen.shot", "Returns a picture of one of your windows.", {"properties": {"window": {"type": "integer"}}, "required": ["window"]}),
+    ("screen.close", "Closes one of your windows.", {"properties": {"window": {"type": "integer"}}, "required": ["window"]}),
+)]
 def answers(data, name=a):
     """The whole answer that a message must get, as answer() in message.blood decides it, or none."""
     def refuse(what): raise ValueError(what)
@@ -219,10 +226,17 @@ def answers(data, name=a):
     if not version or not isinstance(meta.get("io.modelcontextprotocol/clientCapabilities"), dict): return error(given, -32602, "_meta must have a protocolVersion and clientCapabilities")
     if version != "2026-07-28": return unsupported(version)
     if method == "server/discover": return result(supportedVersions=["2026-07-28"], capabilities={"tools": {}}, **cacheable)
-    if method == "tools/list": return result(tools=[{"name": "whoami", "description": "Returns the name that Marrow knows this agent by.", "inputSchema": {"type": "object", "additionalProperties": False}}], **cacheable)
+    if method == "tools/list": return result(tools=TOOLS, **cacheable)
     if method != "tools/call": return error(given, -32601, "Marrow does not have this method")
-    if text(params, "name") != "whoami" or params.get("arguments", {}) != {}: return error(given, -32602, "The only tool is whoami, and it takes no arguments")
-    return result(content=[{"type": "text", "text": name}], isError=False)
+    tool, takes = text(params, "name"), params.get("arguments", {})
+    def tells(what, wrong=False): return result(content=[{"type": "text", "text": what}], isError=wrong)
+    if takes == {} and tool == "whoami": return tells(name)
+    if takes == {} and tool == "screen.read": return tells("You have no windows open.\n")   # check-windows.sh opens some
+    if isinstance(takes, dict) and len(takes) == 1:
+        window = takes.get("window")
+        if tool in ("screen.read", "screen.shot", "screen.close") and type(window) is int and 0 <= window < 10**9: return tells(f"You have no window {window}.", True)
+        if tool == "screen.open" and re.fullmatch("[a-z_]{1,32}", text(takes, "app")): return tells("The person has not let you open any app.", True)
+    return error(given, -32602, "Marrow has no such tool, or the tool does not take this")
 def read(line):
     """An answer. Python would keep only the last of two fields with the same name."""
     def once(fields):
@@ -476,7 +490,9 @@ def use(process):
         except (OSError, TypeError): fail(f"process {process} ended")
 def junk(r):
     """One wrong message without its end. A damaged one can still be a good request, or a notification, which gets no answer."""
-    good = whoami.strip().replace("tools/call", r.choice(("tools/call", "tools/list", "server/discover"))).encode(); kind = r.randrange(7)
+    good = whoami.strip().replace("tools/call", r.choice(("tools/call", "tools/call", "tools/list", "server/discover")))
+    tool, takes = r.choice((("whoami", "{}"), ("screen.read", "{}"), ("screen.read", '{"window":7}'), ("screen.shot", '{"window":7}'), ("screen.close", '{"window":7}'), ("screen.open", '{"app":"calculator"}')))
+    good = good.replace('"whoami"', f'"{tool}"').replace('"arguments":{}', f'"arguments":{takes}').encode(); kind = r.randrange(7)
     if kind == 0: return r.randbytes(r.randrange(300)).replace(b"\n", b" ")
     if kind == 1: return b"[" * r.randrange(1, 60000)
     if kind == 2: return good.replace(b":1,", b":" + json.dumps("\u2028\\" * r.randrange(4000)).encode() + b",", 1)
@@ -533,7 +549,7 @@ def to_service(r, end, i):
         if going and hear(1) != 1: raise Exception("the first request got no answer")
         for turn in range(r.randrange(1, 200)):
             if not going or time.monotonic() > end: break
-            bad = b"" if r.random() < .8 else r.choice((b"whoami", b"\n", b"whoami\nwhoami\n", f"whoami {b}\n".encode(), b"\0", r.randbytes(r.randrange(1, 5000))))
+            bad = b"" if r.random() < .8 else r.choice((b"whoami", b"\n", b"whoami\nwhoami\n", f"whoami {b}\n".encode(), b"windows 1\n", b"read \n", b"read 1234567890\n", b"shot -1\n", b"open ../a\n", b"close 1 2\n", b"\0", r.randbytes(r.randrange(1, 5000))))
             at[i] = f"connection {n}, turn {turn}, {bad[:300]} and a good request"
             # Good requests that each wait for their answer all count. Of those that arrive together none does.
             if bad.count(b"whoami\n") == 2:

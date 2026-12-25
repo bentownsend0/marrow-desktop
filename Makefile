@@ -55,8 +55,7 @@ graphics: ## Run the tests from docs/research/graphics.md in the virtual machine
 	  bash -s /opt/marrow/bin/probe /var/lib/marrow-graphics $(ONLY) < docs/research/graphics/measure.sh
 
 pictures: ## Compare the gallery, a glass panel, the menu bar and the Dock on a headless screen with the mockup's colours, and use the last two. Pictures end up in /var/lib/marrow-pictures in the virtual machine
-	@$(MAKE) --no-print-directory run APP=apps/gallery ARGS=light
-	@$(IN) on-desktop systemctl --user stop marrow-gallery
+	@$(MAKE) --no-print-directory run APP=apps/gallery ARGS=install
 	@$(MAKE) --no-print-directory desktop
 	$(SEND) . apps/gallery/pictures.sh docs/design/mockups/index.html | $(IN) sudo systemd-run --quiet --wait --pipe --collect \
 	  -p DynamicUser=yes -p StateDirectory=marrow-pictures -p WorkingDirectory=/var/lib/marrow-pictures \

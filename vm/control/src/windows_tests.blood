@@ -1,0 +1,395 @@
+namespace control.windows
+
+fn pair() -> (i32, i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    (std.os.into_raw(move a), std.os.into_raw(move b))
+}
+
+// A window whose app has started long ago. What would end it goes to a file that takes anything.
+fn window(fd: i32) -> Window needs { std.sys.Fs } {
+    let now = control.sys.now_ms()
+    Window { id: 1, uid: 100u32, agent: "one", app: "gallery", opened: now, fd, kill: control.sys.open_to_write("/dev/null"), named: true }
+}
+
+// Asks what the window shows now, and answers whether it is still the same with the number `still`.
+fn asks(mut w: Window, app: i32, number: u32, text: str, still: u32) -> str needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
+    let got: [u8; 64] = [0u8; 64]
+    ask(mut w, .Tree, 7, control.sys.now_ms())
+    let _ = control.sys.receive(app, mut got)?
+    let _ = control.sys.send(app, answers(w.asked, number, text))?
+    if hear(mut w, ours) is .Some(reply) { return "too early: ${said(.Some(reply))}" }
+    if control.sys.receive(app, mut got)? != .Some(5) || got[4] != 3u8 { return "no second question" }
+    let _ = control.sys.send(app, answers(w.asked, still, ""))?
+    said(hear(mut w, ours))
+}
+
+
+fn message(kind: u8, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(body.len().to_u32())
+    out.push_byte(kind)
+    out.push_bytes(body)
+    out.view_of().to_vec()
+}
+
+// `how` is 0 for private, 1 for too much to say and 2 for these paths.
+fn now_shows(number: u32, how: u8, texts: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(number)
+    out.push_byte(how)
+    for text in texts {
+        out.push_str(text)
+        out.push_byte(0u8)
+    }
+    message(SHOWS, out.view_of())
+}
+
+fn answers(question: u32, number: u32, text: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(question)
+    out.push_u32_le(number)
+    out.push_str(text)
+    message(ANSWER, out.view_of())
+}
+
+// Grants for everything in /home/person/ours.
+fn ours(path: str) -> bool { path.starts_with("/home/person/ours/") }
+
+fn told(w: Window, uid: u32) -> str {
+    let all: Vec<Window> = []
+    all.push(w.clone())
+    list(all, uid, { w => visible(w, ours) })
+}
+
+fn said(reply: Option<Reply>) -> str {
+    let .Some(reply) = reply else { return "nothing" }
+    match reply.bytes { .Some(bytes) => std.text.from_utf8_slice(bytes) ?? "", .None => "no" }
+}
+
+test "an agent sees a window only while everything in it is granted" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        let (app, fd) = pair()?
+        let w = window(fd)
+        // Before the app says anything.
+        assert !visible(w, ours)
+        let steps: [(u8, [str], bool); 8] = [
+            (2u8, ["Files"], true)
+            (2u8, ["Files", "/home/person/ours/a"], true)
+            (2u8, ["Files", "/home/person/other"], false)
+            (2u8, ["Files", "/home/person/ours/a", "/home/person/other", "/home/person/ours/b"], false)
+            (1u8, ["Files"], false)
+            (2u8, ["Files", "/home/person/ours/a", "/home/person/ours/b"], true)
+            (0u8, ["Files"], false)
+            (2u8, ["Files", ""], false)
+        ]
+        let number = 0u32
+        for (how, texts, sees) in steps {
+            number += 1u32
+            let _ = control.sys.send(app, now_shows(number, how, texts))?
+            assert hear(mut w, ours) is .None
+            assert w.fd != NONE
+            assert visible(w, ours) == sees
+            assert told(w, 100u32).starts_with("window 1, gallery") == sees
+            assert !told(w, 101u32).contains("gallery")
+        }
+        close(mut w)
+        let _ = control.sys.Sys.close(app)
+    }
+}
+
+test "an answer from before a change never comes out" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        let (app, fd) = pair()?
+        let w = window(fd)
+        let got: [u8; 64] = [0u8; 64]
+        let _ = control.sys.send(app, now_shows(1u32, 2u8, ["One"]))?
+        let _ = hear(mut w, ours)
+
+        ask(mut w, .Tree, 7, control.sys.now_ms())
+        assert control.sys.receive(app, mut got)? == .Some(5)
+        assert got[0..5].to_vec() == [1u8, 0u8, 0u8, 0u8, 1u8]
+        let _ = control.sys.send(app, answers(1u32, 1u32, "tree"))?
+        // The answer waits until the app says that the window still shows the same.
+        assert hear(mut w, ours) is .None
+        assert control.sys.receive(app, mut got)? == .Some(5)
+        assert got[0..5].to_vec() == [2u8, 0u8, 0u8, 0u8, 3u8]
+        assert hear(mut w, ours) is .None
+        let _ = control.sys.send(app, answers(2u32, 1u32, ""))?
+        assert said(hear(mut w, ours)) == "tree"
+        assert asks(mut w, app, 1u32, "tree", 1u32)? == "tree"
+        // An app that then names an older state than it answered from has not said that nothing changed.
+        assert asks(mut w, app, 1u32, "tree", 0u32)? == "nothing"
+        assert control.sys.receive(app, mut got)? == .Some(5) && got[4] == 1u8
+        w.question = .None
+
+        // The window moved to another file right after the answer. Nobody gets it, whatever arrives together.
+        ask(mut w, .Tree, 7, control.sys.now_ms())
+        let _ = control.sys.receive(app, mut got)?
+        let _ = control.sys.send(app, answers(w.asked, 1u32, "old"))?
+        let _ = control.sys.send(app, now_shows(2u32, 2u8, ["Two", "/home/person/other"]))?
+        assert said(hear(mut w, ours)) == "no"
+
+        // It moved after the answer was read, and before the app was asked again.
+        let _ = control.sys.send(app, now_shows(3u32, 2u8, ["Three"]))?
+        let _ = hear(mut w, ours)
+        ask(mut w, .Tree, 7, control.sys.now_ms())
+        let _ = control.sys.receive(app, mut got)?
+        let _ = control.sys.send(app, answers(w.asked, 3u32, "old"))?
+        assert hear(mut w, ours) is .None
+        let _ = control.sys.receive(app, mut got)?
+        let _ = control.sys.send(app, now_shows(4u32, 2u8, ["Four", "/home/person/other"]))?
+        let _ = control.sys.send(app, answers(w.asked, 4u32, ""))?
+        assert said(hear(mut w, ours)) == "no"
+
+        // The start of a message about a change holds the answer back until the rest is there. It changes nothing by itself.
+        let _ = control.sys.send(app, now_shows(5u32, 2u8, ["Five"]))?
+        let _ = hear(mut w, ours)
+        ask(mut w, .Tree, 7, control.sys.now_ms())
+        let _ = control.sys.receive(app, mut got)?
+        let change = now_shows(6u32, 2u8, ["Six", "/home/person/other"])
+        let _ = control.sys.send(app, answers(w.asked, 5u32, "old"))?
+        let _ = control.sys.send(app, change[0..3])?
+        assert hear(mut w, ours) is .None
+        assert visible(w, ours) && w.partial != 0
+        let _ = control.sys.send(app, change[3..change.len()])?
+        assert said(hear(mut w, ours)) == "no"
+        assert w.partial == 0
+
+        // After a change to something that the agent may see, the same question goes out again.
+        let _ = control.sys.send(app, now_shows(7u32, 2u8, ["Seven"]))?
+        let _ = hear(mut w, ours)
+        ask(mut w, .Tree, 7, control.sys.now_ms())
+        let _ = control.sys.receive(app, mut got)?
+        let _ = control.sys.send(app, answers(w.asked, 7u32, "old"))?
+        let _ = control.sys.send(app, now_shows(8u32, 2u8, ["Eight"]))?
+        assert hear(mut w, ours) is .None
+        assert control.sys.receive(app, mut got)? == .Some(5) && got[4] == 1u8
+        let _ = control.sys.send(app, answers(w.asked, 8u32, "new"))?
+        assert hear(mut w, ours) is .None
+        let _ = control.sys.receive(app, mut got)?
+        let _ = control.sys.send(app, answers(w.asked, 8u32, ""))?
+        assert said(hear(mut w, ours)) == "new"
+        close(mut w)
+        let _ = control.sys.Sys.close(app)
+    }
+}
+
+test "a list is wrong after any change to it, also one that was taken back in the same turn" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        let (app, fd) = pair()?
+        let w = window(fd)
+        let number = 0u32
+        let steps: [([[str]], bool); 6] = [
+            ([["A"]], true)
+            // The same for the agent, whatever files it is.
+            ([["A", "/home/person/ours/a"], ["A"]], false)
+            ([["A", "/home/person/other"], ["A"]], true)
+            ([["B"], ["A"]], true)
+            ([["A", "/home/person/other"]], true)
+            // It cannot see any of these.
+            ([["B", "/home/person/other"], ["C", "/home/person/other"]], false)
+        ]
+        for (says, wrong) in steps {
+            w.relisted = false
+            for texts in says {
+                number += 1u32
+                let _ = control.sys.send(app, now_shows(number, 2u8, texts))?
+            }
+            assert hear(mut w, ours) is .None
+            assert w.number == number && w.relisted == wrong
+        }
+        close(mut w)
+        let _ = control.sys.Sys.close(app)
+    }
+}
+
+test "one window cannot keep the service for itself" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        let (app, fd) = pair()?
+        let w = window(fd)
+        for number in 1u32..101u32 { let _ = control.sys.send(app, now_shows(number, 2u8, ["A"]))? }
+        let _ = hear(mut w, ours)
+        assert w.more && w.number < 100u32
+        let turns = 1u64
+        while w.more {
+            let _ = hear(mut w, ours)
+            turns += 1
+        }
+        assert w.number == 100u32 && turns < 20
+        close(mut w)
+        let _ = control.sys.Sys.close(app)
+    }
+}
+
+// A window that systemd is still starting. Its unit is known when `kill` is a file.
+fn starting(fd: i32, kill: str) -> Window needs { std.sys.Fs } {
+    let w = window(fd)
+    w.named = false
+    w.kill = if kill == "" { NONE } else { control.sys.open_to_write(kill) }
+    w
+}
+
+test "nobody sees a window whose app could not be ended" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        for line in ["../x\n", "0-0-0\n", "\n", "1".repeat(80)] {
+            let (app, fd) = pair()?
+            let w = starting(fd, "")
+            assert hear(mut w, ours) is .None
+            assert w.fd == fd
+            let _ = control.sys.send(app, std.bytes.of_str(line))?
+            let _ = control.sys.send(app, now_shows(1u32, 2u8, ["A"]))?
+            assert hear(mut w, ours) is .None
+            assert w.fd == NONE && !visible(w, ours)
+            let _ = control.sys.Sys.close(app)
+        }
+    }
+    assert kill_path("gallery", 1002u32, std.bytes.of_str("1-22-1002")) == .Some("/sys/fs/cgroup/user.slice/user-1002.slice/user@1002.service/app.slice/app-marrow\\x2dwindow\\x2dgallery.slice/marrow-window-gallery@1-22-1002.service/cgroup.kill")
+}
+
+test "an app gets the agent's name once it runs, and not when its window has closed" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        let got: [u8; 64] = [0u8; 64]
+        let (app, fd) = pair()?
+        let w = starting(fd, "/dev/null")
+        // systemd has named the unit, and the app does not run yet.
+        assert hear(mut w, ours) is .None
+        assert !visible(w, ours) && control.sys.receive(app, mut got)? is .None
+        let _ = control.sys.send(app, std.bytes.of_str("\n"))?
+        let _ = control.sys.send(app, now_shows(1u32, 2u8, ["A"]))?
+        assert hear(mut w, ours) is .None
+        assert visible(w, ours) && control.sys.receive(app, mut got)? == .Some(4) && got[0..4].to_vec() == b"one\n".to_vec()
+        close(mut w)
+        let _ = control.sys.Sys.close(app)
+
+        // Something else than the empty line, and nothing at all.
+        for line in ["x\n", ""] {
+            let (app, fd) = pair()?
+            let w = starting(fd, "/dev/null")
+            let _ = control.sys.send(app, std.bytes.of_str(line))?
+            let _ = control.sys.Sys.shutdown(app, 1i32)
+            assert hear(mut w, ours) is .None
+            assert is_gone(w) && control.sys.receive(app, mut got)? == .Some(0)
+            let _ = control.sys.Sys.close(app)
+        }
+
+        // Closed before the app runs, with and without its unit: the connection ends at once, and the app finds no name there.
+        for kill in ["", "/dev/null"] {
+            let (app, fd) = pair()?
+            let w = starting(fd, kill)
+            close(mut w)
+            assert is_gone(w) && deadline(w) is .None && control.sys.receive(app, mut got)? == .Some(0)
+            // systemd may take this long to start it, so its place is not free yet. It is not kept for ever either.
+            assert has_place(w, w.opened + START_MS - 1) && !has_place(w, w.opened + START_MS)
+            let _ = control.sys.Sys.close(app)
+        }
+        let w = starting(5i32, "")
+        assert is_late(w, w.opened + START_MS)
+    }
+}
+
+test "a window that sends something wrong is closed" {
+    provide { std.os.Libc, std.sys.Host, control.sys.Sys } {
+        let first = now_shows(1u32, 2u8, ["A"])
+        let wrong: [Vec<u8>] = [
+            // No question was asked.
+            answers(1u32, 1u32, "x")
+            message(3u8, std.bytes.of_str("abcdefgh"))
+            message(SHOWS, [])
+            now_shows(1u32, 2u8, ["again"])
+            now_shows(3u32, 2u8, ["one left out"])
+            now_shows(2u32, 3u8, ["what is 3?"])
+            now_shows(2u32, 2u8, [])
+            message(SHOWS, [2u8, 0u8, 0u8, 0u8, 2u8, 65u8])
+            message(SHOWS, [2u8, 0u8, 0u8, 0u8, 2u8, 255u8, 0u8])
+            [255u8, 255u8, 255u8, 255u8, 1u8]
+        ]
+        for bad in wrong {
+            let (app, fd) = pair()?
+            let w = window(fd)
+            let _ = control.sys.send(app, first)?
+            let _ = control.sys.send(app, bad)?
+            assert hear(mut w, ours) is .None
+            assert w.fd == NONE && !visible(w, ours)
+            let _ = control.sys.Sys.close(app)
+        }
+        // An answer to another question, one from a number that the app never gave, and one that is too long.
+        for bad in [answers(9u32, 1u32, "x"), answers(1u32, 2u32, "x"), [255u8, 255u8, 255u8, 0u8, 2u8]] {
+            let (app, fd) = pair()?
+            let w = window(fd)
+            let _ = control.sys.send(app, first)?
+            let _ = hear(mut w, ours)
+            ask(mut w, .Tree, 7, control.sys.now_ms())
+            let _ = control.sys.send(app, bad)?
+            assert hear(mut w, ours) is .None
+            assert w.fd == NONE
+            let _ = control.sys.Sys.close(app)
+        }
+    }
+}
+
+test "an app that does not start or answer in time is late" {
+    provide { std.sys.Host } {
+        let w = window(5i32)
+        w.opened = 0
+        assert !is_late(w, START_MS - 1)
+        assert is_late(w, START_MS)
+        w.number = 1u32
+        assert !is_late(w, START_MS)
+        w.question = .Some(Question { id: 1u32, what: .Tree, from: 1, since: START_MS, now: .Tree })
+        assert !is_late(w, START_MS + ANSWER_MS - 1)
+        assert is_late(w, START_MS + ANSWER_MS)
+        w.question = .None
+        // A message that never ends.
+        w.partial = 7
+        assert !is_late(w, 6 + ANSWER_MS)
+        assert is_late(w, 7 + ANSWER_MS)
+        w.fd = NONE
+        assert !is_late(w, 7 + ANSWER_MS)
+    }
+}
+
+test "one agent has a limit, and all together have one" {
+    provide { std.sys.Host } {
+        let all: Vec<Window> = []
+        for _ in 0..EACH {
+            assert has_room(all, 100u32, 0)
+            let w = window(5i32)
+            w.opened = 0
+            all.push(move w)
+        }
+        assert !has_room(all, 100u32, 0) && !has_room(all, 100u32, 60_000)
+        assert has_room(all, 101u32, 0) && !is_full(all, 0)
+        while all.len() < ALL {
+            let w = window(5i32)
+            w.uid = 101u32
+            all.push(move w)
+        }
+        assert is_full(all, 0)
+        // A closed one keeps its place for a while, so that an agent cannot start apps without a pause.
+        all[0].fd = NONE
+        assert !has_room(all, 100u32, HOLD_MS - 1) && is_full(all, HOLD_MS - 1)
+        assert has_room(all, 100u32, HOLD_MS) && !is_full(all, HOLD_MS)
+    }
+}
+
+test "a title cannot look like another window" {
+    provide { std.sys.Host } {
+        let w = window(5i32)
+        w.shown = .Paths { all: [] }
+        w.title = "a\"\nwindow 2, files: \"b"
+        assert told(w, 100u32) == "window 1, gallery: \"a\\\"\\nwindow 2, files: \\\"b\"\n"
+        // A line break of another kind, and text that runs the other way.
+        w.title = "a\u{2028}b\u{202e}c\u{e9}"
+        assert told(w, 100u32) == "window 1, gallery: \"a\\u2028b\\u202ec\u{e9}\"\n"
+    }
+}
+
+test "nothing that must stay hidden can be opened" {
+    let hidden: Vec<str> = ["agent_lane", "approval", "activity", "versions", "dock", "menu_bar", "wallpaper", "terminal"]
+    for app in APPS { assert !hidden.contains(app) }
+}
+
+test "what an app of marrow_ui sends is what the service expects" {
+    // The app's side of the same bytes is in apps/marrow_ui/agent_tests.blood.
+    assert now_shows(3u32, 2u8, ["Notes", "/home/person/a", "/b"]) == b"\x1d\x00\x00\x00\x01\x03\x00\x00\x00\x02Notes\x00/home/person/a\x00/b\x00".to_vec()
+}

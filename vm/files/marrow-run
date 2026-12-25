@@ -3,6 +3,7 @@
 # The program's folder arrives as a tar on standard input, with the shared package marrow_ui in it. `make run` sends both.
 # usage: marrow-run [PROGRAM ARGUMENTS] < folder.tar
 #        marrow-run session < folder.tar   for a part of the desktop that is always there (files/session)
+#        marrow-run install < folder.tar   for an app that only has to be there when somebody opens it
 set -euo pipefail
 fail() { echo "FAILED: $*" >&2; exit 1; }
 source=~/blood; new=$(mktemp -d ~/run.XXXXXX); trap 'rm -rf "${new:?}"' EXIT
@@ -14,8 +15,9 @@ if git -C "$source" cat-file -e "HEAD:apps/$name" 2>/dev/null; then fail "Blood 
 rm -rf "${source:?}/apps/marrow_ui"; mv "$new/marrow_ui" "$source/apps/"   # beside the program, so that Blood finds it by name
 rm -rf "${source:?}/apps/$name"; mv "$new" "$source/apps/$name"; mkdir -p ~/build
 cd "$source"; BLOOD_CC=clang-19 blood build --dev "$entry" -o ~/build/"$name"
-on-desktop systemctl --user stop "marrow-$name.service" "marrow-session@$name.service" 2>/dev/null || true
+on-desktop systemctl --user stop "marrow-$name.service" "marrow-session@$name.service" "marrow-window-$name@*.service" 2>/dev/null || true
 sudo install -D ~/build/"$name" "/opt/marrow/bin/$name"
+if [ "$*" = install ]; then echo "$name is installed."; exit; fi
 if [ "$*" = session ]; then unit=marrow-session@$name.service; on-desktop systemctl --user start "$unit"
 else unit=marrow-$name.service; on-desktop systemd-run --user --quiet --collect --unit="$unit" -E WAYLAND_DISPLAY=wayland-0 "/opt/marrow/bin/$name" "$@"; fi
 sleep 1.5   # longer than RestartSec, so that one that starts again and again is seen

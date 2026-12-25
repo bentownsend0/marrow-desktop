@@ -151,7 +151,7 @@ priv fn look_round(mut s: State, mut d: Door) -> bool needs { std.sys.Fs, std.sy
 /// One of the two panels, until it is the turn of the other. `false` when it has gone.
 priv fn panel(mut sh: ui.Window, mut s: State, mut d: Door, h: f32) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost } {
     let (wide, look) = (s.wide, s.look)
-    marrow_ui.run_with(mut sh, wide, h, mut s, look, menus, settle, draw, on) { mut s, _, _, _ =>
+    marrow_ui.run_with(mut sh, wide, h, mut s, look, menus, settle, draw, on) { mut _sh, mut s, mut _scene, _, _, _ =>
         let fresh = look_round(mut s, mut d)
         (0u32, next(mut s, fresh))
     }

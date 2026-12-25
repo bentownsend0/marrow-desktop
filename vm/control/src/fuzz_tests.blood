@@ -38,7 +38,7 @@ test "a damaged message gets a well-formed answer" (seed: u64, mut t: std.Tape) 
 
 // A request with some fields right, some wrong, some missing and some twice.
 fn message(mut t: std.Tape) -> str {
-    let call = "{${field(mut t, "name", ["\"whoami\""])}${field(mut t, "arguments", ["{}"])}${field(mut t, "_meta", METAS)}\"x\":0}"
+    let call = "{${field(mut t, "name", ["\"whoami\"", "\"screen.read\"", "\"screen.open\"", "\"screen.shot\"", "\"screen.close\""])}${field(mut t, "arguments", ["{}", "{\"window\":1}", "{\"app\":\"gallery\"}", "{\"window\":-1}"])}${field(mut t, "_meta", METAS)}\"x\":0}"
     "{${field(mut t, "jsonrpc", ["\"2.0\""])}${field(mut t, "id", ["1", "\"a\""])}${field(mut t, "method", METHODS)}${field(mut t, "params", [call])}\"x\":0}"
 }
 
@@ -81,6 +81,13 @@ fn check(line: [u8]) needs { std.test.Asserts } fails { std.json.Bad, NotFound }
             let text = whoami(asked, "claude")
             reply_fits(text, good)?
             assert std.json.Value.parse_bytes(std.bytes.of_str(text))?.get_view("error") is .None
+        }
+        .Ask { id: asked, line } => {
+            assert good is .Some(_) && good == .Some(asked.encode())
+            // The control service ends a reader that asks for anything else.
+            let heard = control.service.request(std.bytes.of_str("${line}\n"))
+            assert !(heard is .Wrong) && !(heard is .Part)
+            reply_fits(shown(asked, line, .Text, std.bytes.of_str("Button \"\\u{202e}\"\n\"id\":2")), good)?
         }
     }
 }

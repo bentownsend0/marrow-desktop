@@ -1,0 +1,210 @@
+/// The end of a window that an agent opened (docs/adr/0011). systemd starts the app with the connection from the
+/// control service as its standard input. The app says there what the window shows and answers one question at a time.
+namespace marrow_ui
+
+/// What a window shows now. `run` asks for it after each draw.
+@derive(Eq)
+pub struct Shows {
+    /// The window's title.
+    title: str
+    /// The files and folders on show. `.None` is for something that no agent may ever see, such as an approval. It has no
+    /// default, so that an app cannot forget to say it.
+    paths: Option<Vec<str>>
+}
+
+/// Set by systemd for a window that an agent opened (vm/files/session).
+priv const FOR_AGENT: str = "MARROW_FOR_AGENT"
+
+/// The same limits as in vm/control/src/windows.blood. The service ends the connection of an app that sends more.
+priv const MOST_SHOWS: u64 = 16384
+priv const MOST_TREE: u64 = 262144
+priv const MOST_PICTURE: u64 = 2097152
+
+/// `run` keeps one for each window. In the person's own windows it has no connection.
+priv linear struct Caller {
+    fd: Option<std.os.Fd> = .None
+    /// The agent, or "" in a window of the person.
+    name: str = ""
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// What the window showed last, and how many times that has changed.
+    shown: Option<Shows> = .None
+    number: u32 = 0u32
+}
+
+/// Who opened the window.
+pub struct Opener {
+    /// The agent, or "" for the person.
+    agent: str
+}
+
+/// An app calls this before it opens a window, and ends when there is nothing. Then an agent's window was closed, or the person
+/// stopped all agents, before the app had started, and nobody could end the app later.
+pub fn meet() -> Option<Opener> needs { std.sys.Env, std.sys.Net } {
+    if std.sys.Env.var(FOR_AGENT) is .None { return .Some(Opener { agent: "" }) }
+    let fd = std.os.from_raw(0i32)
+    let opener = greet(fd)
+    // `run` goes on with the same connection.
+    let _ = std.os.into_raw(move fd)
+    opener
+}
+
+/// The control service gives the agent's name only to an app that says that it runs.
+priv fn greet(fd: std.os.Fd) -> Option<Opener> needs { std.sys.Net } {
+    let hello = std.bytes.Bytes.new()
+    hello.push_byte(10u8)
+    if !send_some(fd, mut hello) { return .None }
+    let line = std.bytes.Bytes.new()
+    try {
+        // Account names have at most 31 characters. One byte at a time, because questions can follow.
+        while line.len() < 32 && !line.view_of().ends_with([10u8]) && std.sys.Net.recv_upto(fd, mut line, 1)? > 0 {}
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch { std.sys.IoError { .. } => return .None }
+    if line.len() < 2 || !line.view_of().ends_with([10u8]) { return .None }
+    let agent = std.text.from_utf8_slice(line.view_range(0, line.len() - 1)) ?? ""
+    if agent == "" { .None } else { .Some(Opener { agent }) }
+}
+
+priv fn caller(opener: Opener) -> Caller {
+    if opener.agent == "" { Caller {} } else { Caller { fd: .Some(std.os.from_raw(0i32)), name: opener.agent.clone() } }
+}
+
+priv fn part(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, .. } = move c
+    if move fd is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+/// Whether an agent opened this window.
+priv fn has_agent(c: Caller) -> bool { c.fd is .Some(_) }
+
+/// Sets the title when what the window shows has changed, and tells the service. Then it answers what the service asked, from
+/// the frame that `scene` holds. `false` when the connection has ended, and the window ends with it.
+priv fn answer<Msg>(mut c: Caller, sh: ui.Window, mut scene: ui.Scene<Msg>, move shows: Shows) -> bool needs { std.sys.Net, ui.WindowHost } {
+    if c.shown is .None || c.shown != .Some(shows.clone()) {
+        let title = words(shows.title, 120)
+        let _ = sh.set_title(if c.name == "" { title } else { "${title} for ${c.name}" })
+        c.number += 1u32
+        if has_agent(c) { c.out.push_bytes(shows_message(c.number, shows).view_of()) }
+        c.shown = .Some(move shows)
+    }
+    let asked: Vec<(u32, u8)> = []
+    let alive = if c.fd is .Some(fd) { send_some(fd, mut c.out) && hear_some(fd, mut c.got, 64) } else { return true }
+    while c.got.len() >= 5 {
+        asked.push((std.bytes.load_u32_le(c.got.view_of(), 0), c.got.view_of()[4]))
+        drop_front(mut c.got, 5)
+    }
+    for q in asked {
+        // 3 asks only which state the window is in. The service passes on a tree or a picture once the app has answered that.
+        let said: Vec<u8> = match q.1 { 1u8 => std.bytes.of_str(tree(scene)), 2u8 => drawn(mut scene, sh.core.theme), _ => [] }
+        c.out.push_u32_le((said.len() + 8).to_u32())
+        c.out.push_byte(2u8)
+        c.out.push_u32_le(q.0)
+        c.out.push_u32_le(c.number)
+        c.out.push_bytes(said)
+    }
+    alive
+}
+
+/// The length, 1, the number, what kind of thing the window shows, and the texts with a zero byte after each.
+priv fn shows_message(number: u32, s: Shows) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let title = words(s.title, 120)
+    body.push_bytes(std.bytes.of_str(title))
+    body.push_byte(0u8)
+    let short = body.len()
+    let kind = if s.paths is .Some(_) { 2u8 } else { 0u8 }
+    if s.paths is .Some(paths) {
+        for p in paths {
+            body.push_bytes(std.bytes.of_str(p))
+            body.push_byte(0u8)
+        }
+    }
+    // Without the rest the service would think that this is all.
+    if body.len() + 5 > MOST_SHOWS {
+        body.truncate(short)
+        kind = 1u8
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le((body.len() + 5).to_u32())
+    out.push_byte(1u8)
+    out.push_u32_le(number)
+    out.push_byte(kind)
+    out.push_bytes(body.view_of())
+    out
+}
+
+/// The names of `ui.engine.Role`, in its order.
+priv const ROLES: [str; 12] = ["group", "grid", "scroll area", "list", "list item", "heading", "text", "button", "text field", "switch", "dialog", "view"]
+
+/// What a screen reader gets, one line for each part of the window: what it is, its name, value and state, and its place in
+/// the window. Names and values stand in quotes, so that none can look like a line of its own.
+pub fn tree<Msg>(scene: ui.Scene<Msg>) -> str {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let focus = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let out = ""
+    // The parts that the next one can be in.
+    let around: Vec<(u64, f32, f32)> = []
+    for n in nodes {
+        while around.len() > 0 && around[around.len() - 1].0 != n.parent { let _ = around.pop() ?? (0u64, 0.0, 0.0) }
+        let (x, y) = if around.len() > 0 { (around[around.len() - 1].1 + n.x, around[around.len() - 1].2 + n.y) } else { (n.x, n.y) }
+        let line = "  ".repeat(around.len())
+        around.push((n.id, x, y))
+        line.push(if n.role.to_u64() < ROLES.len() { ROLES[n.role.to_u64()] } else { "part" })
+        if n.label_len > 0u32 { line.push(" ${quoted(bytes, n.label_at, n.label_len)}") }
+        if n.value_len > 0u32 { line.push(", value ${quoted(bytes, n.value_at, n.value_len)}") }
+        for (flag, name) in [(ui.CHECKED, "on"), (ui.EXPANDED, "open"), (ui.SELECTED, "selected"), (ui.DISABLED, "off"), (ui.READ_ONLY, "read only")] {
+            if (n.flags & flag) != 0u8 { line.push(", ${name}") }
+        }
+        if focus is .Some(id) && id.bits == n.id && n.id != 0u64 { line.push(", has the keyboard") }
+        if n.set_size > 0u32 { line.push(", ${n.pos_in_set} of ${n.set_size}") }
+        line.push(", at ${x.to_i32()} ${y.to_i32()}, size ${n.w.to_i32()} ${n.h.to_i32()}\n")
+        if out.len + line.len + 32 > MOST_TREE { return "${out}The rest does not fit.\n" }
+        out.push(line)
+    }
+    out
+}
+
+priv fn quoted(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    let w = std.json.Writer.new()
+    w.str(std.text.from_utf8_slice(bytes[at.to_u64()..at.to_u64() + len.to_u64()]) ?? "?")
+    // What would turn the text around, break the line or not show at all stands as its number, as in the service's titles.
+    let out: str = ""
+    for c: u32 in w.finish().chars() {
+        if c == 0x61cu32 || c == 0xfeffu32 || c >= 0x7fu32 && c <= 0x9fu32 || c >= 0x200bu32 && c <= 0x200fu32 || c >= 0x2028u32 && c <= 0x202eu32 || c >= 0x2060u32 && c <= 0x206fu32 {
+            out.push("\\u")
+            for shift in [12u32, 8u32, 4u32, 0u32] { out.push("0123456789abcdef"[((c >> shift) & 15u32).to_u64()..((c >> shift) & 15u32).to_u64() + 1]) }
+        } else { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// The frame in `scene` as a PNG picture, one pixel for each point, or nothing when it cannot be drawn. Pictures that the
+/// app uploaded, such as a wallpaper, belong to the real window and are not in it.
+pub fn drawn<Msg>(mut scene: ui.Scene<Msg>, theme: ui.tokens.Theme) -> Vec<u8> needs { ui.WindowHost } {
+    let size = scene.vp()
+    let shot = ui.Window.open(size.w, size.h, "picture", theme, .Headless { scale: .Scale1x })
+    defer shot.close()
+    if !shot.is_open() { return [] }
+    shot.encode(scene, .Paint)
+    // The time that it took, or 0 when nothing was drawn.
+    if shot.present_offscreen(mut scene, .Paint, false) == 0 { return [] }
+    let px = shot.pixel_size()
+    let n = px.w.to_u64() * px.h.to_u64() * 4
+    let raw = std.buf.filled<u8>(n, 0u8)
+    if n == 0 || shot.read_pixels(mut std.buf.slice_u8_mut(mut raw, 0, n)) != n { return [] }
+    let pixels: Vec<u8> = []
+    for i in 0..n / 4 {
+        for at in [2u64, 1, 0] { pixels.push(raw[i * 4 + at]) }
+        pixels.push(255u8)
+    }
+    let all = image.Image { w: px.w, h: px.h, pixels }
+    try {
+        loop {
+            let png = image.png_encode(all.clone())?
+            if png.len() <= MOST_PICTURE { return png }
+            all = image.resample(all, std.num.max(all.w / 2, 1), std.num.max(all.h / 2, 1), .Box)?
+        }
+    } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return [] }
+}

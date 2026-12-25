@@ -1,0 +1,141 @@
+/// What an app tells the control service about a window, and what an agent reads and sees of it.
+namespace marrow_ui
+
+priv fn bytes_of(number: u32, s: Shows) -> Vec<u8> { shows_message(number, s).view_of().to_vec() }
+
+test "an app says what its window shows, in the words of the control service" {
+    // The service's side of the same bytes is in vm/control/src/windows_tests.blood.
+    let two = bytes_of(3u32, Shows { title: "Notes", paths: .Some(["/home/person/a", "/b"]) })
+    assert two == b"\x1d\x00\x00\x00\x01\x03\x00\x00\x00\x02Notes\x00/home/person/a\x00/b\x00".to_vec()
+    assert bytes_of(1u32, Shows { title: "Gallery", paths: .Some([]) }) == b"\x0d\x00\x00\x00\x01\x01\x00\x00\x00\x02Gallery\x00".to_vec()
+    assert bytes_of(1u32, Shows { title: "Approve", paths: .None }) == b"\x0d\x00\x00\x00\x01\x01\x00\x00\x00\x00Approve\x00".to_vec()
+}
+
+test "a window that shows more files than fit does not leave any out in silence" {
+    let many: Vec<str> = []
+    for i in 0..1000u64 { many.push("/home/person/a folder with a long name/${i}") }
+    assert bytes_of(2u32, Shows { title: "Files", paths: .Some(move many) }) == b"\x0b\x00\x00\x00\x01\x02\x00\x00\x00\x01Files\x00".to_vec()
+}
+
+priv fn draw_form(s: str, mut v: ui.View<Bye>) {
+    v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        button(mut v, LIGHT, "one", s, Button {}, .Now)
+        button(mut v, LIGHT, "two", "Second", Button {}, .Now)
+    }
+}
+
+test "an agent reads each part of a window on a line of its own, whatever its name is" {
+    let scene = ui.Scene.open<Bye>(256, 300.0, 200.0)
+    let sh = ui.Window.headless(LIGHT.theme())
+    let _ = scene.step_with("First\n  button \"Not there\"", mut sh, ui.OutlineText {}, draw_form)
+    let got = tree(scene)
+    let found: Vec<str> = []
+    for line in got.split("\n") { if line.trim_start().starts_with("button") { found.push(line.clone()) } }
+    assert found.len() == 2
+    assert found[0].contains("button \"First\\n  button \\\"Not there\\\"\"")
+    assert found[1].contains("button \"Second\"")
+    assert found[0].contains(", at ") && found[0].contains(", size ")
+}
+
+test "a picture is the frame of the moment, and has the size of the window" {
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Bye>(256, 300.0, 200.0)
+        let sh = ui.Window.headless(LIGHT.theme())
+        let _ = scene.step_with("First", mut sh, ui.OutlineText {}, draw_form)
+        let first = drawn(mut scene, sh.core.theme)
+        let seen = image.decode(first, image.Caps.default())?
+        assert seen.w == 300 && seen.h == 200
+        scene.invalidate()
+        let _ = scene.step_with("Another", mut sh, ui.OutlineText {}, draw_form)
+        assert drawn(mut scene, sh.core.theme) != first
+    }
+}
+
+test "a picture has the colours of the theme" {
+    provide { ui.WindowHost } {
+        // The same words without a colour of their own take the one of the theme.
+        let sums: Vec<u64> = []
+        for look in [LIGHT, DARK] {
+            let scene = ui.Scene.open<Bye>(256, 300.0, 200.0)
+            let sh = ui.Window.headless(look.theme())
+            let _ = scene.step_with("First", mut sh, ui.OutlineText {}, |s, mut v| { v.label(s) })
+            let seen = image.decode(drawn(mut scene, sh.core.theme), image.Caps.default())?
+            let sum = 0u64
+            for x in seen.pixels { sum += x.to_u64() }
+            sums.push(sum)
+        }
+        assert sums[0] < sums[1]
+    }
+}
+
+test "text that turns around, ends a line or does not show is written as its number" {
+    let scene = ui.Scene.open<Bye>(256, 300.0, 200.0)
+    let sh = ui.Window.headless(LIGHT.theme())
+    let _ = scene.step_with("a\u{202e}b\u{2028}c\u{200b}d\u{85}é", mut sh, ui.OutlineText {}, draw_form)
+    assert tree(scene).contains("\\u202eb\\u2028c\\u200bd\\u0085é")
+}
+
+test "an app opens a window for an agent only while the control service still knows of it" {
+    provide { std.sys.Host, std.os.Libc } {
+        // What the service sends before it closes the connection, and the name that the app gets.
+        for (sent, name) in [("tester\n", "tester"), ("", ""), ("tes", ""), ("\n", ""), ("${"x".repeat(32)}\n", "")] {
+            let (far, near) = std.sys.Unix.pair()?
+            let out = std.bytes.Bytes.new()
+            out.push_str(sent)
+            assert send_some(far, mut out)
+            let done = try { std.sys.Net.shutdown_write(far)?; true } catch { std.sys.IoError { .. } => false }
+            assert done
+            let got = if greet(near) is .Some(opener) { opener.agent } else { "" }
+            assert got == name
+            // The app says first that it runs.
+            let hello = std.bytes.Bytes.new()
+            assert hear_some(far, mut hello, 9) && hello.view_of().to_vec() == b"\n".to_vec()
+            std.sys.Net.close_quiet(move far)
+            std.sys.Net.close_quiet(move near)
+        }
+        // The window was closed before the app ran.
+        let (far, near) = std.sys.Unix.pair()?
+        std.sys.Net.close_quiet(move far)
+        assert greet(near) is .None
+        std.sys.Net.close_quiet(move near)
+    }
+}
+
+test "the window of an agent ends with its connection" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let (far, near) = std.sys.Unix.pair_nonblocking()?
+        let c = Caller { fd: .Some(move near), name: "tester" }
+        let scene = ui.Scene.open<Bye>(256, 300.0, 200.0)
+        let sh = ui.Window.headless(LIGHT.theme())
+        let _ = scene.step_with("First", mut sh, ui.OutlineText {}, draw_form)
+        assert answer(mut c, sh, mut scene, Shows { title: "Form", paths: .Some([]) })
+        // The first look tells the service what is on show. Nothing goes out while that stays the same.
+        assert answer(mut c, sh, mut scene, Shows { title: "Form", paths: .Some([]) })
+        let got = std.bytes.Bytes.new()
+        assert hear_some(far, mut got, MOST_TREE)
+        assert got.view_of().to_vec() == bytes_of(1u32, Shows { title: "Form", paths: .Some([]) })
+        // Question 7 asks for the tree. The answer names the state that it was made from.
+        let ask = std.bytes.Bytes.new()
+        ask.push_bytes(b"\x07\x00\x00\x00\x01")
+        assert send_some(far, mut ask)
+        assert answer(mut c, sh, mut scene, Shows { title: "Form", paths: .Some(["/a"]) })
+        assert answer(mut c, sh, mut scene, Shows { title: "Form", paths: .Some(["/a"]) })
+        got.clear()
+        assert hear_some(far, mut got, MOST_TREE)
+        let change = bytes_of(2u32, Shows { title: "Form", paths: .Some(["/a"]) })
+        assert got.view_of().starts_with(change)
+        let said = got.view_of()[change.len()..got.len()].to_vec()
+        assert said[4] == 2u8 && std.bytes.load_u32_le(said, 5) == 7u32 && std.bytes.load_u32_le(said, 9) == 2u32
+        assert said[13..said.len()].to_vec() == std.bytes.of_str(tree(scene))
+        // Question 8 only asks which state the window is in.
+        ask.push_bytes(b"\x08\x00\x00\x00\x03")
+        assert send_some(far, mut ask)
+        for _ in 0..2u64 { assert answer(mut c, sh, mut scene, Shows { title: "Form", paths: .Some(["/a"]) }) }
+        got.clear()
+        assert hear_some(far, mut got, MOST_TREE)
+        assert got.view_of().to_vec() == b"\x08\x00\x00\x00\x02\x08\x00\x00\x00\x02\x00\x00\x00".to_vec()
+        std.sys.Net.close_quiet(move far)
+        assert !answer(mut c, sh, mut scene, Shows { title: "Form", paths: .Some([]) })
+        part(move c)
+    }
+}

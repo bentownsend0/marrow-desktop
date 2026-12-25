@@ -20,4 +20,8 @@
     <!-- Gives the keyboard to the Dock (apps/dock). -->
     <keybind key="C-F3" onRelease="yes"><action name="Execute" command="/opt/marrow/bin/dock keys"/></keybind>
   </keyboard>
+  <windowRules>
+    <!-- What an agent opens never takes the keyboard from the person (docs/adr/0011). The Dock shows it. -->
+    <windowRule identifier="marrow.*.agent"><action name="Iconify"/></windowRule>
+  </windowRules>
 </labwc_config>
