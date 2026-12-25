@@ -19,16 +19,28 @@
  	 * It's tempting to just never create the foreign-toplevel handle in the
 --- a/src/theme.c
 +++ b/src/theme.c
-@@ -1250,7 +1250,7 @@
+@@ -1250,7 +1250,8 @@
   */
  static void
  shadow_corner_gradient(struct lab_data_buffer *buffer, int visible_size,
 -	int total_size, int titlebar_height, float start_color[4])
-+	int total_size, int titlebar_height, int radius, float start_color[4])
++	int total_size, int lead, int titlebar_height, int radius,
++	float start_color[4])
  {
  	if (!buffer) {
  		/* This type of shadow is disabled, do nothing */
-@@ -1289,7 +1289,14 @@
+@@ -1269,8 +1270,8 @@
+ 		uint8_t *pixel_row = &pixels[y * buffer->stride];
+ 		for (int x = 0; x < total_size; x++) {
+ 			/* x and y normalised against total shadow width */
+-			double x_norm = (double)(x) / (double)total_size;
+-			double y_norm = (double)(y) / (double)total_size;
++			double x_norm = (double)MAX(0, x - lead) / (double)(total_size - lead);
++			double y_norm = (double)MAX(0, y - lead) / (double)(total_size - lead);
+ 			/*
+ 			 * For Gaussian drop-off in 2d you can just calculate
+ 			 * the outer product of the horizontal and vertical
+@@ -1289,7 +1290,14 @@
  			 */
  			bool in1 = x < inset && y < inset - titlebar_height;
  			bool in2 = x < inset - titlebar_height && y < inset;
@@ -44,15 +56,53 @@
  				alpha = 0.0;
  			}
  
-@@ -1336,9 +1343,9 @@
- 		total_size, theme->window[active].shadow_color);
+@@ -1309,6 +1317,13 @@
+ 	int visible_size = theme->window[active].shadow_size;
+ 	/* How far inside the window the shadow inset begins */
+ 	int inset = (double)visible_size * SSD_SHADOW_INSET;
++	/*
++	 * Marrow: the corner pieces reach at least as far as the rounded
++	 * corners, or a part of the curve has no shadow behind it. The shadow
++	 * does not get darker in what this adds.
++	 */
++	int lead = MAX(0, rc.corner_radius - inset);
++	inset += lead;
+ 	/* Total width including visible and obscured portion */
+ 	int total_size = visible_size + inset;
+ 
+@@ -1333,12 +1348,12 @@
+ 	}
+ 
+ 	shadow_edge_gradient(theme->window[active].shadow_edge, visible_size,
+-		total_size, theme->window[active].shadow_color);
++		total_size - lead, theme->window[active].shadow_color);
  	shadow_corner_gradient(theme->window[active].shadow_corner_top,
- 		visible_size, total_size,
+-		visible_size, total_size,
 -		theme->titlebar_height, theme->window[active].shadow_color);
++		visible_size, total_size, lead,
 +		theme->titlebar_height, 0, theme->window[active].shadow_color);
  	shadow_corner_gradient(theme->window[active].shadow_corner_bottom,
 -		visible_size, total_size, 0,
-+		visible_size, total_size, 0, rc.corner_radius,
++		visible_size, total_size, lead, 0, rc.corner_radius,
  		theme->window[active].shadow_color);
  }
  
+--- a/src/ssd/ssd-shadow.c
++++ b/src/ssd/ssd-shadow.c
+@@ -2,6 +2,7 @@
+ 
+ #include <assert.h>
+ #include "common/scene-helpers.h"
++#include "config/rcxml.h"
+ #include "labwc.h"
+ #include "buffer.h"
+ #include "ssd-internal.h"
+@@ -188,6 +189,8 @@
+ 		double inset_proportion = SSD_SHADOW_INSET;
+ 		/* inset in actual pixels */
+ 		int inset = inset_proportion * (double)visible_shadow_width;
++		/* Marrow: as in theme.c */
++		inset = MAX(rc.corner_radius, inset);
+ 
+ 		/*
+ 		 * Total size of corner buffers including inset and visible

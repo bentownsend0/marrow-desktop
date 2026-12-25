@@ -132,7 +132,7 @@ find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -
 echo "== Desktop"
 # Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11. And it gives each new window the keyboard before its
 # rules can minimise the window, which labwc.patch turns round (docs/adr/0011). The patch also draws the shadow around round corners at the
-# bottom of a window. labwc rounds only the top ones itself.
+# bottom of a window, because labwc rounds only the top ones itself, and behind the whole of each corner when the shadow is small.
 labwc="$DEBIAN_SNAPSHOT $(sha256sum < labwc.patch)"
 if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$labwc" ]; then
   apt-get build-dep -qq -y --no-install-recommends labwc >/dev/null
