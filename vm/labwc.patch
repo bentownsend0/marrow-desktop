@@ -17,3 +17,42 @@
  
  	/*
  	 * It's tempting to just never create the foreign-toplevel handle in the
+--- a/src/theme.c
++++ b/src/theme.c
+@@ -1250,7 +1250,7 @@
+  */
+ static void
+ shadow_corner_gradient(struct lab_data_buffer *buffer, int visible_size,
+-	int total_size, int titlebar_height, float start_color[4])
++	int total_size, int titlebar_height, int radius, float start_color[4])
+ {
+ 	if (!buffer) {
+ 		/* This type of shadow is disabled, do nothing */
+@@ -1289,7 +1289,14 @@
+ 			 */
+ 			bool in1 = x < inset && y < inset - titlebar_height;
+ 			bool in2 = x < inset - titlebar_height && y < inset;
+-			if (in1 || in2) {
++			/*
++			 * Marrow: programs round their bottom corners like the
++			 * titlebar, so the shadow shows outside that curve.
++			 */
++			int dx = MAX(0, x - (inset - radius));
++			int dy = MAX(0, y - (inset - radius));
++			bool curve = dx * dx + dy * dy >= (radius - 1) * (radius - 1);
++			if ((in1 || in2) && !curve) {
+ 				alpha = 0.0;
+ 			}
+ 
+@@ -1336,9 +1343,9 @@
+ 		total_size, theme->window[active].shadow_color);
+ 	shadow_corner_gradient(theme->window[active].shadow_corner_top,
+ 		visible_size, total_size,
+-		theme->titlebar_height, theme->window[active].shadow_color);
++		theme->titlebar_height, 0, theme->window[active].shadow_color);
+ 	shadow_corner_gradient(theme->window[active].shadow_corner_bottom,
+-		visible_size, total_size, 0,
++		visible_size, total_size, 0, rc.corner_radius,
+ 		theme->window[active].shadow_color);
+ }
+ 
