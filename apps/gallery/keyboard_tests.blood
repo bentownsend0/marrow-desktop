@@ -28,6 +28,19 @@ priv fn feed(mut d: Desk, ev: ui.Input, repeat: bool) {
 
 priv fn tap(mut d: Desk, key: ui.KeyIn) { send(mut d, .Key { key }) }
 
+/// Several keys before the next frame, as from a person who types fast.
+priv fn rush(mut d: Desk, keys: [ui.KeyIn]) {
+    for key in keys { give(mut d, .Key { key }) }
+}
+
+/// One input without a frame after it.
+priv fn give(mut d: Desk, ev: ui.Input) {
+    marrow_ui.take(mut d.scene, mut d.s, ev, false, menus, settle, draw) { mut s, move msg, move cmds =>
+        let (_, out) = on(mut s, move msg, move cmds)
+        move out
+    }
+}
+
 /// What a screen reader says for the control with the focus, such as "Dark, switch, checked".
 priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
 
@@ -45,11 +58,14 @@ priv fn go(mut d: Desk, label: str) -> bool {
 
 /// Where the first control is whose name starts with `label`.
 priv fn place(d: Desk, label: str) -> ui.Rect {
+    if d.scene.rect_of(find(d, label)) is .Some(at) { at } else { ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+}
+
+/// The first control whose name starts with `label`.
+priv fn find(d: Desk, label: str) -> ui.Id {
     let decl = d.scene.slab.v.decl
-    for i in 0..decl.len() {
-        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return d.scene.slab.shown.presented[i] }
-    }
-    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+    for i in 0..decl.len() { if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return decl.id[i] } }
+    ui.Id.none()
 }
 
 priv fn press(mut d: Desk, x: f32, y: f32) {
@@ -394,4 +410,79 @@ test "a press or a drag moves to the choice under the pointer, without a ring" {
     assert d.s.step == 3
     send(mut d, .Up { x: at.x + 50.0, y: at.y + 900.0 })
     assert d.s.step == 3
+}
+
+test "keys that come before the next frame all count" {
+    let d = open(State {})
+    assert go(mut d, "Places")
+    rush(mut d, [.Down, .Down, .Down, .Up, .Enter])
+    assert d.s.place == 2
+    assert go(mut d, "Terminal tabs")
+    rush(mut d, [.End, .Left])
+    assert d.s.tab == 1
+    rush(mut d, [.Left, .Space])
+    assert d.s.tab == 0
+    rush(mut d, [.Right, .Right, .Left, .Space])
+    assert d.s.tab == 1
+    assert go(mut d, "Agent, button")
+    rush(mut d, [.Enter, .Down, .Down])
+    assert lit(d) == .Some(2)
+    rush(mut d, [.Enter])
+    assert lit(d) == .None && d.s.agent == 2
+    rush(mut d, [.Space, .Up])
+    assert lit(d) == .Some(1)
+    rush(mut d, [.Escape, .Tab])
+    assert lit(d) == .None && name(d) == "Review, button"
+    tap(mut d, .Tab)
+    assert name(d) == "1 agent, button"
+    click(mut d, "Agent, button")
+    assert lit(d) == .Some(2)
+    rush(mut d, [.Escape, .Down, .Home])
+    assert lit(d) == .Some(0) && name(d).starts_with("Agent, button")
+    rush(mut d, [.Escape])
+    assert lit(d) == .None && d.s.agent == 2 && name(d).starts_with("Agent, button")
+    assert go(mut d, "Files, button, Running")
+    rush(mut d, [.Right, .Right, .Enter])
+    assert name(d) == "Notes, button, Running" && d.s.pressed == d.s.dock
+    assert go(mut d, "File, button")
+    rush(mut d, [.Enter, .Right, .Down, .Enter])
+    assert d.s.still && d.s.titles is .None
+}
+
+test "an open menu shuts when another control gets the focus, and the next key goes there" {
+    let d = open(State {})
+    assert go(mut d, "Dark, switch")
+    let dark = d.scene.focused()
+    // As a screen reader does it, with and without a frame before the next key.
+    click(mut d, "Agent, button")
+    assert lit(d) == .Some(0)
+    send(mut d, .Focus { id: dark })
+    assert lit(d) == .None && name(d).starts_with("Dark, switch")
+    for button in ["Agent, button", "File, button"] {
+        click(mut d, button)
+        assert lit(d) is .Some(_) || d.s.titles is .Some(_)
+        give(mut d, .Focus { id: dark })
+        let was = d.s.dark
+        tap(mut d, .Space)
+        assert d.s.dark != was && lit(d) == .None && d.s.titles is .None && name(d).starts_with("Dark, switch")
+    }
+    // The menu opens and loses the focus again before a frame shows it.
+    for then in [ui.KeyIn.F { n: 12u8 }, .Space] {
+        assert lit(d) == .None && name(d).starts_with("Dark, switch")
+        let (was, agent) = (d.s.dark, find(d, "Agent, button"))
+        give(mut d, .Activate { id: agent })
+        give(mut d, .Focus { id: dark })
+        tap(mut d, then)
+        assert (d.s.dark != was) == (then == .Space) && lit(d) == .None && name(d).starts_with("Dark, switch")
+    }
+    // No control gets the focus.
+    click(mut d, "Agent, button")
+    send(mut d, .Focus { id: ui.Id.none() })
+    assert lit(d) == .None && d.scene.focused().is_none()
+    // From one menu to the other. The key moves in the new one.
+    click(mut d, "Agent, button")
+    let file = find(d, "File, button")
+    give(mut d, .Activate { id: file })
+    tap(mut d, .Down)
+    assert lit(d) == .None && d.s.titles is .Some(o) && o.title == 0 && o.row > 0 && d.scene.focused() == file
 }

@@ -114,13 +114,19 @@ priv fn dock_button<Msg>(mut v: ui.View<Msg>, l: Look, items: [DockItem], i: u64
         v.button_box("action", words(item.name, MOST_NAME), .Fill, .Fill, st, send(.Pick { key: item.key.clone() }))
         v.describe(0u8, if item.on { "Running" } else { "" })
         let n = items.len()
-        let before = send(.At { key: items[(i + n - 1) % n].key.clone() })
-        let after = send(.At { key: items[(i + 1) % n].key.clone() })
-        v.on_key(.Left, ui.Mods {}, move before)
-        v.on_key(.Right, ui.Mods {}, move after)
-        v.on_key(.Home, ui.Mods {}, send(.At { key: items[0].key.clone() }))
-        v.on_key(.End, ui.Mods {}, send(.At { key: items[n - 1].key.clone() }))
-        v.on_input { move ev => if ev.kind is .Focus { .Send(send(.At { key: item.key.clone() })) } else { .Pass } }
+        v.on_input { move ev =>
+            if ev.kind is .Focus { return .Send(send(.At { key: item.key.clone() })) }
+            let .Key { key, .. } = ev.kind else { return .Pass }
+            if ev.mods != (ui.Mods {}) { return .Pass }
+            let to = match key {
+                .Left => (i + n - 1) % n
+                .Right => (i + 1) % n
+                .Home => 0
+                .End => n - 1
+                _ => { return .Pass }
+            }
+            .Send(send(.At { key: items[to].key.clone() }))
+        }
         v.col("art", ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: 6.0, bottom: 0.0 } }) { mut v =>
             v.stack("tile", ui.Box { w: .Fixed { pt: ART }, h: .Fixed { pt: ART }, style: v.style(ui.Style { radius: 14.0, focus_for: owner }) }) { mut v =>
                 art(mut v, l, item)

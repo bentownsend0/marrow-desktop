@@ -311,12 +311,20 @@ priv fn choices<Msg: std.Clone>(
     v.describe(0u8, value)
     let before = if at > 0 { at - 1 } else { 0 }
     let after = std.num.min(at + 1, n - 1)
-    v.on_key(.Up, ui.Mods {}, send(before))
-    v.on_key(.Left, ui.Mods {}, send(before))
-    v.on_key(.Down, ui.Mods {}, send(after))
-    v.on_key(.Right, ui.Mods {}, send(after))
-    v.on_key(.Home, ui.Mods {}, send(0))
-    v.on_key(.End, ui.Mods {}, send(n - 1))
+    // Not with `on_key`: it answers for the frame on show, so a second key before the next frame would count from the same
+    // choice again. Enter and Space would go back to it. The menus and the Dock do the same.
+    v.on_input { move ev =>
+        let .Key { key, .. } = ev.kind else { return .Pass }
+        if ev.mods != (ui.Mods {}) { return .Pass }
+        match key {
+            .Up | .Left => .Send(send(before))
+            .Down | .Right => .Send(send(after))
+            .Home => .Send(send(0))
+            .End => .Send(send(n - 1))
+            .Enter | .Space => .Send(send(at))
+            _ => .Pass
+        }
+    }
     v.on_drag { ev =>
         if ev.kind is .End | .Cancel { return .None }
         let part = if across { (ev.x - ev.rect.x) / ev.rect.w } else { (ev.y - ev.rect.y) / ev.rect.h }
@@ -464,9 +472,10 @@ pub fn timeline<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: s
 }
 
 /// An open menu: its highlighted row, its button, and what `settle` found out about that button.
-/// `title` says which menu of a `menu_bar` is open.
+/// `title` says which menu of a `menu_bar` is open, and `keys` that its button has the focus, or gets it with the
+/// message that opens the menu.
 @derive(Copy, Eq)
-pub struct Open { row: u64, owner: ui.Id, place: Option<Place> = .None, title: u64 = 0 }
+pub struct Open { row: u64, owner: ui.Id, place: Option<Place> = .None, title: u64 = 0, keys: bool = false }
 
 /// Where a button is, in a window of `w` by `h`.
 @derive(Copy, Eq)
@@ -474,14 +483,24 @@ pub struct Place { at: ui.Rect, w: f32, h: f32 }
 
 priv fn Open.to(o: Open, row: u64) -> Menu { .At { open: .Some(Open { row, ..o }) } }
 
-/// Finds the button of a menu that has just opened, and shuts a menu whose highlighted row has gone or
-/// whose window has another size. A program calls it from the `settle` of `run`, because only a scene
-/// knows where a control is, however it was pressed, and drawing cannot change the program's state.
+/// Finds the button of a menu that has just opened, and shuts a menu whose highlighted row has gone, whose
+/// window has another size, or whose button has lost the focus, and the keys with it.
+/// A program calls it from the `settle` of `run`, because only a scene knows where a control and the focus
+/// are, and drawing cannot change the program's state.
 pub fn settle<Msg>(mut open: Option<Open>, rows: u64, scene: ui.Scene<Msg>) {
     let .Some(o) = open else { return }
     let (w, h) = (scene.draft.vw, scene.draft.vh)
     let place: Option<Place> = if o.place is .Some(_) { o.place } else if shown_at(scene, o.owner) is .Some(at) { .Some(Place { at, w, h }) } else { .None }
-    open = if place is .Some(p) && p.w == w && p.h == h && o.row < rows { .Some(Open { place, ..o }) } else { .None }
+    let on = scene.focused()
+    // Only a frame has nothing pending. In the draws before it the focus may still be on its way, for example back
+    // from a row that was pressed: Blood moves it after the draw that follows the message.
+    let frame = !scene.draft.is_probe && scene.pending is .Idle
+    let lost = frame && o.keys && on != o.owner
+    open = if place is .Some(p) && p.w == w && p.h == h && o.row < rows && !lost {
+        .Some(Open { place, keys: o.keys || on == o.owner, ..o })
+    } else {
+        .None
+    }
 }
 
 /// `Scene.rect_of` finds nothing while Blood has the last frame set aside to draw the next.
@@ -502,11 +521,12 @@ priv const FAR: f32 = 20000.0
 /// Whether this is Enter or Space again because it is held down. One press must not open and pick.
 priv fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space) }
 
-/// Whether this opens a menu from its button, next to what every button does.
+/// Whether this opens a menu from its button. Enter and Space are here too, because what every button does
+/// with them comes from the last frame, and the choice may have changed since.
 priv fn opens(ev: ui.InputEvent) -> bool {
     match ev.kind {
         .Down { button, .. } => button == .Left
-        .Key { key, .. } => ev.mods == ui.Mods {} && key == .Down
+        .Key { key, .. } => ev.mods == ui.Mods {} && (key == .Down || key == .Enter || key == .Space)
         _ => false
     }
 }
@@ -550,12 +570,13 @@ pub fn menu_button<Msg>(
                 border_w: 1.0
                 focus_for: if open is .Some(_) { ui.NO_KEY } else { owner }
             })
-            let opened = Menu.At { open: .Some(Open { row: now, owner }) }
+            let opened = Menu.At { open: .Some(Open { row: now, owner, keys: true }) }
             v.button_box("action", name, .Fill, .Fill, st, send(if open is .Some(_) { shut } else { opened }, owner))
             if open is .Some(o) { v.describe(ui.EXPANDED, rows[o.row]) } else { v.describe(0u8, rows[now]) }
             v.on_input { move ev =>
                 if held(ev) { return .Take }
-                if opens(ev) && open is .None { .Send(send(opened, owner)) } else { .Pass }
+                if open is .Some(o) { return if asked(ev, listed(rows, now), o) is .Some(menu) { .Send(send(menu, owner)) } else { .Pass } }
+                if opens(ev) { .Send(send(opened, owner)) } else { .Pass }
             }
             v.row("value", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, right: 6.0, top: 0.0, bottom: 0.0 } }) { mut v =>
                 v.decorative()
@@ -564,12 +585,17 @@ pub fn menu_button<Msg>(
             }
         }
         if open is .Some(o) && o.place is .Some(p) {
-            let lines: Vec<Line> = []
-            for i in 0..n { lines.push(Line { pick: .Some(i), label: rows[i].clone(), now: i == now }) }
-            away(mut v, lines, o, send)
+            let lines = listed(rows, now)
+            away(mut v, o, send)
             popup(mut v, l, lines, o, p, send)
         }
     }
+}
+
+priv fn listed(rows: [str], now: u64) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for i in 0..rows.len() { lines.push(Line { pick: .Some(i), label: rows[i].clone(), now: i == now }) }
+    lines
 }
 
 // Menu titles
@@ -709,18 +735,13 @@ pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], op
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
         let bar = v.scope_id()
         if open is .Some(o) && o.place is .Some(_) {
-            away(mut v, titles[o.title].lines, o, send)
-            let n = titles.len()
-            for (key, to) in [(ui.KeyIn.Left, (o.title + n - 1) % n), (ui.KeyIn.Right, (o.title + 1) % n)] {
-                let owner = title_id(bar, to)
-                v.key(key, ui.Mods {}, send(.At { open: .Some(Open { row: 0, owner, title: to }) }, owner))
-            }
+            away(mut v, o, send)
         }
         for i in 0..titles.len() {
             let owner = title_id(bar, i)
             v.col_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
                 let shown = open is .Some(o) && o.title == i
-                let to = Menu.At { open: if shown { .None } else { .Some(Open { row: 0, owner, title: i }) } }
+                let to = Menu.At { open: if shown { .None } else { .Some(Open { row: 0, owner, title: i, keys: true }) } }
                 let st = v.style(ui.Style {
                     font: ui.Font.sized(TEXT, ui.FACE_REGULAR)
                     pad: ui.Insets.xy(8.0, 0.0)
@@ -741,8 +762,15 @@ pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], op
                 }
                 v.on_input { move ev =>
                     if held(ev) { return .Take }
+                    if open is .Some(o) && shown {
+                        if title_beside(ev, titles.len(), i) is .Some(to) {
+                            let owner = title_id(bar, to)
+                            return .Send(send(.At { open: .Some(Open { row: 0, owner, title: to, keys: true }) }, owner))
+                        }
+                        return if asked(ev, titles[i].lines, o) is .Some(menu) { .Send(send(menu, owner)) } else { .Pass }
+                    }
                     let slides = open is .Some(_) && ev.kind is .Move { .. }
-                    if (opens(ev) || slides) && !shown { .Send(send(to, owner)) } else { .Pass }
+                    if opens(ev) || slides { .Send(send(to, owner)) } else { .Pass }
                 }
                 if open is .Some(o) && shown && o.place is .Some(p) {
                     // Keeps the place of the menu the same as under a `menu_button`.
@@ -777,26 +805,42 @@ priv fn chosen(lines: [Line], o: Open, row: u64) -> Menu {
     if lines[row].pick is .Some(pick) && !lines[row].off { .Pick { row: pick } } else { o.to(o.row) }
 }
 
-/// The keys of an open menu, and what takes a press outside it. It has no size, so it moves nothing.
-priv fn away<Msg>(mut v: ui.View<Msg>, lines: [Line], o: Open, send: |Menu, ui.Id| -> Msg) {
-    let owner = o.owner
+/// What a key does to the open menu. Its button asks this, because the focus stays there.
+priv fn asked(ev: ui.InputEvent, lines: [Line], o: Open) -> Option<Menu> {
+    let .Key { key, .. } = ev.kind else { return .None }
     let shut = Menu.At { open: .None }
-    let last = lines.len() - 1
+    if key == .Tab && ev.mods == (ui.Mods { shift: true }) { return .Some(shut) }
+    if ev.mods != (ui.Mods {}) { return .None }
+    match key {
+        .Up => .Some(o.to(beside(lines, o.row, false)))
+        .Down => .Some(o.to(beside(lines, o.row, true)))
+        .Home => .Some(o.to(0))
+        .End => .Some(o.to(lines.len() - 1))
+        .Enter | .Space => .Some(chosen(lines, o, o.row))
+        .Escape | .Tab => .Some(shut)
+        _ => .None
+    }
+}
+
+/// The title that Left or Right goes to from title `i` of `n`.
+priv fn title_beside(ev: ui.InputEvent, n: u64, i: u64) -> Option<u64> {
+    let .Key { key, .. } = ev.kind else { return .None }
+    if ev.mods != (ui.Mods {}) { return .None }
+    match key {
+        .Left => .Some((i + n - 1) % n)
+        .Right => .Some((i + 1) % n)
+        _ => .None
+    }
+}
+
+/// What takes a press outside an open menu. It has no size, so it moves nothing.
+priv fn away<Msg>(mut v: ui.View<Msg>, o: Open, send: |Menu, ui.Id| -> Msg) {
+    let owner = o.owner
     let over = v.style(ui.Style { overlay: true, blocks_input: false })
     v.row("away", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, align: .Center, style: over }) { mut v =>
-        // For the whole window, because the focus stays on the button.
-        v.key(.Up, ui.Mods {}, send(o.to(beside(lines, o.row, false)), owner))
-        v.key(.Down, ui.Mods {}, send(o.to(beside(lines, o.row, true)), owner))
-        v.key(.Home, ui.Mods {}, send(o.to(0), owner))
-        v.key(.End, ui.Mods {}, send(o.to(last), owner))
-        v.key(.Enter, ui.Mods {}, send(chosen(lines, o, o.row), owner))
-        v.key(.Space, ui.Mods {}, send(chosen(lines, o, o.row), owner))
-        v.key(.Escape, ui.Mods {}, send(shut, owner))
-        v.key(.Tab, ui.Mods {}, send(shut, owner))
-        v.key(.Tab, ui.Mods { shift: true }, send(shut, owner))
         v.col("across", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: FAR }, align: .Center }) { mut v =>
             v.rect("press", ui.Box { w: .Fixed { pt: FAR }, h: .Fixed { pt: FAR }, style: v.style(ui.Style { bg: .Some(CLEAR) }) })
-            v.on_click(send(shut, owner))
+            v.on_click(send(.At { open: .None }, owner))
             v.on_input { move ev => if ev.kind is .Focus { .Send(send(o.to(o.row), owner)) } else { .Pass } }
             v.decorative()
         }
@@ -818,7 +862,8 @@ priv fn popup<Msg>(mut v: ui.View<Msg>, l: Look, lines: [Line], o: Open, p: Plac
     let above = p.at.y - 16.0
     let up = below < all + 16.0 && above > below
     let side = if up { above } else { below }
-    let room = if side < ROW + 16.0 { p.h - 16.0 } else { side }
+    let covers = side < ROW + 16.0
+    let room = if covers { p.h - 16.0 } else { side }
     // A menu that does not fit counts a separator as a whole row.
     let fit = if all + 16.0 <= room { n } else { std.num.min(n, (std.f32.max(ROW, room - 16.0) / ROW).to_u64()) }
     let first = std.num.min(i - std.num.min(i, fit / 2), n - fit)
@@ -840,6 +885,8 @@ priv fn popup<Msg>(mut v: ui.View<Msg>, l: Look, lines: [Line], o: Open, p: Plac
             shadow_dy: 8.0
             shadow_alpha: 0.24
             overlay: true
+            // Blood takes the focus from a control that such a box covers, and the button needs it for the keys.
+            blocks_input: !covers
         })
         let top = ui.Insets { left: 0.0, right: 0.0, top: FAR / 2.0 + y - under, bottom: 0.0 }
         let left = ui.Insets { left: FAR / 2.0 + x - p.at.x, right: 0.0, top: 0.0, bottom: 0.0 }
@@ -865,15 +912,15 @@ priv fn widest(lines: [Line]) -> f32 {
 }
 
 /// For the panel and for each row, because Blood gives the wheel only to the topmost control that
-/// listens. The wheel moves the highlight, and the rows with it. A press gives a row the focus, and
-/// the message gives it back at once: a held key must not pick, and the row goes when the menu shuts.
+/// listens. The wheel moves the highlight, and the rows with it, and never what is behind the menu. A press
+/// gives a row the focus, and the message gives it back at once: the keys belong to the button, and the row
+/// goes when the menu shuts.
 priv fn turn<Msg>(mut v: ui.View<Msg>, lines: [Line], o: Open, fit: u64, send: |Menu, ui.Id| -> Msg) {
     v.on_input { move ev =>
         if ev.kind is .Focus { return .Send(send(o.to(o.row), o.owner)) }
-        if ev.kind is .Wheel { dy, .. } && dy != 0.0 && fit < lines.len() {
-            return .Send(send(o.to(beside(lines, o.row, dy > 0.0)), o.owner))
-        }
-        .Pass
+        let .Wheel { dy, .. } = ev.kind else { return .Pass }
+        if dy == 0.0 || fit == lines.len() { return .Take }
+        .Send(send(o.to(beside(lines, o.row, dy > 0.0)), o.owner))
     }
 }
 

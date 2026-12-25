@@ -1,11 +1,10 @@
 /// Input for a window without a screen, for the tests of this package and of the programs that use it.
 namespace marrow_ui
 
-/// Gives the program one input and draws the frame after it, in the order of `run`. `repeat` is for a
+/// Gives the program one input and draws no frame, as when several come before the next one. `repeat` is for a
 /// key that is held down. Blood's own `Scene.input_with` knows neither that nor `settle`.
-pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
+pub fn take<S: std.Storable, Msg: std.Clone + std.Storable>(
     mut scene: ui.Scene<Msg>,
-    mut sh: ui.Window,
     mut state: S,
     ev: ui.Input,
     repeat: bool,
@@ -32,15 +31,35 @@ pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
             }
         }
     }
-    ui.prepare_headless_measure(mut scene)
-    let ctx = ui.step_begin(mut scene, mut sh)
-    if (ctx.flags & ui.STEP_FLAG_NEED_DRAW) != 0 {
-        ui.swap_draw_target(mut scene)
-        settle(mut state, scene)
-        draw(state, mut scene.draft)
-        shortcuts(mut scene.draft, menus(state))
-        ui.swap_draw_target(mut scene)
-        ui.step_end_draw(mut scene, ctx.kind)
+}
+
+/// Gives the program one input, as `take` does, and draws the frame after it, in the order of `run`. As there,
+/// another frame follows when the focus has moved, and none shows the draw after a message.
+pub fn feed<S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>,
+    mut sh: ui.Window,
+    mut state: S,
+    ev: ui.Input,
+    repeat: bool,
+    menus: |S| -> ui.Menu<Msg> from {},
+    settle: |mut S, ui.Scene<Msg>| -> () from { settle },
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },
+) {
+    take(mut scene, mut state, ev, repeat, menus, settle, draw, on)
+    loop {
+        if scene.staged || scene.focused() != scene.a11y.focus { scene.invalidate() }
+        ui.prepare_headless_measure(mut scene)
+        let ctx = ui.step_begin(mut scene, mut sh)
+        if (ctx.flags & ui.STEP_FLAG_NEED_DRAW) != 0 {
+            ui.swap_draw_target(mut scene)
+            settle(mut state, scene)
+            draw(state, mut scene.draft)
+            shortcuts(mut scene.draft, menus(state))
+            ui.swap_draw_target(mut scene)
+            ui.step_end_draw(mut scene, ctx.kind)
+        }
+        let _ = ui.step_finish(mut scene, mut sh, ui.OutlineText {}, ctx)
+        if scene.focused() == scene.a11y.focus { return }
     }
-    let _ = ui.step_finish(mut scene, mut sh, ui.OutlineText {}, ctx)
 }

@@ -82,6 +82,9 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
     let turn: u64 = 1
     let built: u64 = 1
     loop {
+        // `settle` has to see where the focus ended up. Blood does not draw again for a focus that has moved, and
+        // may show the draw after a message, which came before the focus moved.
+        if scene.staged || scene.focused() != scene.a11y.focus { scene.invalidate() }
         // One frame. `quit` makes Blood's own loop stop after it, before it waits for input.
         scene.quit = true
         let (frame, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 0u64)

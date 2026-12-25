@@ -2,8 +2,9 @@
 namespace marrow_ui
 
 /// `rows` rows, with the last of four current in every control, and the menu's button at `left` and `top`.
+/// `page` puts a long page behind them that scrolls.
 @derive(Copy)
-priv struct Few { rows: u64, left: f32 = 300.0, top: f32 = 0.0, open: Option<Open> = .None, picked: u64 = 99 }
+priv struct Few { rows: u64, left: f32 = 300.0, top: f32 = 0.0, open: Option<Open> = .None, picked: u64 = 99, page: bool = false }
 
 @derive(Copy)
 priv enum FewMsg { Move { at: u64 }, Choose { menu: Menu, back: ui.Id } }
@@ -20,6 +21,11 @@ priv fn draw_few(s: Few, mut v: ui.View<FewMsg>) {
         parts.push(Tab { label: "row ${i}" })
     }
     v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.page {
+            v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.rect("long", ui.Box { w: .Fill, h: .Fixed { pt: 2000.0 } })
+            }
+        }
         v.col("menu", ui.Box { pad: ui.Insets { left: s.left, right: 0.0, top: s.top, bottom: 0.0 } }) { mut v =>
             menu_button(mut v, LIGHT, "menu", "Menu", names, 3, s.open, { menu, back => .Choose { menu, back } })
         }
@@ -151,6 +157,21 @@ test "the menu keeps inside a window that is too low or too narrow for it" {
     }
 }
 
+test "a menu that stands over its own button still takes the keys and the presses" {
+    let d = open(Few { rows: 1, top: 22.0 }, 70.0)
+    for (key, picked) in [(ui.KeyIn.Escape, 99u64), (.Enter, 0)] {
+        click(mut d, "Menu, button")
+        let .Some(at) = place(d, "row 0, button") else { assert false; return }
+        // Between the row and the edge of the menu.
+        let (x, y) = (at.x - 4.0, at.y + 5.0)
+        send(mut d, .Down { x, y }, 1)
+        send(mut d, .Up { x, y }, 1)
+        assert d.s.open is .Some(_)
+        send(mut d, .Key { key }, 1)
+        assert d.s.open is .None && d.s.picked == picked
+    }
+}
+
 test "the wheel moves through a menu that is too high for the window" {
     let d = open(Few { rows: 12, top: 20.0 }, 200.0)
     click(mut d, "Menu, button")
@@ -158,6 +179,23 @@ test "the wheel moves through a menu that is too high for the window" {
     for (dy, row) in [(15.0f32, 4u64), (15.0, 5), (-15.0, 4)] {
         send(mut d, .Wheel { x: at.x + 5.0, y: at.y + 5.0, dx: 0.0, dy }, 12)
         assert d.s.open is .Some(o) && o.row == row
+    }
+}
+
+test "the wheel over an open menu never moves the page behind it" {
+    let page = ui.Id.root().child("all").child("page")
+    for h in [600.0f32, 120.0] {
+        let d = open(Few { rows: 4, top: 20.0, page: true }, h)
+        click(mut d, "Menu, button")
+        let .Some(at) = place(d, "row 3, button") else { assert false; return }
+        // On a row, and between it and the edge of the menu.
+        for x in [at.x + 5.0, at.x - 4.0] {
+            for dy in [15.0f32, -15.0, 15.0] { send(mut d, .Wheel { x, y: at.y + 5.0, dx: 0.0, dy }, 4) }
+        }
+        assert d.scene.scroll_of(page) == 0.0 && d.s.open is .Some(_)
+        send(mut d, .Key { key: .Escape }, 4)
+        send(mut d, .Wheel { x: at.x - 4.0, y: at.y + 5.0, dx: 0.0, dy: 15.0 }, 4)
+        assert d.scene.scroll_of(page) > 0.0
     }
 }
 

@@ -47,9 +47,9 @@ pub fn menus(_s: State) -> ui.Menu<Msg> { ui.Menu.new<Msg>() }
 
 pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
     s.wide = scene.draft.vw
-    // The button stands at the same place on both panels, and only the sizes differ.
+    // The button stands at the same place on both panels, and only the sizes differ. This one has no focus yet.
     if s.over && !s.begun && s.menu is .Some(o) && o.place is .Some(p) {
-        s.menu = .Some(marrow_ui.Open { place: .Some(marrow_ui.Place { w: scene.draft.vw, h: scene.draft.vh, ..p }), ..o })
+        s.menu = .Some(marrow_ui.Open { place: .Some(marrow_ui.Place { w: scene.draft.vw, h: scene.draft.vh, ..p }), keys: false, ..o })
     }
     let lines = marrow_ui.lines(s.app.titles, s.menu)
     marrow_ui.settle(mut s.menu, lines, scene)
