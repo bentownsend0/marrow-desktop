@@ -1,4 +1,4 @@
-/// The part of Files that needs the system: it reads folders and files. It never starts a program.
+/// The part of Files that needs the system: it reads folders and files, and changes them. It never starts a program.
 namespace files
 
 /// So many entries of a folder are shown at most.
@@ -9,17 +9,25 @@ priv const PICTURE: u64 = 16777216
 /// A larger picture is made smaller, to this many points on its longer side.
 priv const SHARP: u32 = 1600u32
 
-/// The folders in the sidebar. Those that are not there are left out, except the Bin.
-pub fn places(home: str) -> Vec<Place> needs { std.os.Libc } {
-    let own = real(std.bytes.of_str(home))
-    let out = [Place { label: "Home", path: own.clone() }]
+/// Where a person's programs keep their things on Linux, in the home folder. Another place can be set in XDG_DATA_HOME.
+priv const SHARE: str = ".local/share"
+/// Where the Bin is in there, and what was put in it.
+priv const BIN: str = "Trash/files"
+
+/// The folders in the sidebar. `share` is what XDG_DATA_HOME says. Those that are not there are left out, except the Bin.
+pub fn places(home: [u8], share: [u8]) -> Vec<Place> needs { std.os.Libc } {
+    let own = real(home)
+    let out: Vec<Place> = []
+    out.push(Place { label: "Home", path: own.clone() })
     for name in ["Documents", "Downloads", "Pictures"] {
         let path = folders.join(own, std.bytes.of_str(name))
         let there = (try folders.follow(path)) is .Ok(p) && p.kind == .Folder
         if there { out.push(Place { label: name.clone(), path: real(path) }) }
     }
     out.push(Place { label: "Computer", path: ['/'] })
-    out.push(Place { label: "Bin", path: folders.join(own, std.bytes.of_str(".local/share/Trash/files")) })
+    let data = if share.len() > 0 && share[0] == '/' { share.to_vec() } else { folders.join(own, std.bytes.of_str(SHARE)) }
+    // A link at the Bin itself stays one, and then nothing goes in it.
+    out.push(Place { label: "Bin", path: folders.join(real(data), std.bytes.of_str(BIN)) })
     out
 }
 
@@ -28,7 +36,7 @@ priv fn real(path: [u8]) -> Vec<u8> needs { std.os.Libc } { if (try folders.foll
 
 /// Does what the person asked for, or looks once a second whether the folder or the file on show has changed.
 /// shortcut: a volume that stops answering stops the window. A thread would end that, once Marrow has network volumes.
-pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
+pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
     let wish = std.mem.replace(mut s.wish, .Nothing)
     match move wish {
         .Nothing => {
@@ -51,6 +59,7 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
         }
         .Go { to, keep, focus } => {
             shut(mut sh, mut s)
+            s.strip = .Nothing
             arrive(mut s, to, keep)
             .Some(.Came { focus })
         }
@@ -59,6 +68,7 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
             .Some(.Came { focus: true })
         }
         .Open { entry: e } => {
+            s.strip = .Nothing
             let path = folders.join(s.path, e.name)
             let found = try folders.follow(path)
             let p = match found {
@@ -71,7 +81,92 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
             if p.kind == .Folder { arrive(mut s, Was { path: p.path.clone() }, true) } else { s.preview = .Some(preview(mut sh, p)) }
             .Some(.Came { focus: true })
         }
+        change => {
+            alter(mut s, change)
+            .Some(.Came { focus: true })
+        }
     }
+}
+
+/// Changes what is in the folder on show. When a link has taken the place of that folder, nothing changes.
+/// shortcut: a file that another program put at the same name a moment ago is the one that changes. The name is what the
+/// person sees, programs save by putting a new file at it, and every change here can be taken back.
+priv fn alter(mut s: State, change: Wish) needs { std.os.Libc, folders.Rename, std.sys.Clock } {
+    let trash = trash(s)
+    try {
+        match change {
+            .Name { old, new } => {
+                let f = folders.open_real(s.path)?
+                defer f.close()
+                let name = std.bytes.of_str(new)
+                if old.len() == 0 { f.make(name)? } else { f.move_to(old, f, name)? }
+                changed_to(mut s, old, name)
+            }
+            .Drop => {
+                let name = folders.leaf(s.carry)
+                let to = folders.open_real(s.path)?
+                defer to.close()
+                if folders.parent(s.carry) == bin(s) { folders.take_out(trash, name, to, name)? } else {
+                    let from = folders.open_real(folders.parent(s.carry))?
+                    defer from.close()
+                    from.move_to(name, to, name)?
+                }
+                s.carry = []
+                changed_to(mut s, [], name)
+            }
+            .Bin { name } => {
+                let f = folders.open_real(s.path)?
+                defer f.close()
+                let _ = f.bin(name, trash)?
+                changed_to(mut s, name, [])
+            }
+            .PutBack { name, to } => {
+                folders.put_back(trash, name, to)?
+                changed_to(mut s, name, [])
+            }
+            _ => {}
+        }
+    } catch { std.os.Errno { code } => {
+        let problem = failed(change, code)
+        // What is on show may be out of date.
+        s.changed = .Some(std.time.Timestamp { ns: 0 })
+        put_strip(mut s, if change is .Name { old, new } { Strip.Name { old: old.clone(), text: new.clone(), typed: true, error: problem } } else { Strip.Trouble { why: problem } })
+    } }
+}
+
+/// Reads the folder again after a change, with `new` as the current entry, or the one after `old` if that is empty.
+priv fn changed_to(mut s: State, old: [u8], new: [u8]) needs { std.os.Libc, std.sys.Clock } {
+    s.strip = .Nothing
+    if s.carry.len() > 0 && old.len() > 0 && s.carry == folders.join(s.path, old) { s.carry = if new.len() > 0 { folders.join(s.path, new) } else { [] } }
+    // A folder in the sidebar can have come or gone, and so can the Bin.
+    s.places = places(s.places[0].path, folders.parent(folders.parent(bin(s))))
+    read(mut s)
+    fill(mut s, Was { path: s.path.clone(), name: new.to_vec(), top: s.spot.top })
+    s.spot.find = true
+}
+
+/// Why a change did not happen.
+priv fn failed(change: Wish, code: i32) -> str {
+    if code == std.os.EACCES || code == std.os.EPERM { return "You are not allowed to do this." }
+    if code == folders.STALE { return "Another program has changed this meanwhile. Check it, and then try again." }
+    if code == std.os.ENOSPC { return "The disk is full. Nothing has changed." }
+    match change {
+        .Name { .. } => {
+            if code == std.os.EEXIST { return "Something here already has this name." }
+            if code == std.os.EINVAL { return "This name is not possible." }
+        }
+        .Drop => {
+            if code == std.os.EEXIST { return "Something here already has the same name. Rename one of them first." }
+            if code == std.os.EINVAL { return "A folder cannot move into itself." }
+        }
+        .Bin { .. } => if code == std.os.EINVAL { return "The Bin is in here, so this cannot go to the Bin." }
+        .PutBack { .. } => {
+            if code == std.os.EEXIST { return "Something else has its place now. Use Move to put it in another folder." }
+            if code == std.os.ENOENT || code == std.os.EINVAL || code == std.os.ELOOP || code == std.os.ENOTDIR { return "The folder it came from is gone or not known. Use Move to put it in another folder." }
+        }
+        _ => {}
+    }
+    if code == std.os.ENOENT { "This is no longer there." } else if code == std.os.EXDEV { "This is on another disk, and Files cannot move things between disks yet." } else { "That did not work. Nothing has changed." }
 }
 
 /// Opens the folder `to.path`.
@@ -92,6 +187,7 @@ priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock } {
     // The system stamps folders only every few milliseconds, so a file that comes now can leave the stamp as it is. Then read once more.
     if s.changed is .Some(at) && std.sys.Clock.wall().ns - at.ns < 20000000 { s.changed = .Some(std.time.Timestamp { ns: 0 }) }
     s.entries = []
+    s.origins = []
     s.more = false
     s.problem = ""
     try {
@@ -100,6 +196,11 @@ priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock } {
         let all = f.list(MOST)?
         s.more = all.more
         s.entries = all.entries.clone()
+        // shortcut: this reads a note for every file, about a second for 50,000. Read those in view only, if a Bin gets that full.
+        if s.path == bin(s) { for e in all.entries {
+            let from = try folders.came_from(trash(s), e.name)
+            if from is .Ok(path) { s.origins.push(path.clone()) } else { s.origins.push([]) }
+        } }
     } catch {
         // Nothing was ever put in the Bin.
         std.os.Errno { code } => if code != std.os.ENOENT || s.path != bin(s) { s.problem = why(code, "folder") }

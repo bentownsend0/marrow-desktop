@@ -284,8 +284,8 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool,
     }
 }
 
-/// A text field under its name. `error` says what is wrong with `value`, or is empty.
-pub fn field<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str, error: str, send: |move str| -> Msg) {
+/// A text field under its name. `error` says what is wrong with `value`, or is empty. `enter` is what the Enter key does in it.
+pub fn field<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str, error: str, send: |move str| -> Msg, move enter: Option<Msg> = .None) {
     let wrong = error != ""
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
         say(mut v, "name", label, TEXT_SMALL, ui.FACE_MEDIUM, l.ink)
@@ -306,6 +306,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str
         v.col("box", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
             let name = if wrong { "${label}, ${error}" } else { label.clone() }
             v.field("text", name, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }, send)
+            if move enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, move msg) }
             if wrong {
                 say(mut v, "error", error, TEXT_SMALL, ui.FACE_REGULAR, l.stop)
                 v.decorative()
@@ -411,12 +412,16 @@ priv fn row_of<Msg>(mut v: ui.View<Msg>, l: Look, i: u64, row: Row, now: bool, w
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center, style: st }) { mut v =>
         let face = if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
         if row.icon is .Some(shape) { icon(mut v, "icon", shape, solid(l.ink2)) }
-        let room = w - 2.0 * GAP - if row.icon is .Some(_) { 16.0 + GAP } else { 0.0 } - if row.end != "" { END } else { 0.0 }
+        let small_face = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+        // The label gets more of the row than what stands at its end.
+        let end = if w > 0.0 { cut(mut v, row.end, small_face, w * 0.4) } else { row.end.clone() }
+        let beside = if end == "" { 0.0 } else { std.f32.max(END, v.measure_text(end, small_face) + GAP) }
+        let room = w - 2.0 * GAP - if row.icon is .Some(_) { 16.0 + GAP } else { 0.0 } - beside
         let shown = if w > 0.0 { cut(mut v, row.label, ui.Font.sized(TEXT, face), room) } else { row.label.clone() }
-        if shown != row.label { v.describe(0u8, row.label) }
+        if end != row.end { v.describe(0u8, "${row.label}, ${row.end}") } else if shown != row.label { v.describe(0u8, row.label) }
         say(mut v, "label", shown, TEXT, face, l.ink)
         v.space()
-        if row.end != "" { small(mut v, l, "end", row.end) }
+        if end != "" { small(mut v, l, "end", end) }
     }
 }
 
@@ -551,8 +556,9 @@ pub enum Menu { At { open: Option<Open> }, Pick { row: u64 } }
 /// Wider and higher than any screen, both ways from any place on it.
 priv const FAR: f32 = 20000.0
 
-/// Whether this is Enter or Space again because it is held down. One press must not open and pick.
-priv fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space) }
+/// Whether this is a key again because it is held down, and one that may count only once: a press must not open and pick,
+/// or put one file after another in the Bin.
+priv fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space || key == .Backspace) }
 
 /// Whether this opens a menu from its button. Enter and Space are here too, because what every button does
 /// with them comes from the last frame, and the choice may have changed since.

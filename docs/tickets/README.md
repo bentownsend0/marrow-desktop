@@ -28,7 +28,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [020: Add grants and file actions](020-add-grants-and-file-actions.md) | 010, 023 |
 | [021: Build the activity view](021-build-the-activity-view.md) | 014 |
 | [022: Carry out approved actions](022-carry-out-approved-actions.md) | 013, 014, 020, 027 |
-| [023: Add file changes to Files](023-add-file-changes-to-files.md) | 007 |
+| [023: Add file changes to Files](completed/023-add-file-changes-to-files.md) | finished |
 | [024: Let agents see their own windows](completed/024-let-agents-see-their-own-windows.md) | finished |
 | [025: Add agent and network settings](025-add-agent-and-network-settings.md) | 009, 019, 020 |
 | [026: Add Stop](026-add-stop.md) | 014, 022, 025 |

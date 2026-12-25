@@ -1,8 +1,10 @@
 /// The control for many rows, without a screen.
 namespace marrow_ui
 
+@derive(Copy)
 priv enum LotMsg { Did { what: Many } }
 
+@derive(Copy)
 priv struct Lot { shape: Shape = .List, n: u64 = 10000, spot: Spot = Spot {}, opened: Option<u64> = .None, w: f32 = 400.0, h: f32 = 260.0 }
 
 priv struct Pile { scene: ui.Scene<LotMsg>, sh: ui.Window, s: Lot }
@@ -20,14 +22,16 @@ priv fn pile(move s: Lot) -> Pile {
     d
 }
 
+priv fn on_lot(mut s: Lot, move msg: LotMsg, move cmds: ui.Cmds<LotMsg>) -> ui.Cmds<LotMsg> {
+    match msg { .Did { what } => match what {
+        .To { spot } => s.spot = spot
+        .Open { at } => s.opened = .Some(at)
+    } }
+    move cmds
+}
+
 priv fn does(mut d: Pile, ev: ui.Input) {
-    feed(mut d.scene, mut d.sh, mut d.s, ev, false, { _ => ui.Menu.new<LotMsg>() }, { _, _ => () }, draw_lot) { mut s, move msg, move cmds =>
-        match msg { .Did { what } => match what {
-            .To { spot } => s.spot = spot
-            .Open { at } => s.opened = .Some(at)
-        } }
-        move cmds
-    }
+    feed(mut d.scene, mut d.sh, mut d.s, ev, false, { _ => ui.Menu.new<LotMsg>() }, { _, _ => () }, draw_lot, on_lot)
 }
 
 priv fn press_at(mut d: Pile, x: f32, y: f32) {
@@ -57,6 +61,23 @@ test "the keys move the current row and keep it in view" {
     }
     does(mut d, .Key { key: .Enter })
     assert d.s.opened == .Some(9999)
+}
+
+test "keys that come before the next frame all count, and Enter opens the row they lead to" {
+    let d = pile(Lot {})
+    does(mut d, .Key { key: .Tab })
+    for key in [ui.KeyIn.Down, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Enter] {
+        take(mut d.scene, mut d.s, .Key { key }, false, { _ => ui.Menu.new<LotMsg>() }, { _, _ => () }, draw_lot, on_lot)
+    }
+    assert d.s.spot.at == 12
+    assert d.s.opened == .Some(12)
+}
+
+test "a held Enter opens a row once" {
+    let d = pile(Lot {})
+    does(mut d, .Key { key: .Tab })
+    take(mut d.scene, mut d.s, .Key { key: .Enter }, true, { _ => ui.Menu.new<LotMsg>() }, { _, _ => () }, draw_lot, on_lot)
+    assert d.s.opened is .None
 }
 
 test "a press chooses the row under it and a double press opens it" {

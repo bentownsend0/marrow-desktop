@@ -22,5 +22,7 @@ unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
 sudo install -m 644 "$tmp/wgpu/lib/libwgpu_native.so" /usr/local/lib/
 sudo install -D -m 644 -t /usr/local/include/webgpu "$tmp"/wgpu/include/webgpu/*.h
 sudo ldconfig
+# The test of a full disk mounts one in a user namespace of its own, which Ubuntu forbids to ordinary programs.
+sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
 
 bash "$root/tools/check.sh" "$root"

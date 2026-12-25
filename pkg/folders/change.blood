@@ -1,0 +1,312 @@
+/// Changes to files and folders. None of them replaces or removes a file without keeping it: what is new and
+/// what moves goes only to a free name, and the system itself refuses any other. Nothing here deletes a file.
+namespace folders
+
+/// Moves things. Only what is given this can move or swap a file.
+pub extern service Rename {
+    fn renameat2(from: i32, old: std.ffi.CStr, to: i32, new: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renameat2"
+}
+
+/// Linux's RENAME_NOREPLACE and RENAME_EXCHANGE.
+priv const ONLY_FREE: u32 = 1u32
+priv const SWAP: u32 = 2u32
+/// Linux's ESTALE: another program has changed the thing since the caller looked at it.
+pub const STALE: i32 = 116i32
+/// The longest name that Linux allows, in bytes.
+priv const NAME: u64 = 255
+priv const INFO: str = ".trashinfo"
+
+priv fn shift(from: Folder, old: [u8], to: Folder, new: [u8], how: u32) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+    std.os.validate_single_leaf_bytes_in(false, old)?
+    std.os.validate_single_leaf_bytes_in(false, new)?
+    provide { std.mem.Arena } {
+        try {
+            let _ = Rename.renameat2(from.dir.raw_fd(), std.ffi.CStr.from_bytes(old)?, to.dir.raw_fd(), std.ffi.CStr.from_bytes(new)?, how)?
+        } catch {
+            std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL }
+            std.os.Errno { code } => fail std.os.Errno { code }
+        }
+    }
+    // The new place first, so that a power cut leaves the file in both rather than in none.
+    last(to)
+    last(from)
+}
+
+/// Makes the names in this folder outlive a power cut. They have changed by now, so a disk that cannot do this is no failure.
+priv fn last(f: Folder) needs { std.os.Libc } { let _ = try std.os.Libc.fsync(f.dir.raw_fd()) }
+
+/// Makes a folder. Fails with EEXIST if anything has the name.
+pub fn Folder.make(f: Folder, name: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.validate_single_leaf_bytes_in(false, name)?
+    f.dir.mkdir_at_bytes(name, 0o777)?
+    last(f)
+}
+
+/// Makes a file with `text` in it. It is there whole or not at all. Fails with EEXIST if anything has the name.
+pub fn Folder.create(f: Folder, name: [u8], text: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let _ = put(f, name, text, .None, false)?
+}
+
+/// Moves `name` to `to` and calls it `new` there. A link moves itself, not what it leads to. Fails with EEXIST if
+/// anything has that name, with EXDEV for a folder on another volume, and with EINVAL for a folder inside the moved one.
+pub fn Folder.move_to(f: Folder, name: [u8], to: Folder, new: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+    shift(f, name, to, new, ONLY_FREE)?
+}
+
+/// Puts `text` in the place of the file `name` and keeps the file from before in `keep`, on the same volume.
+/// Returns its name there. Whatever happens, both are whole and one of them is at `name`.
+///
+/// `keep` must be a folder that only the caller can change: a failed edit takes its own file out of it again by name.
+/// Agents may not use this before ticket 020 adds the steps of ADR 0005. A save by another program just before the swap ends
+/// up in `keep`, and nobody hears of it.
+/// shortcut: the new file is the caller's and has only the old one's plain rights, not its group, its list of other
+/// people's rights or its attributes. Ticket 020 adds those, before anything calls this.
+pub fn Folder.edit(f: Folder, name: [u8], text: [u8], keep: Folder) -> Vec<u8> needs { std.os.Libc, Rename } fails { std.os.Errno } {
+    let old = f.entry(name)?
+    if old.kind != Kind.File { fail std.os.Errno { code: std.os.EINVAL } }
+    // Without the right to run with its owner's rights: that was given to the old text.
+    let kept = put(keep, name, text, .Some(old.mode & 0o777), true)?
+    try { shift(keep, kept, f, name, SWAP)? } catch {
+        std.os.Errno { code } => {
+            // Still the new text, which never got to its place.
+            let _ = try keep.dir.unlink_at_bytes(kept, 0)
+            fail std.os.Errno { code }
+        }
+    }
+    kept
+}
+
+/// Makes a file that has no name until all of `text` is safe on the disk. With `other` a name in use is no failure: it
+/// takes the next free one, and returns that.
+/// shortcut: some disks from other systems, such as exFAT, have no files without a name, and this fails there with
+/// EOPNOTSUPP. Write to a hidden name first once Marrow opens such disks.
+priv fn put(f: Folder, name: [u8], text: [u8], mode: Option<u32>, other: bool) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.validate_single_leaf_bytes_in(false, name)?
+    // Linux's O_TMPFILE.
+    let file = f.dir.open_at_bytes(['.'], 0x400000 | std.os.o_directory() | std.os.O_WRONLY | std.os.O_CLOEXEC, 0o666)?
+    defer std.os.close_quiet(move file)
+    std.os.write_all(file, text)?
+    let fd = file.borrow().raw_fd()
+    if mode is .Some(m) { std.os.fchmod(fd, m)? }
+    let _ = std.os.Libc.fsync(fd)?
+    let n: u64 = 1
+    loop {
+        let new = if other { nth(name, n, NAME) } else { name.to_vec() }
+        try {
+            // Linux's AT_SYMLINK_FOLLOW: /proc has the open file as a link.
+            f.dir.link_at_bytes(std.bytes.of_str(held(fd)), f.dir, new, 0x400)?
+            last(f)
+            return new
+        } catch { std.os.Errno { code } if other && code == std.os.EEXIST => n += 1, _ => ? }
+    }
+}
+
+/// `name` for the `n`th file that wants it, such as "letter 2.txt", in at most `most` bytes.
+priv fn nth(name: [u8], n: u64, most: u64) -> Vec<u8> {
+    let count = if n == 1 { "" } else { " ${n}" }
+    // Where the ending starts. A dot at the start hides a file, and what is long is no ending.
+    let end = name.len()
+    for i in 1..name.len() { if name[i] == '.' { end = i } }
+    if name.len() - end > 16 { end = name.len() }
+    let cut = std.num.min(end, most - count.len - (name.len() - end))
+    // Not in the middle of a letter, which has at most three more bytes.
+    for _ in 0..3u64 { if cut > 1 && cut < end && (name[cut] & 0xc0) == 0x80 { cut -= 1 } }
+    let out = name[0..cut].to_vec()
+    for b in std.bytes.of_str(count) { out.push(b) }
+    for b in name[end..] { out.push(b) }
+    out
+}
+
+/// The folders in the Bin for the files, and for the notes on where they came from.
+priv const FILES: str = "files"
+priv const NOTES: str = "info"
+
+/// Opens the Bin at the path `bin`. It has to be a folder of this person's with no link on the way, or somebody else could
+/// say where things go. All of one change happens in the folder that this opened. Fails with EPERM for a folder of somebody else's.
+priv fn own(bin: [u8]) -> Folder needs { std.os.Libc } fails { std.os.Errno } {
+    let f = open_real(bin)?
+    let mine = (try f.dir.fstatat_bytes(['.'], 0)) is .Ok(st) && std.os.current_euid() is .Some(me) && std.sys.stat_uid(st) == me
+    if mine { return f }
+    f.close()
+    fail std.os.Errno { code: std.os.EPERM }
+}
+
+/// Moves `name` to the Bin at the path `bin`, and makes that if it is missing. Returns its name there. The Bin follows the
+/// rules that desktops on Linux share (the Trash specification of freedesktop.org), so other programs understand it.
+/// Fails with EXDEV for a file on another volume, with EINVAL for the Bin itself and what is in it, and with EPERM for
+/// somebody else's Bin.
+pub fn Folder.bin(f: Folder, name: [u8], bin: [u8]) -> Vec<u8> needs { std.os.Libc, Rename, std.sys.Clock } fails { std.os.Errno } {
+    std.os.validate_single_leaf_bytes_in(false, name)?
+    make_all(bin)
+    let trash = own(bin)?
+    defer trash.close()
+    drop_in(f, name, trash)?
+}
+
+/// Moves `name` to the open Bin `trash`.
+priv fn drop_in(f: Folder, name: [u8], trash: Folder) -> Vec<u8> needs { std.os.Libc, Rename, std.sys.Clock } fails { std.os.Errno } {
+    let from = join(f.path()?, name)
+    for p in [FILES, NOTES] {
+        let made = try trash.dir.mkdir_at_bytes(std.bytes.of_str(p), 0o700)
+        if made is .Err(std.os.Errno { code }) && code != std.os.EEXIST { fail std.os.Errno { code } }
+        if made is .Ok(_) { last(trash) }
+    }
+    let files = trash.enter(std.bytes.of_str(FILES))?
+    defer files.close()
+    let info = trash.enter(std.bytes.of_str(NOTES))?
+    defer info.close()
+    let there = trash.path()?
+    if from == there || from.view_of().starts_with(join(there, []).view_of()) { fail std.os.Errno { code: std.os.EINVAL } }
+    let note = note_of(from)
+    let n: u64 = 1
+    loop {
+        let new = nth(name, n, NAME - INFO.len)
+        let about = about(new)
+        n += 1
+        // Where it came from first: a file in the Bin that nobody can put back would be the worse half.
+        try { info.create(about, note)? } catch { std.os.Errno { code } if code == std.os.EEXIST => continue, _ => ? }
+        try {
+            shift(f, name, files, new, ONLY_FREE)?
+            return new
+        } catch { std.os.Errno { code } => {
+            let _ = try info.dir.unlink_at_bytes(about, 0)
+            if code != std.os.EEXIST { fail std.os.Errno { code } }
+        } }
+    }
+}
+
+/// The name of the note about `name`.
+priv fn about(name: [u8]) -> Vec<u8> {
+    let out = name.to_vec()
+    for b in std.bytes.of_str(INFO) { out.push(b) }
+    out
+}
+
+/// Makes the folder at `path` and those it is in, for the person alone. Whoever opens it then learns what went wrong.
+priv fn make_all(path: [u8]) needs { std.os.Libc } {
+    if (try std.os.DirFd.open_dir("/")) is .Ok(root) {
+        for i in 1..path.len() + 1 {
+            if i == path.len() || path[i] == '/' { let _ = try root.mkdir_at_bytes(path[0..i], 0o700) }
+        }
+        std.os.DirFd.close_quiet(move root)
+    }
+}
+
+priv fn note_of(path: [u8]) -> Vec<u8> needs { std.sys.Clock } {
+    let at = ""
+    for b in path {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '.' || b == '-' || b == '_' || b == '~'
+        if plain { at.push(std.text.from_utf8_lossy([b])) } else { at.push("%${HEX[(b >> 4).to_u64()]}${HEX[(b & 15).to_u64()]}") }
+    }
+    let now = std.sys.Clock.wall()
+    let t = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.at_offset(now, 0) }
+    std.bytes.of_str("[Trash Info]\nPath=${at}\nDeletionDate=${std.time.format_date(t.date)}T${std.time.format_time(t.time)}\n")
+}
+
+priv const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+
+/// Where `name` in the Bin came from. Fails with EINVAL if its note does not say so, or names a place in the Bin.
+pub fn came_from(bin: [u8], name: [u8]) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+    let trash = own(bin)?
+    defer trash.close()
+    noted(trash, name)?
+}
+
+priv fn noted(trash: Folder, name: [u8]) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+    let info = trash.enter(std.bytes.of_str(NOTES))?
+    defer info.close()
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    // Other programs write notes too, so nothing in one is taken on trust.
+    let note = info.read(about(name), 65536)?
+    // The path could go on in the part that was not read.
+    if note.size > note.bytes.len() { fail bad }
+    let text = note.bytes.clone()
+    let head = std.bytes.of_str("[Trash Info]\n")
+    if !text.view_of().starts_with(head) { fail bad }
+    let line = std.bytes.of_str("\nPath=")
+    let at = head.len() - 1
+    while at + line.len() <= text.len() && text[at..at + line.len()] != line { at += 1 }
+    at += line.len()
+    let out: Vec<u8> = []
+    while at < text.len() && text[at] != '\n' {
+        if text[at] != '%' { out.push(text[at]) } else {
+            if at + 2 >= text.len() { fail bad }
+            let (a, b) = (digit(text[at + 1]), digit(text[at + 2]))
+            if a > 15 || b > 15 { fail bad }
+            out.push(a * 16 + b)
+            at += 2
+        }
+        at += 1
+    }
+    if out.len() == 0 { fail bad }
+    // Other programs may write a path from the folder that the Bin is in.
+    let there = trash.path()?
+    if out[0] != '/' { out = join(parent(there), out) }
+    if out.view_of().starts_with(join(there, []).view_of()) { fail bad }
+    // Each name on the way has to be one that a file can have, so no "..".
+    let start: u64 = 1
+    for i in 1..out.len() + 1 {
+        if i == out.len() || out[i] == '/' {
+            std.os.validate_single_leaf_bytes_in(false, out[start..i])?
+            start = i + 1
+        }
+    }
+    out
+}
+
+priv fn digit(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { 99 }
+}
+
+/// Puts `name` in the Bin back to `path`, where `came_from` said it came from. Fails with EEXIST if something is there by
+/// now, with ENOENT if its folder has gone, with ELOOP if a link now leads elsewhere on the way, and with STALE if another
+/// program has changed the note meanwhile, or put something else at `name`.
+pub fn put_back(bin: [u8], name: [u8], path: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+    let trash = own(bin)?
+    defer trash.close()
+    // Before its note is read.
+    let it = in_bin(trash, name)?
+    if noted(trash, name)? != path { fail std.os.Errno { code: STALE } }
+    let to = open_real(parent(path))?
+    defer to.close()
+    leave(trash, name, it, to, leaf(path))?
+}
+
+/// Moves `name` out of the Bin to `to`, and calls it `new` there.
+pub fn take_out(bin: [u8], name: [u8], to: Folder, new: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+    let trash = own(bin)?
+    defer trash.close()
+    leave(trash, name, .None, to, new)?
+}
+
+/// Which file `name` in the Bin is, whatever it is called later.
+priv fn in_bin(trash: Folder, name: [u8]) -> Option<std.sys.FileId> needs { std.os.Libc } fails { std.os.Errno } {
+    let files = trash.enter(std.bytes.of_str(FILES))?
+    defer files.close()
+    files.id(name)?
+}
+
+priv fn Folder.id(f: Folder, name: [u8]) -> Option<std.sys.FileId> needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.validate_single_leaf_bytes_in(false, name)?
+    std.sys.stat_meta(f.dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?).file_id()
+}
+
+/// Moves `name` out of the Bin, and its note away. If that turns out to be another file than `it`, it goes back. When its
+/// name in the Bin is in use again by then, it stays in `to`. Either way this fails with STALE.
+priv fn leave(trash: Folder, name: [u8], it: Option<std.sys.FileId>, to: Folder, new: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+    let files = trash.enter(std.bytes.of_str(FILES))?
+    defer files.close()
+    files.move_to(name, to, new)?
+    if it is .Some(was) {
+        let same = (try to.id(new)) is .Ok(found) && found is .Some(now) && now == was
+        if !same {
+            let _ = try to.move_to(new, files, name)
+            fail std.os.Errno { code: STALE }
+        }
+    }
+    // Only now: while the note is there, no program gives the name to something else. A note without its file does no harm.
+    if (try trash.enter(std.bytes.of_str(NOTES))) is .Ok(info) {
+        let _ = try info.dir.unlink_at_bytes(about(name), 0)
+        info.close()
+    }
+}

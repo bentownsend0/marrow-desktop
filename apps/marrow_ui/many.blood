@@ -180,10 +180,18 @@ pub fn many<Msg: std.Clone>(
             if now.asked { value.push(", an agent asks about this") }
             v.describe(0u8, "${value}, ${s.at + 1} of ${n}")
         }
-        for k in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End, ui.KeyIn.PageUp, ui.KeyIn.PageDown] {
-            v.on_key(k, ui.Mods {}, send(.To { spot: c.moved(s, k) }))
-        }
+        // Not with `on_key` or the button's own Enter: those answer for the frame on show, and a second key before the next
+        // frame would start from the same row again.
         v.on_input { move ev => match ev.kind {
+            .Key { key, .. } => {
+                if held(ev) { return .Take }
+                if ev.mods != (ui.Mods {}) { return .Pass }
+                match key {
+                    .Up | .Down | .Left | .Right | .Home | .End | .PageUp | .PageDown => .Send(send(.To { spot: c.moved(s, key) }))
+                    .Enter | .Space => if shape == Shape.Text { .Pass } else { .Send(send(.Open { at: s.at })) }
+                    _ => .Pass
+                }
+            }
             .Wheel { dy, .. } => .Send(send(.To { spot: c.scroll(s, dy) }))
             .Down { button: .Left, clicks } => if shape != Shape.Text && c.under(ev.x, ev.y, s.top) is .Some(at) {
                 .Send(send(if clicks == 2u32 { Many.Open { at } } else { Many.To { spot: c.to(s, at) } }))

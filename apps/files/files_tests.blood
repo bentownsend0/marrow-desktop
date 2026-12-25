@@ -6,8 +6,8 @@ priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
 priv fn bin_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 
 /// Opens Files with `root` as the home folder.
-priv fn start(root: str) -> Desk needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
-    let s = State { places: places(root) }
+priv fn start(root: str) -> Desk needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+    let s = State { places: places(bin_of(root), []) }
     s.wish = .Go { to: Was { path: s.places[0].path.clone() }, keep: false, focus: true }
     let d = Desk { scene: ui.Scene.open<Msg>(256, W, H), sh: ui.Window.headless(look(s).theme()), s: move s }
     d.scene.prefer(.Instant)
@@ -16,26 +16,27 @@ priv fn start(root: str) -> Desk needs { std.os.Libc, std.sys.Clock, ui.WindowHo
 }
 
 /// What the running window does between two inputs, and the frame after it.
-priv fn turn(mut d: Desk) needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
+priv fn turn(mut d: Desk) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
     if tend(mut d.sh, mut d.s) is .Some(m) { let _ = marrow_ui.give(mut d.scene, mut d.s, m, look(d.s), menus, settle, draw, on) }
     d.scene.invalidate()
     feed(mut d, .Key { key: .F { n: 12u8 } })
 }
 
-priv fn feed(mut d: Desk, ev: ui.Input) {
-    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, false, menus, settle, draw) { mut s, move msg, move cmds =>
+/// `repeat` is for a key that is held down.
+priv fn feed(mut d: Desk, ev: ui.Input, repeat: bool = false) {
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, repeat, menus, settle, draw) { mut s, move msg, move cmds =>
         let (_, out) = on(mut s, move msg, move cmds)
         move out
     }
 }
 
-priv fn send(mut d: Desk, ev: ui.Input) needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
+priv fn send(mut d: Desk, ev: ui.Input) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
     feed(mut d, ev)
     turn(mut d)
 }
 
-priv fn tap(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key }) }
-priv fn ctrl(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key, mods: ui.Mods { cmd: true } }) }
+priv fn tap(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key }) }
+priv fn ctrl(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key, mods: ui.Mods { cmd: true } }) }
 
 priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
 priv fn ring(d: Desk) -> str { marrow_ui.ring(d.scene, d.sh, look(d.s)) }
@@ -51,13 +52,13 @@ priv fn place(d: Desk, label: str) -> ui.Rect {
     ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
 }
 
-priv fn press(mut d: Desk, x: f32, y: f32) needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
+priv fn press(mut d: Desk, x: f32, y: f32) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
     send(mut d, .Down { x, y })
     send(mut d, .Up { x, y })
 }
 
 /// Makes the entry called `name` the current one.
-priv fn pick(mut d: Desk, name: str) needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
+priv fn pick(mut d: Desk, name: str) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
     for i in 0..d.s.rows.len() {
         if d.s.entries[d.s.rows[i]].text() == name {
             d.s.spot = marrow_ui.Spot { at: i, find: true }
@@ -108,7 +109,7 @@ priv fn home() -> str needs { std.os.Libc, std.sys.Process } fails { std.os.Errn
 }
 
 test "the window opens on the home folder, and the keyboard goes through all of it" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -132,7 +133,7 @@ test "the window opens on the home folder, and the keyboard goes through all of 
 }
 
 test "Enter goes into a folder, and Back and Enclosing Folder come out at the same place" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -163,7 +164,7 @@ test "Enter goes into a folder, and Back and Enclosing Folder come out at the sa
 }
 
 test "the sidebar shows where the person is, and goes back to a place from inside it" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -183,7 +184,7 @@ test "the sidebar shows where the person is, and goes back to a place from insid
 }
 
 test "texts and pictures are shown, and everything else says why not" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -216,7 +217,7 @@ test "texts and pictures are shown, and everything else says why not" {
 }
 
 test "a link leads to its folder under the folder's own name, and what is closed says so" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -234,7 +235,7 @@ test "a link leads to its folder under the folder's own name, and what is closed
 }
 
 test "odd names are shown on one line" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = std.os.temp_dir("/tmp", "marrow_files")?
         defer clean(root)
         let long = "${"x".repeat(200)} the end.txt"
@@ -257,7 +258,7 @@ test "odd names are shown on one line" {
 }
 
 test "a folder that changes is read again, with the same file current" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -277,7 +278,7 @@ test "a folder that changes is read again, with the same file current" {
 }
 
 test "Open opens the entry it was asked for, also when hidden files come on show before it" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -290,7 +291,7 @@ test "Open opens the entry it was asked for, also when hidden files come on show
 }
 
 test "a preview says when its file has gone, and a name that is no text is told apart" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -311,7 +312,7 @@ test "a preview says when its file has gone, and a name that is no text is told 
 }
 
 test "the current entry is one that is on show" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -325,8 +326,432 @@ test "the current entry is one that is on show" {
     }
 }
 
+/// Writes `text` over what is in the field.
+priv fn type_in(mut d: Desk, text: str) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+    ctrl(mut d, .Char { ch: 'a' })
+    send(mut d, .Commit { text: text.clone() })
+}
+
+priv fn new_folder(mut d: Desk) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true, shift: true } }) }
+
+/// Goes to a folder as Files itself does.
+priv fn visit(mut d: Desk, path: [u8]) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+    go(mut d.s, path.to_vec(), [], true)
+    turn(mut d)
+}
+
+priv fn there(path: str) -> bool needs { std.os.Libc } { !gone(bin_of(path)) }
+
+/// Whether a screen reader finds `text`. `sees` compares letters of ASCII only.
+priv fn shows(d: Desk, text: str) -> bool { marrow_ui.tree(d.scene).contains(text) }
+
+priv fn said(d: Desk) -> str {
+    match d.s.strip {
+        .Nothing => ""
+        .Name { error, .. } => error.clone()
+        .Trouble { why } => why.clone()
+    }
+}
+
+test "a new folder is made from the keyboard, and a name that will not do says why" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        new_folder(mut d)
+        assert name(d).starts_with("Name of the new folder") && ring(d) == "" && sees(d, "Create, button, dimmed")
+        tap(mut d, .Enter)
+        assert naming(d.s)
+        for (text, want) in [
+            ("a/b", "A name cannot have “/” in it."), ("..", "This name is not possible."), ("Documents", "Something here already has this name.")
+            (".new", "This name would be hidden. Show hidden files first."), ("x".repeat(256), "This name is too long.")
+        ] {
+            type_in(mut d, text)
+            tap(mut d, .Enter)
+            assert said(d) == want
+            // The field says it too, and keeps the keyboard and the text.
+            assert name(d).starts_with("Name of the new folder, ") && shows(d, "Name of the new folder, ${want}") && ring(d) == ""
+        }
+        type_in(mut d, "Letters 2")
+        assert said(d) == ""
+        tap(mut d, .Enter)
+        assert there("${root}/Letters 2") && d.s.strip is .Nothing && name(d).starts_with("Files, button, Letters 2") && ring(d) == ""
+        // With the buttons, and away again with Escape.
+        new_folder(mut d)
+        type_in(mut d, "Letters 3")
+        tap(mut d, .Tab)
+        assert name(d) == "Cancel, button" && ring(d) == ""
+        tap(mut d, .Tab)
+        assert name(d) == "Create, button" && ring(d) == ""
+        tap(mut d, .Space)
+        assert there("${root}/Letters 3")
+        new_folder(mut d)
+        type_in(mut d, "Letters 4")
+        tap(mut d, .Escape)
+        assert !there("${root}/Letters 4") && d.s.strip is .Nothing && name(d).starts_with("Files, button, Letters 3")
+    }
+}
+
+test "a new name never takes the place of another file, and an unchanged one changes nothing" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        pick(mut d, "a letter.txt")
+        tap(mut d, .F { n: 2u8 })
+        assert name(d).starts_with("New name for ") && shows(d, "New name for “a letter.txt”") && ring(d) == "" && d.s.strip is .Name { text, .. } && text == "a letter.txt"
+        type_in(mut d, "shut.txt")
+        tap(mut d, .Enter)
+        assert said(d) == "Something here already has this name." && there("${root}/a letter.txt")
+        type_in(mut d, "-the letter.txt")
+        tap(mut d, .Enter)
+        assert there("${root}/-the letter.txt") && !there("${root}/a letter.txt") && name(d).starts_with("Files, button, -the letter.txt")
+        // The field cannot show these bytes. They stay as they are when the person does not write another name.
+        let dir = folders.open(bin_of(root))?
+        defer dir.close()
+        std.os.close_quiet(dir.dir.open_at_bytes([0xff, 'a'], std.os.O_WRONLY | std.os.O_CREAT, 0o644)?)
+        d.s.next_look = 0
+        turn(mut d)
+        pick(mut d, "�a")
+        tap(mut d, .F { n: 2u8 })
+        tap(mut d, .Enter)
+        assert d.s.strip is .Nothing && dir.entry([0xff, 'a'])?.size == 0
+        tap(mut d, .F { n: 2u8 })
+        type_in(mut d, "a text")
+        tap(mut d, .Enter)
+        assert there("${root}/a text") && (try dir.entry([0xff, 'a'])) is .Err(_)
+        // What the field showed is a name too, when the person writes it.
+        std.os.close_quiet(dir.dir.open_at_bytes([0xff, 'b'], std.os.O_WRONLY | std.os.O_CREAT, 0o644)?)
+        d.s.next_look = 0
+        turn(mut d)
+        pick(mut d, "�b")
+        tap(mut d, .F { n: 2u8 })
+        type_in(mut d, "�")
+        send(mut d, .Commit { text: "b" })
+        tap(mut d, .Enter)
+        assert there("${root}/�b") && (try dir.entry([0xff, 'b'])) is .Err(_)
+    }
+}
+
+test "the current file stays in view when words come above the files" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        for i in 10..50u64 { write("${root}/empty/file ${i}", [])? }
+        let d = start(root)
+        visit(mut d, bin_of("${root}/empty"))
+        // Name, wrong name, new folder, a move, and a change that fails.
+        for step in 0..5u64 {
+            tap(mut d, .End)
+            assert d.s.spot.at == 39 && sees(d, "file 49")
+            match step {
+                0 | 1 => tap(mut d, .F { n: 2u8 })
+                2 => new_folder(mut d)
+                3 => ctrl(mut d, .Char { ch: 'x' })
+                _ => {
+                    std.os.unlink("${root}/empty/file 49")?
+                    ctrl(mut d, .Backspace)
+                    assert said(d) == "This is no longer there."
+                }
+            }
+            if step == 1 {
+                type_in(mut d, "a/b")
+                tap(mut d, .Enter)
+            }
+            assert "${step} ${sees(d, "file 49")}" == "${step} true"
+            tap(mut d, .Escape)
+        }
+    }
+}
+
+test "a move goes on from folder to folder, and says why when it cannot end there" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        pick(mut d, "Documents")
+        ctrl(mut d, .Char { ch: 'x' })
+        assert shows(d, "Choose where to move “Documents”.") && sees(d, "Move Here, button, dimmed")
+        // Not where it is, and not in itself.
+        ctrl(mut d, .Char { ch: 'v' })
+        assert said(d) == "" && there("${root}/Documents")
+        tap(mut d, .Enter)
+        ctrl(mut d, .Char { ch: 'v' })
+        assert said(d) == "A folder cannot move into itself." && name(d).starts_with("OK, button, ") && ring(d) == "" && there("${root}/Documents/notes")
+        // OK takes the words away, and the move is still on.
+        tap(mut d, .Enter)
+        assert shows(d, "Choose where to move “Documents”.")
+        tap(mut d, .Escape)
+        assert d.s.carry.len() == 0 && !shows(d, "Choose where to move")
+
+        // Both folders have something called `notes`.
+        ctrl(mut d, .Char { ch: 'x' })
+        visit(mut d, bin_of("${root}/Downloads"))
+        ctrl(mut d, .Char { ch: 'v' })
+        assert said(d).starts_with("Something here already has the same name.") && there("${root}/Documents/notes/plan.md") && there("${root}/Downloads/notes/plan.md")
+        // A new name for the one here, and then there is room.
+        tap(mut d, .Escape)
+        tap(mut d, .F { n: 2u8 })
+        type_in(mut d, "old notes")
+        tap(mut d, .Enter)
+        assert said(d) == "" && d.s.carry == bin_of("${root}/Documents/notes")
+        ctrl(mut d, .Char { ch: 'v' })
+        assert there("${root}/Downloads/notes/plan.md") && there("${root}/Downloads/old notes/plan.md") && !there("${root}/Documents/notes")
+        assert name(d).starts_with("Files, button, notes") && d.s.carry.len() == 0
+
+        // In an empty folder the keyboard is at the button.
+        ctrl(mut d, .Char { ch: 'x' })
+        visit(mut d, bin_of("${root}/empty"))
+        assert name(d) == "Move Here, button" && ring(d) == ""
+        tap(mut d, .Enter)
+        assert there("${root}/empty/notes/plan.md")
+        // A name that changes while it is on its way goes with it.
+        ctrl(mut d, .Char { ch: 'x' })
+        tap(mut d, .F { n: 2u8 })
+        type_in(mut d, "notes 3")
+        tap(mut d, .Enter)
+        assert d.s.carry == bin_of("${root}/empty/notes 3")
+    }
+}
+
+test "what goes to the Bin comes back from it, and never over something else" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        pick(mut d, "a letter.txt")
+        ctrl(mut d, .Backspace)
+        assert !there("${root}/a letter.txt") && there("${root}/.local/share/Trash/files/a letter.txt")
+        // The next one is current, so the keyboard stays in the files.
+        assert name(d).starts_with("Files, button, ") && ring(d) == ""
+        write("${root}/a letter.txt", bin_of("another"))?
+        visit(mut d, bin(d.s))
+        assert name(d).starts_with("Files, button, a letter.txt")
+        ctrl(mut d, .Backspace)
+        assert said(d).starts_with("Something else has its place now.") && name(d).starts_with("OK, button, ") && ring(d) == ""
+        tap(mut d, .Space)
+        // No new folders and names in the Bin.
+        new_folder(mut d)
+        tap(mut d, .F { n: 2u8 })
+        assert d.s.strip is .Nothing
+        // It can move to another folder, and then its note goes too.
+        ctrl(mut d, .Char { ch: 'x' })
+        visit(mut d, bin_of("${root}/empty"))
+        ctrl(mut d, .Char { ch: 'v' })
+        assert there("${root}/empty/a letter.txt") && !there("${root}/.local/share/Trash/info/a letter.txt.trashinfo")
+        ctrl(mut d, .Backspace)
+        visit(mut d, bin(d.s))
+        ctrl(mut d, .Backspace)
+        assert there("${root}/empty/a letter.txt") && sees(d, "The Bin is empty") && ring(d) == ""
+        // The Bin does not go into itself.
+        visit(mut d, bin_of("${root}/.local"))
+        ctrl(mut d, .Backspace)
+        assert said(d) == "The Bin is in here, so this cannot go to the Bin." && there("${root}/.local/share/Trash/files")
+    }
+}
+
+test "the Bin says where each file came from, and hides none" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        ctrl(mut d, .Char { ch: 'h' })
+        pick(mut d, ".secret")
+        ctrl(mut d, .Backspace)
+        ctrl(mut d, .Char { ch: 'h' })
+        visit(mut d, bin_of("${root}/Documents"))
+        ctrl(mut d, .Backspace)
+        let deep = "a long name for a folder/${"and one more ".repeat(6)}/the last"
+        std.os.mkdir_all("${root}/${deep}")?
+        write("${root}/${deep}/far", [])?
+        visit(mut d, bin_of("${root}/${deep}"))
+        ctrl(mut d, .Backspace)
+        write("${root}/.local/share/Trash/files/stray", [])?
+        visit(mut d, bin(d.s))
+        assert !d.s.hidden && d.s.rows.len() == 4 && sees(d, "4 items") && !sees(d, "Size")
+        for (file, from) in [(".secret", "from Home"), ("far", "from ${deep}"), ("notes", "from Documents"), ("stray", "place not known")] {
+            pick(mut d, file)
+            assert name(d).starts_with("Files, button, ${file}, ${from}, ")
+            // Also on the row itself, where a long one is cut.
+            assert shows(d, from)
+        }
+        // Another program changes the note. Nothing goes to a place that was not on show.
+        write("${root}/.local/share/Trash/info/notes.trashinfo", bin_of("[Trash Info]\nPath=${root}/empty/%1b[1m%E2%80%AEnotes/x\n"))?
+        pick(mut d, "notes")
+        ctrl(mut d, .Backspace)
+        assert said(d) == "Another program has changed this meanwhile. Check it, and then try again."
+        tap(mut d, .Space)
+        d.s.next_look = 0
+        turn(mut d)
+        assert name(d).starts_with("Files, button, notes, from empty/[1mnotes, ")
+        // The notes of the Bin stay as they are.
+        visit(mut d, bin_of("${root}/.local/share/Trash/info"))
+        tap(mut d, .F { n: 2u8 })
+        ctrl(mut d, .Char { ch: 'x' })
+        ctrl(mut d, .Backspace)
+        // The third one is hidden.
+        assert d.s.rows.len() == 2 && d.s.strip is .Nothing && d.s.carry.len() == 0
+        visit(mut d, bin(d.s))
+        // There is nothing to choose here, and the keys for it change nothing.
+        ctrl(mut d, .Char { ch: 'h' })
+        assert !d.s.hidden && d.s.rows.len() == 4
+        // What is in a folder in the Bin came with it.
+        pick(mut d, "notes")
+        tap(mut d, .Enter)
+        assert d.s.origins.len() == 0 && sees(d, "Files, button, plan.md, 3 bytes")
+    }
+}
+
+test "a key that is held down puts no file in the Bin, or back" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        let n = d.s.rows.len()
+        ctrl(mut d, .Backspace)
+        for _ in 0..3u64 {
+            feed(mut d, .Key { key: .Backspace, mods: ui.Mods { cmd: true } }, true)
+            turn(mut d)
+        }
+        assert d.s.rows.len() == n - 1
+        ctrl(mut d, .Backspace)
+        assert d.s.rows.len() == n - 2
+        visit(mut d, bin(d.s))
+        for _ in 0..3u64 {
+            feed(mut d, .Key { key: .Backspace, mods: ui.Mods { cmd: true } }, true)
+            turn(mut d)
+        }
+        assert d.s.rows.len() == 2
+    }
+}
+
+test "the Bin is where the system says, and a link is no Bin" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        assert bin(State { places: places(bin_of(root), bin_of("${root}/empty")) }) == bin_of("${root}/empty/Trash/files")
+        assert bin(State { places: places(bin_of(root), bin_of("empty")) }) == bin_of("${root}/.local/share/Trash/files")
+        let d = start(root)
+        d.s.places = places(bin_of(root), bin_of("${root}/empty"))
+        ctrl(mut d, .Backspace)
+        assert there("${root}/empty/Trash/files/a letter.txt") && !there("${root}/.local")
+        assert bin(d.s) == bin_of("${root}/empty/Trash/files")
+        // Now somebody else could say where things go.
+        std.os.mkdir_all("${root}/.local/share")?
+        std.os.mkdir_all("${root}/other/files")?
+        std.os.mkdir_all("${root}/other/info")?
+        std.os.symlink("../../other", "${root}/.local/share/Trash")?
+        d.s.places = places(bin_of(root), [])
+        let n = d.s.rows.len()
+        ctrl(mut d, .Backspace)
+        assert said(d) == "That did not work. Nothing has changed." && d.s.rows.len() == n
+    }
+}
+
+test "while the person writes a name, the keys for files work on the text" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        pick(mut d, "a letter.txt")
+        tap(mut d, .F { n: 2u8 })
+        type_in(mut d, "two words")
+        ctrl(mut d, .Backspace)
+        assert d.s.strip is .Name { text, .. } && text == "two "
+        ctrl(mut d, .Char { ch: 'a' })
+        ctrl(mut d, .Char { ch: 'x' })
+        assert d.s.strip is .Name { text, .. } && text == "" && d.s.carry.len() == 0
+        ctrl(mut d, .Char { ch: 'v' })
+        assert d.s.strip is .Name { text, .. } && text == "two "
+        assert there("${root}/a letter.txt") && !there("${root}/.local")
+    }
+}
+
+test "a folder that the person may not change stays as it is, and says so" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        write("${root}/empty/kept", [])?
+        tool("chmod", "555", "${root}/empty")?
+        // Otherwise `clean` cannot take the file away.
+        defer { let _: Option<()> = try tool("chmod", "755", "${root}/empty") }
+        let d = start(root)
+        visit(mut d, bin_of("${root}/empty"))
+        new_folder(mut d)
+        type_in(mut d, "mine")
+        tap(mut d, .Enter)
+        assert said(d) == "You are not allowed to do this." && d.s.strip is .Name { .. }
+        tap(mut d, .Escape)
+        ctrl(mut d, .Backspace)
+        assert said(d) == "You are not allowed to do this." && there("${root}/empty/kept")
+        // Nor does a note stay behind for something that is not in the Bin.
+        assert !there("${root}/.local/share/Trash/info/kept.trashinfo")
+        tap(mut d, .Escape)
+        ctrl(mut d, .Char { ch: 'x' })
+        visit(mut d, bin_of("${root}/Documents"))
+        ctrl(mut d, .Char { ch: 'v' })
+        assert said(d) == "You are not allowed to do this." && !there("${root}/Documents/kept")
+    }
+}
+
+test "words above the files fit, also in the narrowest window" {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        let long = "${"many words ".repeat(20)}end"
+        write("${root}/${long}", [])?
+        d.s.next_look = 0
+        turn(mut d)
+        pick(mut d, long)
+        ctrl(mut d, .Char { ch: 'x' })
+        // Every line of a menu says to its end what it does.
+        for title in marrow_ui.titles(menus(d.s).nodes) { for line in title.lines { assert !line.label.ends_with("…") || line.label.ends_with("”…") || line.label == "New Folder…" } }
+        assert marrow_ui.titles(menus(d.s).nodes)[0].lines.len() == 8
+        for w in [480.0f32, 760.0f32] {
+            feed(mut d, .Resize { width: w, height: 300.0 })
+            pick(mut d, long)
+            tap(mut d, .F { n: 2u8 })
+            type_in(mut d, "Documents")
+            tap(mut d, .Enter)
+            assert "${w} ${tall(d)}" == "${w} "
+            tap(mut d, .Escape)
+            ctrl(mut d, .Char { ch: 'x' })
+            assert "${w} ${tall(d)}" == "${w} "
+            for code in [folders.STALE, std.os.EEXIST, std.os.EINVAL, std.os.ENOENT, std.os.EXDEV, std.os.ENOSPC, std.os.EACCES, 0i32] {
+                for wish in [Wish.Drop, Wish.Bin { name: [] }, Wish.PutBack { name: [], to: [] }] {
+                    d.s.strip = .Trouble { why: failed(wish, code) }
+                    turn(mut d)
+                    assert "${w} ${said(d)} ${tall(d)}" == "${w} ${said(d)} "
+                }
+            }
+            tap(mut d, .Escape)
+            tap(mut d, .Escape)
+        }
+    }
+}
+
+/// What in the strip is taller or wider than the strip, or nothing.
+priv fn tall(d: Desk) -> str {
+    let strip = ui.key("window").child("body").child("main").child("strip")
+    let decl = d.scene.slab.v.decl
+    let shown = d.scene.slab.shown
+    let room = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let found = false
+    for i in 0..decl.len() {
+        let r = shown.presented[i]
+        if decl.id[i] == strip {
+            room = r
+            found = true
+        } else if found && r.y >= room.y && r.y < room.y + room.h && r.x >= room.x && (r.y + r.h > room.y + room.h || r.x + r.w > room.x + room.w) {
+            return "${d.scene.a11y.speak(decl.id[i])} ${r.h} of ${room.h}"
+        }
+    }
+    if found { "" } else { "no strip" }
+}
+
 test "a double press opens, and the icons go in rows" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)

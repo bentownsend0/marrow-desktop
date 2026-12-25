@@ -12,11 +12,26 @@ pub fn follow(path: [u8]) -> Place needs { std.os.Libc } fails { std.os.Errno } 
     let it = root.open_at_bytes(path, HOLD | std.os.O_CLOEXEC, 0)?
     defer std.os.close_quiet(move it)
     let kind = entry_of(path, std.sys.stat_meta(it.fstat()?)).kind
+    Place { path: path_of(root, it.borrow().raw_fd())?, kind }
+}
+
+priv fn path_of(root: std.os.DirFd, fd: i32) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
     let buf: [u8; 4096] = [0; 4096]
-    let n = std.os.readlinkat(root, held(it.borrow().raw_fd()), mut buf[..])?
+    let n = std.os.readlinkat(root, held(fd), mut buf[..])?
     // A longer path would come back cut, and lead somewhere else.
     if n == buf.len() { fail std.os.Errno { code: std.os.ENAMETOOLONG } }
-    Place { path: buf[0..n].to_vec(), kind }
+    buf[0..n].to_vec()
+}
+
+/// Where the folder is now, without a link in it.
+pub fn Folder.path(f: Folder) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } { path_of(f.dir, f.dir.raw_fd())? }
+
+/// Opens the folder at `path`, which no link may lead to, not even on the way. Fails with ELOOP if one does by now.
+pub fn open_real(path: [u8]) -> Folder needs { std.os.Libc } fails { std.os.Errno } {
+    let f = open(path)?
+    if (try f.path()) is .Ok(now) && now == path { return f }
+    f.close()
+    fail std.os.Errno { code: std.os.ELOOP }
 }
 
 /// When something last came into the folder or left it.

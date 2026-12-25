@@ -1,0 +1,403 @@
+/// Changes lose nothing: what is in the way stays, and what fails leaves everything as it was.
+namespace folders
+
+/// The error that a change fails with, or 0.
+priv fn gave<T>(r: std.Result<T, std.os.Errno>) -> i32 { match r { .Ok(_) => 0, .Err(e) => e.code } }
+
+priv fn text(f: Folder, name: [u8]) -> str needs { std.os.Libc } fails { std.os.Errno } { std.text.from_utf8_lossy(f.read(name, 1000)?.bytes) }
+
+priv fn part(bin: [u8], name: str) -> Folder needs { std.os.Libc } fails { std.os.Errno } { open(join(bin, bytes(name)))? }
+
+/// How many names a folder in the Bin has.
+priv fn count(bin: [u8], name: str) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    let f = part(bin, name)?
+    defer f.close()
+    f.list(1000)?.entries.len()
+}
+
+/// Puts `name` back to where its note says.
+priv fn back(bin: [u8], name: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } { put_back(bin, name, came_from(bin, name)?)? }
+
+priv fn sh(script: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { tool("sh", "-c", script)? }
+
+test "a name in use is never taken, whatever has it" {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        sh("cd ${root} && echo -n old > file && mkdir folder && echo -n in > folder/in && ln -s missing dangling && ln -s file link && echo -n mine > mine")?
+        for name in ["file", "folder", "dangling", "link", "mine"] {
+            assert gave(try f.make(bytes(name))) == std.os.EEXIST
+            assert gave(try f.create(bytes(name), bytes("new"))) == std.os.EEXIST
+            assert gave(try f.move_to(bytes("mine"), f, bytes(name))) == std.os.EEXIST
+            assert gave(try f.move_to(bytes("folder"), f, bytes(name))) == std.os.EEXIST
+        }
+        assert names(f.list(100)?) == ["dangling", "file", "folder", "link", "mine"]
+        assert text(f, bytes("file"))? == "old"
+        assert text(f, bytes("mine"))? == "mine"
+        assert f.entry(bytes("dangling"))?.kind == Kind.Link
+        assert f.entry(bytes("link"))?.kind == Kind.Link
+        let folder = f.enter(bytes("folder"))?
+        defer folder.close()
+        assert text(folder, bytes("in"))? == "in"
+        // Into itself.
+        assert gave(try f.move_to(bytes("folder"), folder, bytes("x"))) == std.os.EINVAL
+        for name in ["", ".", "..", "folder/x", "/tmp/x", "a\0b"] {
+            assert gave(try f.make(bytes(name))) == std.os.EINVAL
+            assert gave(try f.create(bytes(name), bytes("new"))) == std.os.EINVAL
+            assert gave(try f.move_to(bytes("mine"), f, bytes(name))) == std.os.EINVAL
+            assert gave(try f.move_to(bytes(name), f, bytes("free"))) == std.os.EINVAL
+        }
+        assert gave(try f.move_to(bytes("gone"), f, bytes("free"))) == std.os.ENOENT
+        assert f.list(100)?.entries.len() == 5
+        assert folder.list(100)?.entries.len() == 1
+    }
+}
+
+test "every name that a file can have survives a move, the Bin and the way back" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        let bin = join(f.path()?, bytes("some where/Bin"))
+        f.make(bytes("a = b%41\nPath=%2Fetc"))?
+        let to = f.enter(bytes("a = b%41\nPath=%2Fetc"))?
+        defer to.close()
+        let all: Vec<Vec<u8>> = []
+        for name in ["a\nb", "-rf", " ", "%41", "a=b", "ü.txt", ".hidden", "...", "a.trashinfo", "\u{202e}txt.exe"] { all.push(bytes(name)) }
+        all.push(bytes("x".repeat(255)))
+        all.push(bytes("ü".repeat(127)))
+        all.push([0xff, 'a', 0x01, 0x80])
+        for name in all {
+            f.create(name, bytes("precious"))?
+            f.move_to(name, to, name)?
+            assert gave(try f.entry(name)) == std.os.ENOENT
+            let there = to.bin(name, bin)?
+            assert gave(try to.entry(name)) == std.os.ENOENT
+            assert came_from(bin, there)? == join(to.path()?, name)
+            back(bin, there)?
+            assert text(to, name)? == "precious"
+        }
+        assert to.list(100)?.entries.len() == all.len()
+        assert count(bin, "files")? == 0
+        assert count(bin, "info")? == 0
+        // For the person alone.
+        assert open(bin)?.shut()? == 0o700
+    }
+}
+
+/// The rights of a folder, which it closes.
+priv fn Folder.shut(move f: Folder) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+    defer f.close()
+    std.sys.stat_meta(f.dir.fstatat_bytes(['.'], 0)?).mode.to_u32() & 0o777
+}
+
+test "a second name keeps its ending and fits" {
+    let long = "x".repeat(255)
+    assert nth(bytes("letter.txt"), 1, 255) == bytes("letter.txt")
+    assert nth(bytes("letter.txt"), 2, 255) == bytes("letter 2.txt")
+    assert nth(bytes(".profile"), 2, 255) == bytes(".profile 2")
+    assert nth(bytes("folder"), 13, 255) == bytes("folder 13")
+    assert nth(bytes("a. A whole sentence, and no ending"), 2, 255) == bytes("a. A whole sentence, and no ending 2")
+    assert nth(bytes(long), 1, 255) == bytes(long)
+    assert nth(bytes(long), 2, 255) == bytes("${"x".repeat(253)} 2")
+    assert nth(bytes("${"x".repeat(251)}.txt"), 10, 245) == bytes("${"x".repeat(238)} 10.txt")
+    // Not in the middle of a letter.
+    assert nth(bytes("ü".repeat(127)), 2, 255) == bytes("${"ü".repeat(126)} 2")
+    assert nth(bytes("${"😀".repeat(63)}"), 2, 253) == bytes("${"😀".repeat(62)} 2")
+}
+
+test "files with the same name live side by side in the Bin, and each goes back to its own place" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        let bin = join(f.path()?, bytes("Bin"))
+        sh("cd ${root} && mkdir a b && echo -n one > a/note.txt && echo -n two > b/note.txt")?
+        let (a, b) = (f.enter(bytes("a"))?, f.enter(bytes("b"))?)
+        defer a.close()
+        defer b.close()
+        let one = a.bin(bytes("note.txt"), bin)?
+        let two = b.bin(bytes("note.txt"), bin)?
+        assert one == bytes("note.txt")
+        assert two == bytes("note 2.txt")
+        // Something else has the first place by now, so nothing moves.
+        a.create(bytes("note.txt"), bytes("three"))?
+        assert gave(try back(bin, one)) == std.os.EEXIST
+        assert text(a, bytes("note.txt"))? == "three"
+        assert count(bin, "info")? == 2
+        take_out(bin, one, a, bytes("other.txt"))?
+        assert text(a, bytes("other.txt"))? == "one"
+        back(bin, two)?
+        assert text(b, bytes("note.txt"))? == "two"
+        assert count(bin, "files")? == 0
+        assert count(bin, "info")? == 0
+        // A note or a file that another program left alone keeps its name.
+        sh("cd ${root}/Bin && echo old > info/other.txt.trashinfo && echo -n left > 'files/other 2.txt'")?
+        assert a.bin(bytes("other.txt"), bin)? == bytes("other 3.txt")
+        assert std.sys.stat_meta(open(join(bin, bytes("info")))?.kept("other.txt.trashinfo")?).len == 4
+        assert count(bin, "info")? == 2
+        // Its folder has gone.
+        sh("rm -r ${root}/a")?
+        assert gave(try back(bin, bytes("other 3.txt"))) == std.os.ENOENT
+        assert count(bin, "files")? == 2
+        // The Bin does not go into itself, and nor does what is in it or what it is in.
+        let up = open(parent(f.path()?))?
+        defer up.close()
+        let files = part(bin, "files")?
+        defer files.close()
+        assert gave(try f.bin(bytes("Bin"), bin)) == std.os.EINVAL
+        assert gave(try files.bin(bytes("other 3.txt"), bin)) == std.os.EINVAL
+        assert gave(try up.bin(leaf(f.path()?), bin)) == std.os.EINVAL
+        assert count(bin, "info")? == 2
+        assert count(bin, "files")? == 2
+    }
+}
+
+priv fn Folder.kept(move f: Folder, name: str) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    defer f.close()
+    f.dir.fstatat_bytes(bytes(name), 0)?
+}
+
+test "links move as links, and nothing goes back through one" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        let bin = join(f.path()?, bytes("Bin"))
+        sh("cd ${root} && mkdir home out keep && echo -n target > out/target && ln -s ../out home/link && ln -s ../out/target home/file && echo -n mine > home/mine")?
+        let (home, out, keep) = (f.enter(bytes("home"))?, f.enter(bytes("out"))?, f.enter(bytes("keep"))?)
+        defer home.close()
+        defer out.close()
+        defer keep.close()
+        assert gave(try home.edit(bytes("file"), bytes("new"), keep)) == std.os.EINVAL
+        for name in ["link", "file"] {
+            let there = home.bin(bytes(name), bin)?
+            assert text(out, bytes("target"))? == "target"
+            back(bin, there)?
+            assert home.entry(bytes(name))?.kind == Kind.Link
+        }
+        let _ = home.bin(bytes("mine"), bin)?
+        // Its folder is now a link to another one.
+        sh("cd ${root} && mv home was && ln -s out home")?
+        assert gave(try back(bin, bytes("mine"))) != 0
+        assert out.list(10)?.entries.len() == 1
+        // And one that is further up.
+        sh("cd ${root} && rm home && mkdir -p deep/home && echo -n x > deep/home/x")?
+        let deep = open(join(f.path()?, bytes("deep/home")))?
+        defer deep.close()
+        let _ = deep.bin(bytes("x"), bin)?
+        sh("cd ${root} && mv deep was/deep && ln -s out deep && mkdir out/home")?
+        assert gave(try back(bin, bytes("x"))) == std.os.ELOOP
+        assert count(bin, "files")? == 2
+        // The Bin itself may not be a link either, nor lie behind one, and nor may the folders in it.
+        sh("cd ${root} && mkdir -p real/Bin && ln -s real via")?
+        assert gave(try out.bin(bytes("target"), join(f.path()?, bytes("via/Bin")))) == std.os.ELOOP
+        sh("cd ${root} && ln -s Bin other && mkdir -p third/info fourth/files && ln -s ../out third/files && ln -s ../out fourth/info")?
+        for name in ["other", "third", "fourth"] {
+            let wrong = join(f.path()?, bytes(name))
+            assert gave(try out.bin(bytes("target"), wrong)) != 0
+            assert gave(try came_from(wrong, bytes("mine"))) != 0
+            assert gave(try put_back(wrong, bytes("mine"), [])) != 0
+            assert name == "fourth" || gave(try take_out(wrong, bytes("mine"), keep, bytes("mine"))) != 0
+        }
+        assert text(out, bytes("target"))? == "target"
+        assert names(out.list(10)?) == ["home", "target"]
+        assert keep.list(10)?.entries.len() == 0
+        assert count(bin, "files")? == 2
+        assert count(bin, "info")? == 2
+    }
+}
+
+test "a file that took the name of another in the Bin does not go to that one's place" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        let bin = join(f.path()?, bytes("Bin"))
+        for name in ["x", "y"] { f.create(bytes(name), bytes(name))? }
+        for name in ["x", "y"] { let _ = f.bin(bytes(name), bin)? }
+        let trash = own(bin)?
+        defer trash.close()
+        // As if the note had been read when `y` had the name.
+        let other = in_bin(trash, bytes("y"))?
+        assert gave(try leave(trash, bytes("x"), other, f, bytes("x"))) == STALE
+        assert names(f.list(10)?) == ["Bin"]
+        assert count(bin, "files")? == 2
+        assert came_from(bin, bytes("x"))? == join(f.path()?, bytes("x"))
+        leave(trash, bytes("x"), in_bin(trash, bytes("x"))?, f, bytes("x"))?
+        assert text(f, bytes("x"))? == "x"
+        assert count(bin, "info")? == 1
+    }
+}
+
+test "a note from another program is not trusted" {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        let bin = join(f.path()?, bytes("Bin"))
+        sh("mkdir -p ${root}/Bin/files ${root}/Bin/info && echo -n x > ${root}/Bin/files/x")?
+        let info = part(bin, "info")?
+        defer info.close()
+        assert gave(try came_from(bin, bytes("x"))) == std.os.ENOENT
+        for path in ["", "../x", "a/../x", "x/", "/", "/tmp/../etc/x", "/tmp/./x", "/tmp//x", "/tmp/x/", "/tmp/a%00b", "/tmp/%2e%2e/x", "/tmp/a%2", "/tmp/a%", "/tmp/a%zz", "/tmp/a%2Fb/../x"] {
+            info.create(bytes("x.trashinfo"), bytes("[Trash Info]\nPath=${path}\nDeletionDate=2026-12-24T12:00:00\n"))?
+            assert gave(try came_from(bin, bytes("x"))) == std.os.EINVAL
+            assert gave(try back(bin, bytes("x"))) == std.os.EINVAL
+            info.dir.unlink_at_bytes(bytes("x.trashinfo"), 0)?
+        }
+        for wrong in ["", "Path=/tmp/x", "\nPath=/tmp/x\n", "[Trash Info] \nPath=/tmp/x\n", "\n[Trash Info]\nPath=/tmp/x\n", "[Trash Info]\nDeletionDate=2026-12-24T12:00:00\n", "[Trash Info]\nNoPath=/tmp/x\n"] {
+            info.create(bytes("x.trashinfo"), bytes(wrong))?
+            assert gave(try came_from(bin, bytes("x"))) == std.os.EINVAL
+            info.dir.unlink_at_bytes(bytes("x.trashinfo"), 0)?
+        }
+        // What other programs write, with small letters and more lines.
+        info.create(bytes("x.trashinfo"), bytes("[Trash Info]\nDeletionDate=2026-12-24T12:00:00\nPath=/tmp/%c3%bc b\nOther=1"))?
+        assert came_from(bin, bytes("x"))? == bytes("/tmp/ü b")
+        info.dir.unlink_at_bytes(bytes("x.trashinfo"), 0)?
+        // A path from the folder that the Bin is in.
+        info.create(bytes("x.trashinfo"), bytes("[Trash Info]\nPath=in%20here/x\n"))?
+        let seen = came_from(bin, bytes("x"))?
+        assert seen == join(f.path()?, bytes("in here/x"))
+        // It says something else than the person saw.
+        sh("mkdir '${root}/in here' && printf '[Trash Info]\nPath=x\n' > ${root}/Bin/info/x.trashinfo")?
+        assert gave(try put_back(bin, bytes("x"), seen)) == STALE
+        // A place in the Bin itself.
+        for path in ["${root}/Bin/files/y", "${root}/Bin/y", "Bin/files/y"] {
+            sh("printf '[Trash Info]\nPath=${path}\n' > ${root}/Bin/info/x.trashinfo")?
+            assert gave(try came_from(bin, bytes("x"))) == std.os.EINVAL
+        }
+        // A path that goes on after what is read.
+        sh("printf '[Trash Info]\nOther=%065500d\nPath=/tmp/a/b/c/d/e/f' 0 > ${root}/Bin/info/x.trashinfo")?
+        assert gave(try came_from(bin, bytes("x"))) == std.os.EINVAL
+        assert count(bin, "files")? == 1
+    }
+}
+
+test "without rights nothing moves" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        defer { let _: Option<()> = try sh("chmod -R u+rwx ${root}") }
+        let f = open(bytes(root))?
+        defer f.close()
+        let bin = join(f.path()?, bytes("Bin"))
+        sh("cd ${root} && mkdir shut keep && echo -n x > shut/x && echo -n y > y && chmod 555 shut")?
+        let (shut, keep) = (f.enter(bytes("shut"))?, f.enter(bytes("keep"))?)
+        defer shut.close()
+        defer keep.close()
+        assert gave(try shut.make(bytes("new"))) == std.os.EACCES
+        assert gave(try shut.create(bytes("new"), bytes("new"))) == std.os.EACCES
+        assert gave(try shut.move_to(bytes("x"), f, bytes("x"))) == std.os.EACCES
+        assert gave(try f.move_to(bytes("y"), shut, bytes("y"))) == std.os.EACCES
+        assert gave(try shut.bin(bytes("x"), bin)) == std.os.EACCES
+        assert gave(try shut.edit(bytes("x"), bytes("new"), keep)) == std.os.EACCES
+        assert text(shut, bytes("x"))? == "x"
+        assert text(f, bytes("y"))? == "y"
+        assert keep.list(10)?.entries.len() == 0
+        assert count(bin, "files")? == 0
+        assert count(bin, "info")? == 0
+        // A Bin of somebody else's.
+        assert gave(try f.bin(bytes("y"), bytes("/usr"))) == std.os.EPERM
+        assert gave(try came_from(bytes("/usr"), bytes("y"))) == std.os.EPERM
+        // A Bin that nobody can write to.
+        sh("chmod 555 ${root}/Bin/info")?
+        assert gave(try f.bin(bytes("y"), bin)) == std.os.EACCES
+        sh("chmod 755 ${root}/Bin/info && chmod 555 ${root}/Bin/files")?
+        assert gave(try f.bin(bytes("y"), bin)) == std.os.EACCES
+        assert text(f, bytes("y"))? == "y"
+        assert count(bin, "info")? == 0
+    }
+}
+
+test "an edit keeps every version from before" {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        // Where `make check` runs, the system refuses to let a file run as its owner. The sticky bit has to go too.
+        sh("cd ${root} && mkdir keep && echo -n one > run.sh && { chmod 4750 run.sh 2> /dev/null || chmod 1750 run.sh; } && echo -n taken > keep/run.sh")?
+        let keep = f.enter(bytes("keep"))?
+        defer keep.close()
+        let first = f.edit(bytes("run.sh"), bytes("two"), keep)?
+        let second = f.edit(bytes("run.sh"), bytes("three"), keep)?
+        assert text(f, bytes("run.sh"))? == "three"
+        assert text(keep, first)? == "one"
+        assert text(keep, second)? == "two"
+        assert text(keep, bytes("run.sh"))? == "taken"
+        // The rights stay, except that to run as its owner.
+        assert f.entry(bytes("run.sh"))?.mode & 0o7777 == 0o750
+        for name in ["missing", "keep"] { assert gave(try f.edit(bytes(name), bytes("new"), keep)) != 0 }
+        assert keep.list(10)?.entries.len() == 3
+        assert f.list(10)?.entries.len() == 2
+    }
+}
+
+test "nothing moves to another volume" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let far = std.os.temp_dir("/dev/shm", "marrow_folders")?
+        defer clean(far)
+        let (f, other) = (open(bytes(root))?, open(bytes(far))?)
+        defer f.close()
+        defer other.close()
+        f.create(bytes("x"), bytes("x"))?
+        let bin = join(other.path()?, bytes("Bin"))
+        assert gave(try f.move_to(bytes("x"), other, bytes("x"))) == std.os.EXDEV
+        assert gave(try f.bin(bytes("x"), bin)) == std.os.EXDEV
+        assert gave(try f.edit(bytes("x"), bytes("new"), other)) == std.os.EXDEV
+        assert text(f, bytes("x"))? == "x"
+        assert names(other.list(10)?) == ["Bin"]
+        assert count(bin, "info")? == 0
+    }
+}
+
+test "a full disk leaves everything as it was" {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        // A small disk that only this test sees. It goes with the process that made it.
+        sh("setsid unshare -rm sh -c 'mount -t tmpfs -o size=64k tmpfs /mnt; echo $$$$ > ${root}/new; mv ${root}/new ${root}/pid; exec sleep 60' > ${root}/log 2>&1 < /dev/null &
+            for i in $(seq 100); do [ -e ${root}/pid ] && exit; sleep .05; done; cat ${root}/log >&2; exit 1")?
+        defer { let _: Option<()> = try sh("kill $(cat ${root}/pid)") }
+        let up = open(bytes(root))?
+        defer up.close()
+        let disk = bytes("/proc/${text(up, bytes("pid"))?.trim()}/root/mnt")
+        let f = open(disk)?
+        defer f.close()
+        f.create(bytes("letter"), bytes("precious"))?
+        f.make(bytes("keep"))?
+        let keep = f.enter(bytes("keep"))?
+        defer keep.close()
+        assert gave(try f.create(bytes("big"), bytes("x".repeat(100_000)))) == std.os.ENOSPC
+        assert gave(try f.edit(bytes("letter"), bytes("x".repeat(100_000)), keep)) == std.os.ENOSPC
+        assert names(f.list(10)?) == ["keep", "letter"]
+        assert keep.list(10)?.entries.len() == 0
+        // Now without a byte left.
+        let n: u64 = 0
+        while gave(try f.create(bytes("fill ${n}"), bytes("x"))) == 0 { n += 1 }
+        assert gave(try f.edit(bytes("letter"), bytes("new"), keep)) == std.os.ENOSPC
+        // The way to this disk has a link in it, so `bin` would refuse its path.
+        let bin = join(disk, bytes("Bin"))
+        f.make(bytes("Bin"))?
+        let trash = f.enter(bytes("Bin"))?
+        defer trash.close()
+        assert gave(try drop_in(f, bytes("letter"), trash)) == std.os.ENOSPC
+        assert text(f, bytes("letter"))? == "precious"
+        assert keep.list(10)?.entries.len() == 0
+        assert count(bin, "files")? == 0
+        assert count(bin, "info")? == 0
+        // To move needs no room.
+        f.move_to(bytes("letter"), keep, bytes("renamed"))?
+        assert text(keep, bytes("renamed"))? == "precious"
+    }
+}

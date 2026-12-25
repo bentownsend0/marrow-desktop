@@ -24,7 +24,7 @@ make vm-check  # check that the machine and its agent accounts are closed off as
 
 `make run APP=apps/gallery ARGS=light` (or `dark`) shows the gallery: the shared controls in every state. Only the list for thousands of files is missing there, so look at that one in Files. The controls, colours and sizes are in [apps/marrow_ui](apps/marrow_ui). The library that reads folders for Files is in [pkg/folders](pkg/folders). `make run` and `make check` copy both packages beside each program, so a program only names them in its `deps`.
 
-Ctrl+F2 opens the menus of the built-in app in front, and Ctrl+F3 moves the keyboard to the Dock. The Dock shows a built-in app once its program is in `/opt/marrow/bin`. Files is there after `make desktop`. It shows folders as a list or as icons, and previews texts and pictures. It cannot change a file yet, and it never runs one.
+Ctrl+F2 opens the menus of the built-in app in front, and Ctrl+F3 moves the keyboard to the Dock. The Dock shows a built-in app once its program is in `/opt/marrow/bin`. Files is there after `make desktop`. It shows folders as a list or as icons, and previews texts and pictures. It makes folders, renames and moves files, and moves them to the Bin. It never runs one.
 
 `make kernel` builds the experimental kernel and boots it in QEMU inside the virtual machine. `make speed` times Files with 10,000 files, and fails when it is too slow. `make isolation` and `make graphics` repeat the [isolation](docs/research/isolation.md) and [graphics](docs/research/graphics.md) tests.
 

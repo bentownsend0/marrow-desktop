@@ -1,4 +1,4 @@
-/// Files shows a folder as a list or as icons, and previews texts and pictures. It never runs a file.
+/// Files shows a folder as a list or as icons, previews texts and pictures, and changes what is in folders. It never runs a file.
 /// `files [dark] [bin | PATH]` starts it, with the Bin or that folder open.
 namespace files
 
@@ -21,6 +21,18 @@ pub enum Msg {
     Home
     Shape { at: u64 }
     Hidden
+    NewFolder
+    Rename
+    /// What the person types as a name.
+    Type { text: str }
+    /// The name is good.
+    Submit
+    Move
+    MoveHere
+    Bin
+    PutBack
+    /// Away with the strip, or else with the move.
+    Cancel
     /// `tend` has done what was asked. With `focus` the keyboard goes to what is new.
     Came { focus: bool }
 }
@@ -42,6 +54,23 @@ pub enum Wish {
     /// The entry itself: which row it is in can change before `tend` gets to it.
     Open { entry: folders.Entry }
     Shut
+    /// Gives `old` a new name, or makes a folder if that is empty.
+    Name { old: Vec<u8>, new: str }
+    /// Puts what is on its way in the folder on show.
+    Drop
+    Bin { name: Vec<u8> }
+    /// `to` is the path that the person saw.
+    PutBack { name: Vec<u8>, to: Vec<u8> }
+}
+
+/// What stands between the header and the files.
+@derive(Eq)
+pub enum Strip {
+    Nothing
+    /// Asks for a name: a new one for `old`, or one for a new folder if that is empty. `typed` says that the person wrote `text`.
+    Name { old: Vec<u8>, text: str, typed: bool, error: str }
+    /// Says why a change did not happen.
+    Trouble { why: str }
 }
 
 pub enum Inside {
@@ -58,6 +87,8 @@ pub struct State {
     places: Vec<Place>
     path: Vec<u8> = []
     entries: Vec<folders.Entry> = []
+    /// In the Bin, the path that each of `entries` came from, or nothing if that is not known. Otherwise empty.
+    origins: Vec<Vec<u8>> = []
     /// There is more in the folder than `entries`.
     more: bool = false
     /// The entries on show, by their place in `entries`.
@@ -70,6 +101,9 @@ pub struct State {
     preview: Option<Preview> = .None
     back: Vec<Was> = []
     wish: Wish = .Nothing
+    strip: Strip = .Nothing
+    /// The path of what is on its way to another folder, or nothing.
+    carry: Vec<u8> = []
     /// When the folder last changed, as `entries` knows it.
     changed: Option<std.time.Timestamp> = .None
     next_look: u64 = 0
@@ -81,6 +115,27 @@ pub fn look(s: State) -> marrow_ui.Look { if s.dark { marrow_ui.DARK } else { ma
 
 /// The Bin is always the last place.
 priv fn bin(s: State) -> Vec<u8> { s.places[s.places.len() - 1].path.clone() }
+
+/// The folder with the Bin and its notes.
+priv fn trash(s: State) -> Vec<u8> { folders.parent(bin(s)) }
+
+/// Whether `path` is `folder` or somewhere in it.
+priv fn within(path: [u8], folder: [u8]) -> bool { path == folder || path.starts_with(folders.join(folder, []).view_of()) }
+
+priv fn naming(s: State) -> bool { s.strip is .Name { .. } }
+
+/// Whether something new can come into the folder on show. In the Bin it could not be told where that came from, and a note
+/// with another name would lose its file.
+priv fn takes(s: State) -> bool { s.problem == "" && !within(s.path, trash(s)) }
+
+/// Whether what is in the folder on show can go to another one. The notes stay.
+priv fn gives(s: State) -> bool { takes(s) || within(s.path, bin(s)) }
+
+/// Whether what is on its way can come here.
+priv fn can_drop(s: State) -> bool { s.carry.len() > 0 && takes(s) && folders.parent(s.carry) != s.path }
+
+/// `name` as people read it in a sentence. A line of a menu has room for 40 letters, and what it does with the file must not be cut off.
+priv fn quoted(name: [u8], most: u64 = 20) -> str { "“${marrow_ui.words(std.text.from_utf8_lossy(name), most)}”" }
 
 /// The name of a folder: what the sidebar calls it, or else its own.
 priv fn called(s: State, path: [u8]) -> str {
@@ -105,7 +160,17 @@ priv fn subject(s: State) -> Vec<u8> {
     if current(s) is .Some(e) { folders.join(s.path, e.name) } else { [] }
 }
 
+/// All that the menus can work on: the folder, the current file and what is on its way.
+priv fn about(s: State) -> str { "${exact(s.path)}\0${exact(subject(s))}\0${exact(s.carry)}" }
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    // A change that is asked for comes first. What the person does before it is done could be meant for what is on show after it.
+    let busy = match s.wish {
+        .Name { .. } | .Drop | .Bin { .. } | .PutBack { .. } => true
+        _ => false
+    }
+    if busy && !(msg is .Came { .. }) { return (look(s), move cmds) }
+    let name = if s.preview is .None && current(s) is .Some(e) { e.name.clone() } else { [] }
     match msg {
         // The sidebar says the same place again while the pointer is held down on it.
         .Place { at } => if s.preview is .Some(_) || s.places[at].path != s.path { go(mut s, s.places[at].path.clone(), [], false) }
@@ -135,9 +200,61 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
             fill(mut s, was)
             s.spot.find = true
         }
+        .NewFolder => if s.preview is .None && takes(s) {
+            put_strip(mut s, .Name { old: [], text: "", typed: false, error: "" })
+            cmds.focus(first(s))
+        }
+        .Rename => if name.len() > 0 && takes(s) {
+            let text = plain(name)
+            put_strip(mut s, .Name { old: move name, text, typed: false, error: "" })
+            cmds.focus(first(s))
+        }
+        .Type { text } => if s.strip is .Name { old, .. } { s.strip = .Name { old: old.clone(), text, typed: true, error: "" } }
+        .Submit => if s.strip is .Name { old, text, typed, .. } && text.trim() != "" {
+            // A name can hold what cannot be shown. That is lost only when the person writes one.
+            if old.len() > 0 && (!typed || std.bytes.of_str(text) == old) {
+                s.strip = .Nothing
+                cmds.focus(first(s))
+            } else {
+                let error = refuse(s, text)
+                if error == "" { s.wish = .Name { old: old.clone(), new: text.clone() } } else { put_strip(mut s, .Name { old: old.clone(), text: text.clone(), typed, error }) }
+            }
+        }
+        .Move => if name.len() > 0 && gives(s) {
+            s.carry = folders.join(s.path, name)
+            put_strip(mut s, .Nothing)
+        }
+        .MoveHere => if s.preview is .None && can_drop(s) { s.wish = .Drop }
+        .Bin => if name.len() > 0 && takes(s) { s.wish = .Bin { name: move name } }
+        .PutBack => if name.len() > 0 && s.path == bin(s) {
+            let to = s.origins[s.rows[std.num.min(s.spot.at, s.rows.len() - 1)]].clone()
+            s.wish = .PutBack { name: move name, to }
+        }
+        .Cancel => {
+            if s.strip is .Nothing { s.carry = [] } else { s.strip = .Nothing }
+            cmds.focus(first(s))
+        }
         .Came { focus } => if focus { cmds.focus(first(s)) }
     }
     (look(s), move cmds)
+}
+
+/// Changes what the strip shows. That takes room from the files, so the current one comes into view again.
+priv fn put_strip(mut s: State, move strip: Strip) {
+    s.strip = move strip
+    s.spot.find = true
+}
+
+/// The name in the field at first.
+priv fn plain(name: [u8]) -> str { marrow_ui.words(std.text.from_utf8_lossy(name), 255) }
+
+/// What is wrong with a name, or "".
+priv fn refuse(s: State, name: str) -> str {
+    if name.contains("/") { return "A name cannot have “/” in it." }
+    if name == "." || name == ".." { return "This name is not possible." }
+    if name.len > 255 { return "This name is too long." }
+    if name.starts_with(".") && !s.hidden { return "This name would be hidden. Show hidden files first." }
+    ""
 }
 
 /// Asks for the entry in this row.
@@ -151,13 +268,14 @@ priv fn go(mut s: State, move path: Vec<u8>, move name: Vec<u8>, focus: bool) {
     s.wish = .Go { to: Was { path: move path, name: move name }, keep: true, focus }
 }
 
-/// Puts the entries on show, with the one called `was.name` as the current one.
+/// Puts the entries on show, with the one called `was.name` as the current one. The Bin shows them all, or a hidden file
+/// would seem lost in it.
 priv fn fill(mut s: State, was: Was) {
     let at = s.spot.at
     s.rows = []
     for i in 0..s.entries.len() {
         let e = s.entries[i]
-        if e.hidden() && !s.hidden { continue }
+        if e.hidden() && !s.hidden && s.path != bin(s) { continue }
         if e.name == was.name { at = s.rows.len() }
         s.rows.push(i)
     }
@@ -169,9 +287,16 @@ priv fn fill(mut s: State, was: Was) {
 priv fn first(s: State) -> ui.Id {
     let body = ui.key("window").child("body")
     let main = body.child("main").child("content")
+    let strip = body.child("main").child("strip")
     if s.preview is .Some(p) {
         if p.inside is .Text { .. } { return main.child("text").child("action") }
-    } else if s.rows.len() > 0 { return main.child("rows").child("action") }
+    } else if naming(s) {
+        return strip.child("name").child("box").child("text")
+    } else if s.strip is .Trouble { .. } {
+        return strip.child("ok")
+    } else if s.rows.len() > 0 {
+        return main.child("rows").child("action")
+    } else if can_drop(s) { return strip.child("here") }
     // A button that is off does not take the keyboard.
     if can_go_back(s) { body.child("main").child("header").child("back").child("action") } else { body.child("side").child("places").child("action") }
 }
@@ -183,10 +308,35 @@ pub fn menus(s: State) -> ui.Menu<Msg> {
             m.item("Close Preview", .Back)
             m.key(ui.keys(.Escape, ui.Mods {}))
         } else {
-            let name = if current(s) is .Some(e) { " “${marrow_ui.words(e.text(), 40)}”" } else { "" }
-            m.item("Open${name}", .Open)
+            // In the field for a name, the keys for these change the text.
+            let free = !naming(s)
+            let in_bin = within(s.path, trash(s))
+            let there = current(s) is .Some(_)
+            let name = if current(s) is .Some(e) { quoted(e.name) } else { "" }
+            // Without a file, the lines that need one say only what they do.
+            let on_it = if there { " ${name}" } else { "" }
+            m.item("New Folder…", .NewFolder)
+            m.key(ui.cmd_shift("n"))
+            m.enabled(free && takes(s))
+            m.item("Open${on_it}", .Open)
             m.key(ui.cmd("o"))
-            m.enabled(name != "")
+            m.enabled(there)
+            m.line()
+            m.item("Rename${on_it}…", .Rename)
+            m.key(ui.keys(.F { n: 2u8 }, ui.Mods {}))
+            m.enabled(free && there && !in_bin)
+            m.item("Move${on_it}…", .Move)
+            m.key(ui.cmd("x"))
+            m.enabled(free && there && gives(s))
+            if s.carry.len() > 0 {
+                m.item("Move ${quoted(folders.leaf(s.carry))} Here", .MoveHere)
+                m.key(ui.cmd("v"))
+                m.enabled(free && can_drop(s))
+            }
+            m.line()
+            if s.path == bin(s) { m.item("Put${on_it} Back", .PutBack) } else { m.item("Move${on_it} to the Bin", .Bin) }
+            m.key(ui.keys(.Backspace, ui.Mods { cmd: true }))
+            m.enabled(free && there && (!in_bin || s.path == bin(s)))
         }
     }
     m.menu("Go") { mut m =>
@@ -210,7 +360,8 @@ pub fn menus(s: State) -> ui.Menu<Msg> {
         m.line()
         m.item("Show Hidden Files", .Hidden)
         m.key(ui.cmd("h"))
-        m.checked(s.hidden)
+        m.checked(s.hidden || s.path == bin(s))
+        m.enabled(s.path != bin(s))
     }
     m
 }
@@ -230,7 +381,17 @@ priv fn exact(path: [u8]) -> str {
 priv fn room(s: State) -> ui.Size {
     let head = if s.preview is .None && s.shape == .List { COLUMNS } else { 0.0 }
     // One point each is for the line under the title bar and the one beside the sidebar.
-    ui.Size { w: std.f32.max(s.size.w - SIDE - 1.0 - GAP, 40.0), h: std.f32.max(s.size.h - 1.0 - HEADER - head - GAP, 40.0) }
+    ui.Size { w: std.f32.max(s.size.w - SIDE - 1.0 - GAP, 40.0), h: std.f32.max(s.size.h - 1.0 - HEADER - head - strip_h(s) - GAP, 40.0) }
+}
+
+/// The height of the strip, or 0 without one.
+priv fn strip_h(s: State) -> f32 {
+    if s.preview is .Some(_) { return 0.0 }
+    match s.strip {
+        .Name { error, .. } => if error == "" { 104.0 } else { 122.0 }
+        .Trouble { .. } => 52.0
+        .Nothing => if s.carry.len() > 0 { 52.0 } else { 0.0 }
+    }
 }
 
 pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
@@ -253,12 +414,45 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line()) }) })
         v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             header(mut v, s, l)
+            if strip_h(s) > 0.0 { strip(mut v, s, l) }
             let pad = ui.Insets { left: GAP, right: 0.0, top: 0.0, bottom: GAP }
             v.col("content", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
                 if s.preview is .Some(p) { inside(mut v, s, l, p) } else { folder(mut v, s, l) }
             }
         }
     }
+    if strip_h(s) > 0.0 { v.key(.Escape, ui.Mods {}, .Cancel) }
+}
+
+/// Asks for a name, says what went wrong, or shows what is on its way.
+priv fn strip(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    let pad = ui.Insets { left: GAP, right: GAP, top: 0.0, bottom: GAP }
+    let size = ui.Box { w: .Fill, h: .Fixed { pt: strip_h(s) }, gap: GAP, align: .Center, pad }
+    match s.strip {
+        .Name { old, text, error } => v.col("strip", size) { mut v =>
+            let label = if old.len() == 0 { "Name of the new folder" } else { "New name for ${quoted(old, 30)}" }
+            marrow_ui.field(mut v, l, "name", label, text, error, { move text => .Type { text } }, .Some(.Submit))
+            v.row("do", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: .End }) { mut v =>
+                marrow_ui.button(mut v, l, "cancel", "Cancel", marrow_ui.Button {}, .Cancel)
+                marrow_ui.button(mut v, l, "good", if old.len() == 0 { "Create" } else { "Rename" }, marrow_ui.Button { kind: .Primary, off: text.trim() == "" }, .Submit)
+            }
+        }
+        .Trouble { why } => v.row("strip", size) { mut v =>
+            v.text_box("why", why, .Fill, .Hug, words_style(mut v, l))
+            marrow_ui.button(mut v, l, "ok", "OK", marrow_ui.Button {}, .Cancel)
+            // The keyboard comes here, so the button says it too.
+            v.describe(0u8, why)
+        }
+        .Nothing => v.row("strip", size) { mut v =>
+            v.text_box("what", "Choose where to move ${quoted(folders.leaf(s.carry))}.", .Fill, .Hug, words_style(mut v, l))
+            marrow_ui.button(mut v, l, "cancel", "Cancel", marrow_ui.Button {}, .Cancel)
+            marrow_ui.button(mut v, l, "here", "Move Here", marrow_ui.Button { kind: .Primary, off: !can_drop(s) }, .MoveHere)
+        }
+    }
+}
+
+priv fn words_style(mut v: ui.View<Msg>, l: marrow_ui.Look) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(marrow_ui.TEXT_SMALL, ui.FACE_REGULAR), color: .Some(marrow_ui.solid(l.ink)) })
 }
 
 priv fn sidebar(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
@@ -269,7 +463,7 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
         let p = s.places[i]
         rows.push(marrow_ui.Row { label: p.label.clone() })
         // The place that the folder is in, however deep.
-        if p.path.len() > most && (s.path == p.path || s.path.view_of().starts_with(folders.join(p.path, []).view_of())) {
+        if p.path.len() > most && within(s.path, p.path) {
             at = i
             most = p.path.len()
         }
@@ -307,20 +501,30 @@ priv fn folder(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
         v.row("columns", ui.Box { w: .Fill, h: .Fixed { pt: COLUMNS }, align: .Center, pad: ui.Insets { left: GAP, right: 12.0 + GAP, top: 0.0, bottom: 0.0 } }) { mut v =>
             marrow_ui.small(mut v, l, "name", "Name")
             v.space()
-            marrow_ui.small(mut v, l, "size", "Size")
+            if s.path != bin(s) { marrow_ui.small(mut v, l, "size", "Size") }
         }
     }
-    marrow_ui.many(mut v, l, "rows", "Files", s.shape, s.rows.len(), room(s), s.spot, { i => row(s.entries[s.rows[i]]) }, { does => .Rows { does } })
+    marrow_ui.many(mut v, l, "rows", "Files", s.shape, s.rows.len(), room(s), s.spot, { i => row(s, s.rows[i]) }, { does => .Rows { does } })
 }
 
-priv fn row(e: folders.Entry) -> marrow_ui.Row {
-    let end = match e.kind {
+priv fn row(s: State, i: u64) -> marrow_ui.Row {
+    let e = s.entries[i]
+    let end = if i < s.origins.len() { from_text(s, s.origins[i]) } else { match e.kind {
         .Folder => ""
         .File => size_text(e.size)
         .Link => "Link"
         .Other => "Device"
-    }
+    } }
     marrow_ui.Row { label: e.text(), end, icon: .Some(if e.kind == .Folder { .Folder } else { .File }) }
+}
+
+/// Where something in the Bin came from, for the end of its row.
+priv fn from_text(s: State, path: [u8]) -> str {
+    if path.len() == 0 { return "place not known" }
+    let from = folders.parent(path)
+    let home = folders.join(s.places[0].path, [])
+    if from == s.places[0].path { return "from Home" }
+    "from ${marrow_ui.words(std.text.from_utf8_lossy(if from.view_of().starts_with(home) { from[home.len()..] } else { from[0..] }), 255)}"
 }
 
 priv fn inside(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look, p: Preview) {
@@ -370,9 +574,9 @@ pub fn size_text(n: u64) -> str {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+    provide { std.sys.Host, std.os.Libc, folders.Rename, ui.WindowHost, ui.WaylandHost } {
         let args = std.os.args()
-        let s = State { places: places(std.sys.home_dir() ?? "/") }
+        let s = State { places: places(std.bytes.of_str(std.sys.home_dir() ?? "/"), std.bytes.of_str(std.sys.Env.var("XDG_DATA_HOME") ?? "")) }
         let to = s.places[0].path.clone()
         for a in args {
             if a == "dark" { s.dark = true } else if a == "bin" { to = bin(s) } else { to = std.bytes.of_str(a) }
@@ -387,11 +591,9 @@ pub fn main() -> u8 {
         let l = look(s)
         // Private to agents until Files can say every path on show (docs/tickets/020-add-grants-and-file-actions.md).
         let shows = marrow_ui.Shows { title: "Files", paths: .None }
-        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { s => exact(subject(s)) }, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s =>
-            if came is .Some(m) {
-                came = .None
-                return .Some(m)
-            }
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, about, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s =>
+            let first = std.mem.replace(mut came, .None)
+            if move first is .Some(m) { return .Some(m) }
             tend(mut sh, mut s)
         }
     }

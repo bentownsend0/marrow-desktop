@@ -21,6 +21,7 @@ One line per term. Use these names in code, tickets, specs and interface text.
 | Timeline | The steps of one task, which the person can drag through to see the folder as it was. | history, scrubber |
 | Snapshot | A read-only copy of a folder at one moment, used by the timeline and to put files back. | backup, checkpoint |
 | Volume | A folder with storage of its own, so that Marrow can take a snapshot of it. Every folder with direct access is one. | subvolume, partition, disk |
+| Bin | The folder that holds what the person removed, until they put it back. | trash, recycle bin, wastebasket |
 | Kept version | The copy of a file from before an agent changed it through Marrow. | backup, revision |
 | Mark | The sign on a file that an agent wrote or could have written. Files previews a marked file and never runs it. | tag, quarantine, taint |
 | Person | The human using the computer. Interface text says "you". | user, operator, human |
