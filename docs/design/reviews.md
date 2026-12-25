@@ -3,7 +3,53 @@
 Date: 2026-12-23  
 Subject: [mockups/index.html](mockups/index.html), light and dark
 
-These reviews cover drawings of the desktop, not the desktop itself. Each interface ticket gets its own reviews on the running system.
+The first reviews cover drawings of the desktop, not the desktop itself. Each interface ticket gets its own on the running system.
+
+## Files
+
+Date: 2026-12-24  
+Subject: `apps/files` on the running desktop at 1280x800, light and dark, as a list and as icons, with real keys, pointer and wheel
+
+### Design critique
+
+The window is quiet: names in the strongest ink, sizes and the count in the second level, and one row that stands out. The eye goes to the current row, then to the folder's name.
+
+| Finding | Severity | Result |
+| --- | --- | --- |
+| Arrow keys and Enter did nothing until the first click | Critical | Fixed. The keyboard is in the list from the start |
+| After a resize the list kept its old size, and left part of the window empty | Critical | Fixed, with a test over three sizes |
+| The start of a long text looked like the whole file | Moderate | Fixed. The header says "the start of 1.2 MB" |
+| The first letter of each line in a text stood under the focus ring | Moderate | Fixed. Texts have a margin |
+| Texts broke in the middle of a word | Moderate | Fixed. A line breaks after a space, unless one word is longer than the line |
+| In dark, the title bar stays light. The compositor draws it, so this is so for every app | Moderate | Left to ticket [009](../tickets/009-build-settings.md), which sets the look of the whole desktop |
+| Icons give no hint of what kind of file it is | Minor | Kept. The name says so, and nothing opens these files yet |
+| A large picture holds the window still for some hundred milliseconds | Minor | Kept, and noted in the code |
+
+What works well: Back and Enclosing Folder return to the same row at the same height, a name that is too long keeps its ending, and each folder or file that does not open says why in a sentence.
+
+### Accessibility review
+
+Standard: WCAG 2.1 AA. **Found:** 2, both fixed: the keyboard was nowhere when the window opened (2.4.3), and a picture had no name, because Blood leaves pictures out of the screen tree (1.1.1).
+
+| Check | Light | Dark | Needed |
+| --- | --- | --- | --- |
+| Name on the current row | 13.8:1 | 10.1:1 | 4.5:1 |
+| Size on the current row, the lowest text pair | 5.5:1 | 5.5:1 | 4.5:1 |
+| Focus ring on the window, the sidebar and the current row | 5.2:1 or better | 5.9:1 or better | 3:1 |
+| Scroll bar | 3.5:1 | 5.9:1 | 3:1 |
+
+| Check | Result |
+| --- | --- |
+| Tab through everything | Sidebar, Back, view and files, each with a name and a visible ring |
+| In the list | Arrows, Page Up, Page Down, Home and End move, and the current row stays in view. Enter or Space opens |
+| Leaving a preview | Escape, Back or Enclosing Folder. The keyboard returns to the same file |
+| What each part says about itself | "Files, button, Budget.csv, 8 bytes, 2 of 16". The whole name is there when the icon view shortens it |
+| The current row and place | Marked with a bar or an outline as well as a colour |
+| Hidden characters in a name | Taken out, so a name cannot be read backwards to look like another |
+| Target size | Rows are 26 px high and tiles 84 px |
+| Smallest window, 480x300 | Nothing is cut off that cannot be scrolled to |
+
+Contrast was worked out from the colours in the code. Blood does not connect to screen readers on Linux yet, so nobody hears these names ([ticket 037](../tickets/037-connect-screen-readers.md)). **Not tested:** larger text sizes and simulated colour blindness.
 
 ## The combined design
 

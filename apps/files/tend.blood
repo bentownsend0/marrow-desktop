@@ -1,0 +1,165 @@
+/// The part of Files that needs the system: it reads folders and files. It never starts a program.
+namespace files
+
+/// So many entries of a folder are shown at most.
+priv const MOST: u64 = 50000
+/// So much of a text is shown, and a picture can be so large.
+priv const TEXT: u64 = 65536
+priv const PICTURE: u64 = 16777216
+/// A larger picture is made smaller, to this many points on its longer side.
+priv const SHARP: u32 = 1600u32
+
+/// The folders in the sidebar. Those that are not there are left out, except the Bin.
+pub fn places(home: str) -> Vec<Place> needs { std.os.Libc } {
+    let own = real(std.bytes.of_str(home))
+    let out = [Place { label: "Home", path: own.clone() }]
+    for name in ["Documents", "Downloads", "Pictures"] {
+        let path = folders.join(own, std.bytes.of_str(name))
+        let there = (try folders.follow(path)) is .Ok(p) && p.kind == .Folder
+        if there { out.push(Place { label: name.clone(), path: real(path) }) }
+    }
+    out.push(Place { label: "Computer", path: ['/'] })
+    out.push(Place { label: "Bin", path: folders.join(own, std.bytes.of_str(".local/share/Trash/files")) })
+    out
+}
+
+/// `path` without links in it, if it is there.
+priv fn real(path: [u8]) -> Vec<u8> needs { std.os.Libc } { if (try folders.follow(path)) is .Ok(p) { p.path.clone() } else { path.to_vec() } }
+
+/// Does what the person asked for, or looks once a second whether the folder or the file on show has changed.
+/// shortcut: a volume that stops answering stops the window. A thread would end that, once Marrow has network volumes.
+pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, std.sys.Clock, ui.WindowHost } {
+    let wish = std.mem.replace(mut s.wish, .Nothing)
+    match move wish {
+        .Nothing => {
+            let now = std.sys.Clock.now()
+            if now < s.next_look { return .None }
+            s.next_look = now + 1000000000
+            if s.preview is .Some(p) {
+                let lost = why(std.os.ENOENT, "file")
+                if p.inside is .Nothing { why: now } && now == lost || !gone(p.path) { return .None }
+                let path = p.path.clone()
+                shut(mut sh, mut s)
+                s.preview = .Some(Preview { path, size: 0, inside: .Nothing { why: lost } })
+                return .Some(.Came { focus: true })
+            }
+            if changed(s.path) == s.changed { return .None }
+            let was = here(s)
+            read(mut s)
+            fill(mut s, was)
+            .Some(.Came { focus: false })
+        }
+        .Go { to, keep, focus } => {
+            shut(mut sh, mut s)
+            arrive(mut s, to, keep)
+            .Some(.Came { focus })
+        }
+        .Shut => {
+            shut(mut sh, mut s)
+            .Some(.Came { focus: true })
+        }
+        .Open { entry: e } => {
+            let path = folders.join(s.path, e.name)
+            let found = try folders.follow(path)
+            let p = match found {
+                .Ok(p) => p.clone()
+                .Err(std.os.Errno { code }) => {
+                    s.preview = .Some(Preview { path, size: 0, inside: .Nothing { why: if e.kind == .Link { "This link leads nowhere." } else { why(code, "file") } } })
+                    return .Some(.Came { focus: true })
+                }
+            }
+            if p.kind == .Folder { arrive(mut s, Was { path: p.path.clone() }, true) } else { s.preview = .Some(preview(mut sh, p)) }
+            .Some(.Came { focus: true })
+        }
+    }
+}
+
+/// Opens the folder `to.path`.
+priv fn arrive(mut s: State, to: Was, keep: bool) needs { std.os.Libc, std.sys.Clock } {
+    if keep { s.back.push(here(s)) }
+    s.path = real(to.path)
+    read(mut s)
+    s.spot = marrow_ui.Spot {}
+    fill(mut s, to)
+    // After Up nothing says how far down the view was.
+    if to.top == 0.0 { s.spot.find = true }
+}
+
+/// Reads the folder at `s.path`.
+priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock } {
+    // Before the reading, so that what changes meanwhile is seen the next time.
+    s.changed = changed(s.path)
+    // The system stamps folders only every few milliseconds, so a file that comes now can leave the stamp as it is. Then read once more.
+    if s.changed is .Some(at) && std.sys.Clock.wall().ns - at.ns < 20000000 { s.changed = .Some(std.time.Timestamp { ns: 0 }) }
+    s.entries = []
+    s.more = false
+    s.problem = ""
+    try {
+        let f = folders.open(s.path)?
+        defer f.close()
+        let all = f.list(MOST)?
+        s.more = all.more
+        s.entries = all.entries.clone()
+    } catch {
+        // Nothing was ever put in the Bin.
+        std.os.Errno { code } => if code != std.os.ENOENT || s.path != bin(s) { s.problem = why(code, "folder") }
+    }
+}
+
+priv fn changed(path: [u8]) -> Option<std.time.Timestamp> needs { std.os.Libc } {
+    try {
+        let f = folders.open(path)?
+        defer f.close()
+        .Some(f.changed()?)
+    } catch { std.os.Errno { .. } => .None }
+}
+
+priv fn gone(path: [u8]) -> bool needs { std.os.Libc } { (try folders.follow(path)) is .Err(std.os.Errno { code }) && (code == std.os.ENOENT || code == std.os.ENOTDIR) }
+
+priv fn why(code: i32, what: str) -> str {
+    if code == std.os.EACCES || code == std.os.EPERM { "You are not allowed to open this ${what}." } else if code == std.os.ENOENT { "This ${what} is no longer there." } else { "This ${what} cannot be opened." }
+}
+
+/// Takes the preview away, with its picture.
+priv fn shut(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
+    if s.preview is .Some(p) && p.inside is .Picture { id, .. } { sh.release_image(id) }
+    s.preview = .None
+}
+
+priv fn preview(mut sh: ui.Window, p: folders.Place) -> Preview needs { std.os.Libc, ui.WindowHost } {
+    if p.kind != .File { return Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: "This is not a file. It can be a device, or something that two programs talk through." } } }
+    let picture = is_picture(p.path)
+    try {
+        let f = folders.open(folders.parent(p.path))?
+        defer f.close()
+        let c = f.read(folders.leaf(p.path), if picture { PICTURE } else { TEXT })?
+        let inside = if picture { look_at(mut sh, c) } else if c.bytes.len() == 0 { Inside.Nothing { why: "This file is empty" } } else if c.bytes.contains(0u8) {
+            Inside.Nothing { why: "No app opens this kind of file yet." }
+        } else { Inside.Text { raw: std.text.from_utf8_lossy(c.bytes), lines: [], across: 0 } }
+        Preview { path: p.path.clone(), size: c.size, inside }
+    } catch { std.os.Errno { code } => Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: why(code, "file") } } }
+}
+
+priv fn is_picture(path: [u8]) -> bool {
+    let name = std.text.lower(std.text.from_utf8_lossy(path))
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".qoi", ".ppm"] { if name.ends_with(end) { return true } }
+    false
+}
+
+/// shortcut: the window stands still while a large picture is read, for some hundred milliseconds. A thread would end that.
+priv fn look_at(mut sh: ui.Window, c: folders.Contents) -> Inside needs { ui.WindowHost } {
+    if c.size > PICTURE { return .Nothing { why: "This picture is too large to show." } }
+    try {
+        let img = image.decode(c.bytes, image.Caps.default())?
+        let long = std.num.max(img.w, img.h)
+        if long > SHARP {
+            let w = std.num.max(img.w.to_u64() * SHARP.to_u64() / long.to_u64(), 1).to_u32()
+            let h = std.num.max(img.h.to_u64() * SHARP.to_u64() / long.to_u64(), 1).to_u32()
+            img = image.resample(img, w, h, .Box)?
+        }
+        .Picture { id: sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64()), size: ui.Size { w: img.w.to_f32(), h: img.h.to_f32() } }
+    } catch {
+        image.Error.PixelLimit { .. } => .Nothing { why: "This picture is too large to show." }
+        image.Error.Malformed | image.Error.Unsupported => .Nothing { why: "This picture cannot be shown." }
+    }
+}

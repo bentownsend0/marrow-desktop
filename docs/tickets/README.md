@@ -12,15 +12,15 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [004: Add design tokens and shared controls](completed/004-add-design-tokens-and-shared-controls.md) | finished |
 | [005: Build the menu bar](completed/005-build-the-menu-bar.md) | finished |
 | [006: Build the Dock and wallpaper](completed/006-build-the-dock-and-wallpaper.md) | finished |
-| [007: Build the Files browser](007-build-the-files-browser.md) | 024 |
-| [008: Build Terminal](008-build-terminal.md) | 012, 024 |
+| [007: Build the Files browser](completed/007-build-the-files-browser.md) | finished |
+| [008: Build Terminal](008-build-terminal.md) | 004 |
 | [009: Build Settings](009-build-settings.md) | 024 |
 | [010: Start the control service](completed/010-start-the-control-service.md) | finished |
 | [011: Add actions for the built-in apps](011-add-actions-for-the-built-in-apps.md) | 008, 022, 025 |
 | [012: Isolate agent accounts](completed/012-isolate-agent-accounts.md) | finished |
 | [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
-| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033 |
+| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033, 036 |
 | [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
 | [017: Test malformed input to the control service](completed/017-test-malformed-input-to-the-control-service.md) | finished |
 | [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
@@ -41,6 +41,8 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [033: Limit each agent](completed/033-limit-each-agent.md) | finished |
 | [034: Open the desktop on the Mac](completed/034-open-the-desktop-on-the-mac.md) | finished |
 | [035: Make Marrow easy to install](035-make-marrow-easy-to-install.md) | 007, 008 |
+| [036: Add agents' tabs to Terminal](036-add-agents-tabs-to-terminal.md) | 008, 012, 024 |
+| [037: Connect screen readers](037-connect-screen-readers.md) | 007 |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 

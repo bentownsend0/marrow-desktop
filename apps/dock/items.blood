@@ -4,7 +4,7 @@ namespace dock
 /// One item: a built-in app, or another app that runs.
 @derive(Eq)
 pub struct App {
-    /// What the app's windows say they are, or "" for the Bin, which has no window of its own.
+    /// What the app's windows say they are.
     id: str
     name: str
     art: marrow_ui.Art
@@ -18,7 +18,7 @@ pub struct App {
     agent: bool = false
 }
 
-/// Blood gives each window this and the file of its program (vm/blood.patch).
+/// Blood gives each window this and the file of its program (vm/blood.patch). `start` adds an argument after that, so the Bin is not Files.
 priv const OURS: str = "marrow."
 /// Such a window has this after it when an agent opened it (docs/adr/0011).
 priv const FOR_AGENT: str = ".agent"
@@ -30,7 +30,7 @@ priv fn fixed() -> Vec<App> {
         App { id: "marrow.terminal", name: "Terminal", art: .Terminal, program: "terminal" }
         App { id: "marrow.settings", name: "Settings", art: .Settings, program: "settings" }
         App { id: "marrow.activity", name: "Activity", art: .Activity, program: "activity", apart: true }
-        App { id: "", name: "Bin", art: .Bin, program: "files", arg: "bin", apart: true }
+        App { id: "marrow.files.bin", name: "Bin", art: .Bin, program: "files", arg: "bin", apart: true }
     ]
 }
 
@@ -60,7 +60,7 @@ pub fn items(fixed: [App], windows: Windows, most: u64) -> Vec<App> {
             let own = own_of(o.app)
             if !o.known || (own != "") != agents || fixed.len() + others.len() >= most { continue }
             let there = false
-            for a in fixed { if a.id == o.app && a.id != "" { there = true } }
+            for a in fixed { if a.id == o.app { there = true } }
             for a in others { if a.id == o.app { there = true } }
             if there { continue }
             let name = if agents { "${name_of(own)} for agents" } else { name_of(o.app) }
@@ -92,7 +92,7 @@ priv fn own_of(id: str) -> str {
 }
 
 priv fn running(w: Windows, id: str) -> bool {
-    for o in w.open { if o.known && id != "" && o.app == id { return true } }
+    for o in w.open { if o.known && o.app == id { return true } }
     false
 }
 
@@ -115,7 +115,7 @@ pub enum Does { Nothing, Bring { id: u32 }, Start { program: str, arg: str } }
 /// with the window that was in front last. When it is in front already, its next window comes.
 pub fn press(a: App, w: Windows, front: u32) -> Does {
     let own: Vec<Open> = []
-    for o in w.open { if o.known && a.arg == "" && o.app == a.id { own.push(o.clone()) } }
+    for o in w.open { if o.known && o.app == a.id { own.push(o.clone()) } }
     if own.len() == 0 { return if a.program == "" { .Nothing } else { .Start { program: a.program.clone(), arg: a.arg.clone() } } }
     let last: u64 = 0
     for i in 0..own.len() {
@@ -129,7 +129,9 @@ pub fn press(a: App, w: Windows, front: u32) -> Does {
 pub fn start(folder: str, program: str, arg: str) needs { std.sys.Process, std.sys.Stdio } {
     let cmd = std.sys.command("/usr/bin/systemd-run")
     let unit = if arg == "" { "marrow-${program}" } else { "marrow-${program}-${arg}" }
-    for a in ["--user", "--quiet", "--collect", "--unit=${unit}", "${folder}${program}"] { std.sys.arg(mut cmd, a) }
+    for a in ["--user", "--quiet", "--collect", "--unit=${unit}"] { std.sys.arg(mut cmd, a) }
+    if arg != "" { std.sys.arg(mut cmd, "--setenv=MARROW_PART=${arg}") }
+    std.sys.arg(mut cmd, "${folder}${program}")
     if arg != "" { std.sys.arg(mut cmd, arg) }
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit

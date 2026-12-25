@@ -10,6 +10,9 @@ Agents work on granted folders through the control service, so this is where the
 
 ## Do
 
+- Finish the library `pkg/folders` for agents first. It can cross into another volume today, and it reports the path it was asked for and not that of the file it read. Return the path of the very file or folder that is open.
+- Never let a slow or dead volume hold up the control service. Read folders and files outside its loop, with a time limit.
+- Let Files tell the control service every path it shows, also the folders in the sidebar, and leave out of an agent's sidebar what it was not granted. Only then put Files in the list of apps that an agent can open.
 - Store grants for each agent, with folders limited to what [ADR 0005](../adr/0005-agent-permissions.md) allows.
 - Offer list, read, search, create, edit, rename and move inside granted folders, using the library from tickets 007 and 023.
 - Decide by effect, as the table in ADR 0005 says. Refuse anything that needs an approval until ticket 022 is done.
@@ -32,4 +35,8 @@ Agents work on granted folders through the control service, so this is where the
 - [ ] A new file never replaces one that appears at its path in the last moment.
 - [ ] Editing, creating and moving work in a grant that contains a volume registered as made by Marrow, and in both directions between the two. The test makes and registers one itself. In a volume that is not registered they are refused.
 - [ ] A move between volumes leaves one complete file at one of the two paths when the original changes, or the control service is ended, between any two steps.
+- [ ] List, read and search do not enter a volume that Marrow did not register, also one mounted inside the grant while they run.
+- [ ] When a file is swapped while it is read, the reported path is that of the file whose text came back, or the read fails.
+- [ ] A folder on a volume that does not answer fails after its time limit, and other agents get their answers meanwhile.
+- [ ] An agent sees its own window of Files while that shows only its grants, also in the sidebar, and not while the window shows anything else. The sidebar that a person sees always has Home, which no agent is ever granted.
 - [ ] Removing a grant stops the next read.

@@ -42,6 +42,52 @@ pub fn words(text: str, most: u64) -> str {
     out
 }
 
+/// The lines of a text file, safe to show in a type with letters of equal width. A line longer than `across` letters goes on
+/// in the next one. Spaces stay, unlike in `words`, and a tab goes to the next multiple of four.
+pub fn text_lines(text: str, across: u64) -> Vec<str> {
+    let across = std.num.max(across, 2)
+    let out: Vec<str> = []
+    let line = ""
+    let n: u64 = 0
+    let marks: u64 = 0
+    // The line up to and with its last space, in bytes and in letters. 0 is no space.
+    let word: (u64, u64) = (0, 0)
+    for c in text.chars() {
+        if c == 10u32 {
+            out.push(line)
+            line = ""
+            n = 0
+            word = (0, 0)
+            continue
+        }
+        let tab = c == 9u32
+        if hidden(c) && !tab { continue }
+        let wide = if tab { 4 - n % 4 } else { std.text.char_width(c) }
+        marks = if wide == 0 { marks + 1 } else { 0 }
+        if marks > 3 { continue }
+        let space = tab || c == 32u32
+        if n + wide > across {
+            let (bytes, letters) = word
+            // A word goes to the next line whole, unless it is longer than a line.
+            if letters == 0 || space || n - letters + wide > across {
+                out.push(line)
+                line = ""
+                n = 0
+            } else {
+                out.push(line[0..bytes].clone())
+                line = line[bytes..].clone()
+                n -= letters
+            }
+            word = (0, 0)
+        }
+        line.push(if tab { " ".repeat(wide) } else { std.text.from_scalar(c) })
+        n += wide
+        if space { word = (line.len(), n) }
+    }
+    if line != "" || out.len() == 0 { out.push(line) }
+    out
+}
+
 /// Characters that show nothing. Blood has no public table of them. From Unicode 17.0,
 /// DerivedCoreProperties.txt, Default_Ignorable_Code_Point, and after those the control characters,
 /// the marks of interlinear notes and the empty braille pattern, which are not in it.

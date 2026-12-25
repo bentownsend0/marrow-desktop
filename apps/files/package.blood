@@ -1,0 +1,14 @@
+/// Files: folders and what is in them.
+Package {
+    name: "files"
+    src: "."
+    entry: "files.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "marrow_ui", allow_ffi: true }
+        Dep { name: "folders", allow_ffi: true }
+        Dep { name: "image" }
+    ]
+    // Only to pass on what `marrow_ui` and `folders` need.
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

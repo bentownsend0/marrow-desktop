@@ -1,0 +1,176 @@
+namespace folders
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// Makes an empty file, or one with `text`, with rights 0o644 before the umask.
+priv fn write(f: Folder, name: [u8], text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let file = f.dir.open_at_bytes(name, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o644)?
+    defer std.os.close_quiet(move file)
+    let _ = file.pwrite(std.bytes.of_str(text), 0)?
+}
+
+priv fn clean(path: str) needs { std.os.Libc } { let _ = try std.os.remove_all(path) }
+
+/// Runs one of the system's small programs, for what Blood has no function for.
+priv fn tool(name: str, a: str, b: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(name)
+    std.sys.arg(mut cmd, a)
+    if b != "" { std.sys.arg(mut cmd, b) }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn names(l: Listing) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for e in l.entries { out.push(e.text()) }
+    out
+}
+
+priv fn at(shown: Vec<str>, name: str) -> u64 {
+    for i in 0..shown.len() {
+        if shown[i] == name { return i }
+    }
+    999
+}
+
+/// The error that reading `name` fails with, or 0.
+priv fn code(name: str, f: Folder) -> i32 needs { std.os.Libc } {
+    try { let _ = f.read(bytes(name), 100)?; 0 } catch { std.os.Errno { code } => code }
+}
+
+test "a folder shows every name, also those that are not text, in the order people expect" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        let long = "x".repeat(255)
+        for name in ["file 10", "File 2", "file 2", "file 002", "Äpfel", "äpfel 2", ".hidden", " ", "-rf", "a\nb", "\u{202e}txt.exe", long.clone()] {
+            write(f, bytes(name), "")?
+        }
+        let broken: Vec<u8> = [0xff, 'a']
+        write(f, broken, "")?
+        std.os.mkdir_all(std.path.join(root, "folder"))?
+        let all = f.list(100)?
+        assert all.entries.len() == 14
+        assert !all.more
+        let shown = names(all)
+        assert shown.contains("�a")
+        assert shown.contains("a\nb")
+        assert shown.contains(long)
+        assert at(shown, "File 2") < at(shown, "file 10")
+        assert at(shown, "file 002") < at(shown, "file 10")
+        assert at(shown, "file 10") < at(shown, "folder")
+        assert at(shown, "Äpfel") < at(shown, "äpfel 2")
+        // The name that is not text still opens its file.
+        assert f.read(broken, 10)?.size == 0
+        let some = f.list(5)?
+        assert some.entries.len() == 5
+        assert some.more
+        assert !f.list(14)?.more
+    }
+}
+
+test "numbers in names count as numbers, however long" {
+    let less = std.Ordering.Less
+    assert order("a2", "a10") == less
+    assert order("a02b1", "a2b2") == less
+    assert order("a", "a1") == less
+    assert order("99999999999999999999999998", "99999999999999999999999999") == less
+    assert order("a007", "a7") == std.Ordering.Equal
+    assert order("", "a") == less
+}
+
+test "a file is read up to the limit, and nothing but a file is opened" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        write(f, bytes("text"), "hello")?
+        let start = f.read(bytes("text"), 3)?
+        assert start.bytes == bytes("hel")
+        assert start.size == 5
+        assert f.read(bytes("text"), 100)?.bytes == bytes("hello")
+
+        std.os.mkdir_all(std.path.join(root, "folder"))?
+        std.os.symlink("text", std.path.join(root, "link"))?
+        std.os.symlink("/", std.path.join(root, "out"))?
+        // Without a writer, opening a pipe waits for ever.
+        tool("mkfifo", std.path.join(root, "pipe"), "")?
+        let socket = std.os.unix_listen(std.path.join(root, "socket"), 1)?
+        defer std.os.close_quiet(move socket)
+        assert f.entry(bytes("pipe"))?.kind == Kind.Other
+        assert f.entry(bytes("socket"))?.kind == Kind.Other
+        assert f.entry(bytes("link"))?.kind == Kind.Link
+        assert f.entry(bytes("folder"))?.kind == Kind.Folder
+        for name in ["folder", "link", "out", "socket", "pipe"] { assert code(name, f) == std.os.EINVAL }
+        for name in ["", ".", "..", "folder/x", "/etc/passwd", "a\0b"] { assert code(name, f) == std.os.EINVAL }
+        assert code("missing", f) == std.os.ENOENT
+        // A link to a folder is not entered.
+        assert try { f.enter(bytes("out"))?.close(); false } catch { std.os.Errno { .. } => true }
+        f.enter(bytes("folder"))?.close()
+    }
+}
+
+test "devices are listed, and not opened" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let dev = open(bytes("/dev"))?
+        defer dev.close()
+        assert dev.entry(bytes("null"))?.kind == Kind.Other
+        assert code("null", dev) == std.os.EINVAL
+        assert dev.list(100000)?.entries.len() > 5
+    }
+}
+
+test "a file without rights is listed, and not read" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        write(f, bytes("closed"), "secret")?
+        tool("chmod", "0", std.path.join(root, "closed"))?
+        std.os.mkdir_all(std.path.join(root, "shut"))?
+        tool("chmod", "0", std.path.join(root, "shut"))?
+        assert f.list(10)?.entries.len() == 2
+        assert code("closed", f) == std.os.EACCES
+        // Rights to read a folder, but not to look at what is in it.
+        std.os.mkdir_all(std.path.join(root, "names/in"))?
+        tool("chmod", "444", std.path.join(root, "names"))?
+        let only = f.enter(bytes("names"))?
+        defer only.close()
+        assert only.list(10)?.entries[0].kind == Kind.Folder
+        tool("chmod", "755", std.path.join(root, "names"))?
+        // A search goes on past what is closed, and says that it left something out.
+        let s = f.search("closed", Limits {})?
+        assert s.found.len() == 1
+        assert s.more
+    }
+}
+
+test "search looks into folders, not into links or what is hidden, and stops at its limits" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        std.os.mkdir_all(std.path.join(root, "one/two/three"))?
+        std.os.mkdir_all(std.path.join(root, ".git"))?
+        std.os.symlink(root, std.path.join(root, "one/round"))?
+        for name in ["Notes.txt", "one/two/three/my notes", ".git/notes", "one/other"] {
+            std.os.close_quiet(move std.os.open(std.path.join(root, name), std.os.O_WRONLY | std.os.O_CREAT, 0o644)?)
+        }
+        let f = open(bytes(root))?
+        defer f.close()
+        let s = f.search("NOTES", Limits {})?
+        assert s.found.len() == 2
+        assert !s.more
+        assert s.found[0].entry.text() == "Notes.txt"
+        assert s.found[1].path.len() == 4
+        assert s.found[1].path[0] == bytes("one")
+        assert f.search("notes", Limits { found: 1 })?.more
+        assert f.search("notes", Limits { seen: 2 })?.more
+        let near = f.search("notes", Limits { deep: 1 })?
+        assert near.found.len() == 1
+        assert near.more
+        assert f.search("round", Limits {})?.found[0].entry.kind == Kind.Link
+    }
+}

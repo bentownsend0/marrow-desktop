@@ -144,26 +144,32 @@ test "an app tells the bar only what changed, and takes a pick only from the men
     provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Env.Test, std.sys.Clock.Test } {
         let (app, bar) = std.sys.Unix.pair_nonblocking()?
         let k = Link { fd: .Some(move app) }
-        assert share(mut k, some_menu("New", false), 1, false) == 0u32
+        assert share(mut k, some_menu("New", false), 1, false, "") == 0u32
         assert heard(bar) == "back 1 File[1 New Ctrl+Shift+N, -, 2 Save Alt+Delete off]; "
-        assert share(mut k, some_menu("New", false), 2, false) == 0u32 && heard(bar) == ""
-        assert share(mut k, some_menu("New", false), 2, true) == 0u32
+        assert share(mut k, some_menu("New", false), 2, false, "") == 0u32 && heard(bar) == ""
+        assert share(mut k, some_menu("New", false), 2, true, "") == 0u32
         assert heard(bar).starts_with("front 1 ")
-        assert share(mut k, some_menu("New", true), 3, true) == 0u32
+        assert share(mut k, some_menu("New", true), 3, true, "") == 0u32
         assert heard(bar).starts_with("front 2 File[1 New Ctrl+Shift+N now")
         // The person saw the menus before the change.
         std.sys.Net.send(bar, pick(1u32, 1u32).view_of()) ?? ()
-        assert share(mut k, some_menu("New", true), 3, true) == 0u32
+        assert share(mut k, some_menu("New", true), 3, true, "") == 0u32
         std.sys.Net.send(bar, pick(2u32, 1u32).view_of()) ?? ()
-        assert share(mut k, some_menu("New", true), 3, true) == 1u32
+        assert share(mut k, some_menu("New", true), 3, true, "") == 1u32
         // Two at once are two picks. The first can change the menus, and then the second does nothing.
         std.sys.Net.send(bar, pick(2u32, 1u32).view_of()) ?? ()
         std.sys.Net.send(bar, pick(2u32, 2u32).view_of()) ?? ()
-        assert share(mut k, some_menu("New", true), 3, true) == 1u32
-        assert share(mut k, some_menu("New", false), 4, true) == 0u32
+        assert share(mut k, some_menu("New", true), 3, true, "") == 1u32
+        assert share(mut k, some_menu("New", false), 4, true, "") == 0u32
+        // The same words can be about another file.
+        let _ = heard(bar)
+        assert share(mut k, some_menu("New", true), 5, true, "/a/notes") == 0u32
+        assert heard(bar).starts_with("front 4 ")
+        assert share(mut k, some_menu("New", true), 6, true, "/b/notes") == 0u32
+        assert heard(bar).starts_with("front 5 ")
         std.sys.Net.close(move bar) ?? ()
-        assert share(mut k, some_menu("New", false), 4, true) == 0u32 && k.fd is .None
-        assert share(mut k, some_menu("Newer", true), 5, true) == 0u32
+        assert share(mut k, some_menu("New", true), 6, true, "/b/notes") == 0u32 && k.fd is .None
+        assert share(mut k, some_menu("Newer", true), 7, true, "") == 0u32
         hang_up(move k)
     }
 }
@@ -172,16 +178,16 @@ test "a pick from menus that have changed does nothing, also when the bar has no
     provide { std.os.Libc, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Env.Test, std.sys.Clock.Test } {
         let (app, bar) = std.sys.Unix.pair_nonblocking()?
         let k = Link { fd: .Some(move app) }
-        assert share(mut k, some_menu("New", false), 1, true) == 0u32
+        assert share(mut k, some_menu("New", false), 1, true, "") == 0u32
         assert heard(bar).starts_with("front 1 ")
         // A bar that takes nothing more.
         k.out = std.bytes.Bytes.new()
         for _ in 0..4000000u64 { k.out.push_byte(0u8) }
-        assert share(mut k, some_menu("Newer", false), 2, true) == 0u32 && k.out.len() > 0
+        assert share(mut k, some_menu("Newer", false), 2, true, "") == 0u32 && k.out.len() > 0
         std.sys.Net.send(bar, pick(1u32, 1u32).view_of()) ?? ()
-        assert share(mut k, some_menu("Newer", false), 2, true) == 0u32
+        assert share(mut k, some_menu("Newer", false), 2, true, "") == 0u32
         std.sys.Net.send(bar, pick(2u32, 1u32).view_of()) ?? ()
-        assert share(mut k, some_menu("Newer", false), 2, true) == 1u32
+        assert share(mut k, some_menu("Newer", false), 2, true, "") == 1u32
         std.sys.Net.close(move bar) ?? ()
         hang_up(move k)
     }

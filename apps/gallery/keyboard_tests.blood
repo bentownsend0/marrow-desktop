@@ -91,37 +91,7 @@ priv fn filled(d: Desk, at: ui.Rect, ink: ui.Color) -> bool {
     false
 }
 
-/// What is wrong with the focus ring, or nothing. It must be 2 points wide, 2 points away from the
-/// control, in the look's colour, no panel may cut it off and nothing may be painted over it.
-priv fn ring(d: Desk) -> str {
-    let anchor = d.scene.slab.shown.focus_anchor
-    if anchor == ui.NO_NODE { return "${name(d)}: none; " }
-    let at = d.scene.slab.shown.presented[anchor.to_u64()]
-    let ink = marrow_ui.solid(look(d.s).focus)
-    for i in 0..d.sh.core.fb.quads.len() {
-        let q = d.sh.core.fb.quads[i]
-        let r = std.simd.f32x4.to_array(q.rect)
-        let fill = std.simd.f16x4.to_array(q.second_ink)
-        if (r[0] - at.x + 4.0).abs() > 0.01 || (r[1] - at.y + 4.0).abs() > 0.01 { continue }
-        if (r[2] - at.w - 8.0).abs() > 0.01 || (r[3] - at.h - 8.0).abs() > 0.01 { continue }
-        if std.simd.f16x4.to_array(q.border)[0].to_f32() != 2.0 { continue }
-        let off = (fill[0].to_f32() - ink.r).abs() + (fill[1].to_f32() - ink.g).abs() + (fill[2].to_f32() - ink.b).abs()
-        if off > 0.005 || fill[3].to_f32() != 1.0 { return "${name(d)}: colour; " }
-        let c = std.simd.f32x4.to_array(q.clip)
-        if c[2] > 0.0 && (r[0] < c[0] || r[1] < c[1] || r[0] + r[2] > c[0] + c[2] || r[1] + r[3] > c[1] + c[3]) {
-            return "${name(d)}: cut off; "
-        }
-        for over in d.sh.core.fb.quads[i + 1..] {
-            let o = std.simd.f32x4.to_array(over.rect)
-            let ink = std.simd.f16x4.to_array(over.fill)[3].to_f32() + std.simd.f16x4.to_array(over.second_ink)[3].to_f32()
-            let apart = o[0] >= r[0] + r[2] || r[0] >= o[0] + o[2] || o[1] >= r[1] + r[3] || r[1] >= o[1] + o[3]
-            let inside = o[0] >= at.x && o[1] >= at.y && o[0] + o[2] <= at.x + at.w && o[1] + o[3] <= at.y + at.h
-            if ink > 0.0 && !apart && !inside { return "${name(d)}: painted over; " }
-        }
-        return ""
-    }
-    "${name(d)}: not drawn; "
-}
+priv fn ring(d: Desk) -> str { marrow_ui.ring(d.scene, d.sh, look(d.s)) }
 
 /// The order of the Tab key: down each column, from left to right. Buttons that are off are not in it.
 priv const STOPS: [str; 26] = [

@@ -11,7 +11,7 @@ People need to change how the desktop looks. Ticket 025 adds the pages that cont
 ## Do
 
 - Add Appearance and Wallpaper pages.
-- Apply a change to every open app at once.
+- Apply a change to every open app at once, and to the title bars, which the compositor draws. They stay light today.
 
 ## Done when
 

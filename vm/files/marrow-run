@@ -1,9 +1,9 @@
 #!/bin/bash
 # Builds a Blood program inside the pinned Blood source and starts it on the desktop (ADR 0006).
-# The program's folder arrives as a tar on standard input, with the shared package marrow_ui in it. `make run` sends both.
+# The program's folder arrives as a tar on standard input, with the shared packages marrow_ui and folders in it. `make run` sends both.
 # usage: marrow-run [PROGRAM ARGUMENTS] < folder.tar
-#        marrow-run session < folder.tar   for a part of the desktop that is always there (files/session)
 #        marrow-run install < folder.tar   for an app that only has to be there when somebody opens it
+#        marrow-run session < folder.tar   for a part of the desktop that is always there (files/session)
 set -euo pipefail
 fail() { echo "FAILED: $*" >&2; exit 1; }
 source=~/blood; new=$(mktemp -d ~/run.XXXXXX); trap 'rm -rf "${new:?}"' EXIT
@@ -12,7 +12,8 @@ name=$(sed -n 's/^ *name: "\([a-z][a-z0-9_]*\)"$/\1/p' "$new/package.blood" | he
 entry=$(sed -n 's/^ *entry: "\([a-z][a-z0-9_.]*\)"$/\1/p' "$new/package.blood" | head -1)
 [ -n "$name" ] && [ -n "$entry" ] || fail "package.blood needs a name and an entry"
 if git -C "$source" cat-file -e "HEAD:apps/$name" 2>/dev/null; then fail "Blood already has a program called $name"; fi
-rm -rf "${source:?}/apps/marrow_ui"; mv "$new/marrow_ui" "$source/apps/"   # beside the program, so that Blood finds it by name
+git -C "$source" clean -fdq apps   # what was built here before: Blood reads all of it, and an old program may not fit the new marrow_ui
+for part in marrow_ui folders; do rm -rf "${source:?}/apps/$part"; mv "$new/$part" "$source/apps/"; done   # beside the program, so that Blood finds it by name
 rm -rf "${source:?}/apps/$name"; mv "$new" "$source/apps/$name"; mkdir -p ~/build
 cd "$source"; BLOOD_CC=clang-19 blood build --dev "$entry" -o ~/build/"$name"
 on-desktop systemctl --user stop "marrow-$name.service" "marrow-session@$name.service" "marrow-window-$name@*.service" 2>/dev/null || true

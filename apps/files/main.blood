@@ -1,0 +1,398 @@
+/// Files shows a folder as a list or as icons, and previews texts and pictures. It never runs a file.
+/// `files [dark] [bin | PATH]` starts it, with the Bin or that folder open.
+namespace files
+
+pub const W: f32 = 760.0
+pub const H: f32 = 480.0
+priv const SIDE: f32 = 128.0
+priv const HEADER: f32 = 44.0
+/// The names of the columns.
+priv const COLUMNS: f32 = 22.0
+priv const GAP: f32 = 8.0
+
+@derive(Eq)
+pub enum Msg {
+    Place { at: u64 }
+    Rows { does: marrow_ui.Many }
+    Text { does: marrow_ui.Many }
+    Open
+    Back
+    Up
+    Home
+    Shape { at: u64 }
+    Hidden
+    /// `tend` has done what was asked. With `focus` the keyboard goes to what is new.
+    Came { focus: bool }
+}
+
+/// A folder in the sidebar.
+@derive(Eq)
+pub struct Place { label: str, path: Vec<u8> }
+
+/// Where the person was in a folder: its current entry, and how far down the view was.
+@derive(Eq)
+pub struct Was { path: Vec<u8>, name: Vec<u8> = [], top: f32 = 0.0 }
+
+/// What the person asked for that needs the system. `tend` does it.
+@derive(Eq)
+pub enum Wish {
+    Nothing
+    /// `keep` is for a step that Back undoes.
+    Go { to: Was, keep: bool, focus: bool }
+    /// The entry itself: which row it is in can change before `tend` gets to it.
+    Open { entry: folders.Entry }
+    Shut
+}
+
+pub enum Inside {
+    Text { raw: str, lines: Vec<str>, across: u64 }
+    Picture { id: ui.ImageId, size: ui.Size }
+    /// Why there is nothing to see.
+    Nothing { why: str }
+}
+
+pub struct Preview { path: Vec<u8>, size: u64, inside: Inside, spot: marrow_ui.Spot = marrow_ui.Spot {} }
+
+pub struct State {
+    dark: bool = false
+    places: Vec<Place>
+    path: Vec<u8> = []
+    entries: Vec<folders.Entry> = []
+    /// There is more in the folder than `entries`.
+    more: bool = false
+    /// The entries on show, by their place in `entries`.
+    rows: Vec<u64> = []
+    hidden: bool = false
+    shape: marrow_ui.Shape = .List
+    spot: marrow_ui.Spot = marrow_ui.Spot {}
+    /// Why the folder does not open, or "".
+    problem: str = ""
+    preview: Option<Preview> = .None
+    back: Vec<Was> = []
+    wish: Wish = .Nothing
+    /// When the folder last changed, as `entries` knows it.
+    changed: Option<std.time.Timestamp> = .None
+    next_look: u64 = 0
+    /// The size of the window.
+    size: ui.Size = ui.Size { w: 760.0, h: 480.0 }
+}
+
+pub fn look(s: State) -> marrow_ui.Look { if s.dark { marrow_ui.DARK } else { marrow_ui.LIGHT } }
+
+/// The Bin is always the last place.
+priv fn bin(s: State) -> Vec<u8> { s.places[s.places.len() - 1].path.clone() }
+
+/// The name of a folder: what the sidebar calls it, or else its own.
+priv fn called(s: State, path: [u8]) -> str {
+    for p in s.places { if p.path == path { return p.label.clone() } }
+    std.text.from_utf8_lossy(folders.leaf(path))
+}
+
+/// The current entry.
+priv fn current(s: State) -> Option<folders.Entry> {
+    if s.rows.len() == 0 { return .None }
+    .Some(s.entries[s.rows[std.num.min(s.spot.at, s.rows.len() - 1)]].clone())
+}
+
+/// Where the person is now.
+priv fn here(s: State) -> Was {
+    Was { path: s.path.clone(), name: if current(s) is .Some(e) { e.name.clone() } else { [] }, top: s.spot.top }
+}
+
+/// The current file, or the one in the preview.
+priv fn subject(s: State) -> Vec<u8> {
+    if s.preview is .Some(p) { return p.path.clone() }
+    if current(s) is .Some(e) { folders.join(s.path, e.name) } else { [] }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    match msg {
+        // The sidebar says the same place again while the pointer is held down on it.
+        .Place { at } => if s.preview is .Some(_) || s.places[at].path != s.path { go(mut s, s.places[at].path.clone(), [], false) }
+        .Rows { does } => match does {
+            .To { spot } => s.spot = spot
+            .Open { at } => ask(mut s, at)
+        }
+        .Text { does } => if s.preview is .Some(p) && does is .To { spot } {
+            let now = p.clone()
+            now.spot = spot
+            s.preview = .Some(move now)
+        }
+        .Open => ask(mut s, s.spot.at)
+        .Back => if s.preview is .Some(_) { s.wish = .Shut } else if s.back.len() > 0 {
+            s.wish = .Go { to: s.back[s.back.len() - 1].clone(), keep: false, focus: true }
+            s.back.truncate(s.back.len() - 1)
+        }
+        .Up => if s.preview is .Some(_) { s.wish = .Shut } else { go(mut s, folders.parent(s.path), folders.leaf(s.path), true) }
+        .Home => go(mut s, s.places[0].path.clone(), [], true)
+        .Shape { at } => {
+            s.shape = if at == 1 { .Tiles } else { .List }
+            s.spot.find = true
+        }
+        .Hidden => {
+            let was = here(s)
+            s.hidden = !s.hidden
+            fill(mut s, was)
+            s.spot.find = true
+        }
+        .Came { focus } => if focus { cmds.focus(first(s)) }
+    }
+    (look(s), move cmds)
+}
+
+/// Asks for the entry in this row.
+priv fn ask(mut s: State, row: u64) {
+    if row >= s.rows.len() || s.preview is .Some(_) { return }
+    s.spot.at = row
+    s.wish = .Open { entry: s.entries[s.rows[row]].clone() }
+}
+
+priv fn go(mut s: State, move path: Vec<u8>, move name: Vec<u8>, focus: bool) {
+    s.wish = .Go { to: Was { path: move path, name: move name }, keep: true, focus }
+}
+
+/// Puts the entries on show, with the one called `was.name` as the current one.
+priv fn fill(mut s: State, was: Was) {
+    let at = s.spot.at
+    s.rows = []
+    for i in 0..s.entries.len() {
+        let e = s.entries[i]
+        if e.hidden() && !s.hidden { continue }
+        if e.name == was.name { at = s.rows.len() }
+        s.rows.push(i)
+    }
+    at = std.num.min(at, std.num.max(s.rows.len(), 1) - 1)
+    s.spot = marrow_ui.Spot { at, top: was.top, ..s.spot }
+}
+
+/// The control that the keyboard goes to in a new folder or preview.
+priv fn first(s: State) -> ui.Id {
+    let body = ui.key("window").child("body")
+    let main = body.child("main").child("content")
+    if s.preview is .Some(p) {
+        if p.inside is .Text { .. } { return main.child("text").child("action") }
+    } else if s.rows.len() > 0 { return main.child("rows").child("action") }
+    // A button that is off does not take the keyboard.
+    if can_go_back(s) { body.child("main").child("header").child("back").child("action") } else { body.child("side").child("places").child("action") }
+}
+
+pub fn menus(s: State) -> ui.Menu<Msg> {
+    let m = ui.Menu.new<Msg>()
+    m.menu("File") { mut m =>
+        if s.preview is .Some(_) {
+            m.item("Close Preview", .Back)
+            m.key(ui.keys(.Escape, ui.Mods {}))
+        } else {
+            let name = if current(s) is .Some(e) { " “${marrow_ui.words(e.text(), 40)}”" } else { "" }
+            m.item("Open${name}", .Open)
+            m.key(ui.cmd("o"))
+            m.enabled(name != "")
+        }
+    }
+    m.menu("Go") { mut m =>
+        m.item("Back", .Back)
+        m.key(ui.cmd("["))
+        m.enabled(can_go_back(s))
+        m.item("Enclosing Folder", .Up)
+        m.key(ui.keys(.Up, ui.Mods { cmd: true }))
+        m.enabled(s.preview is .Some(_) || s.path.len() > 1)
+        m.line()
+        m.item("Home", .Home)
+        m.key(ui.cmd_shift("h"))
+    }
+    m.menu("View") { mut m =>
+        m.item("As List", .Shape { at: 0 })
+        m.key(ui.cmd("1"))
+        m.checked(s.shape == .List)
+        m.item("As Icons", .Shape { at: 1 })
+        m.key(ui.cmd("2"))
+        m.checked(s.shape == .Tiles)
+        m.line()
+        m.item("Show Hidden Files", .Hidden)
+        m.key(ui.cmd("h"))
+        m.checked(s.hidden)
+    }
+    m
+}
+
+priv fn can_go_back(s: State) -> bool { s.preview is .Some(_) || s.back.len() > 0 }
+
+/// A text that is another one for every other path. A name that is no text would share its "�" with others.
+priv fn exact(path: [u8]) -> str {
+    try { std.text.from_utf8_slice(path)?.clone() } catch { std.Malformed { .. } => {
+        let out = "bytes"
+        for b in path { out.push(" ${b}") }
+        out
+    } }
+}
+
+/// The room for the rows, or for a text.
+priv fn room(s: State) -> ui.Size {
+    let head = if s.preview is .None && s.shape == .List { COLUMNS } else { 0.0 }
+    // One point each is for the line under the title bar and the one beside the sidebar.
+    ui.Size { w: std.f32.max(s.size.w - SIDE - 1.0 - GAP, 40.0), h: std.f32.max(s.size.h - 1.0 - HEADER - head - GAP, 40.0) }
+}
+
+pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
+    // `scene.vp()` still is the size of the frame before.
+    s.size = scene.draft.vp()
+    let across = marrow_ui.letters(room(s).w)
+    if s.preview is .Some(p) && p.inside is .Text { raw, across: old, .. } && old != across {
+        let lines = marrow_ui.text_lines(raw, across)
+        let now = Preview { path: p.path.clone(), size: p.size, inside: .Text { raw: raw.clone(), lines, across }, spot: p.spot }
+        s.preview = .Some(move now)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = look(s)
+    // Asking for the size makes a new one draw again.
+    let _ = v.width() + v.height()
+    marrow_ui.window(mut v, l) { mut v =>
+        sidebar(mut v, s, l)
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line()) }) })
+        v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            header(mut v, s, l)
+            let pad = ui.Insets { left: GAP, right: 0.0, top: 0.0, bottom: GAP }
+            v.col("content", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+                if s.preview is .Some(p) { inside(mut v, s, l, p) } else { folder(mut v, s, l) }
+            }
+        }
+    }
+}
+
+priv fn sidebar(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    let rows: Vec<marrow_ui.Row> = []
+    let at: u64 = 0
+    let most: u64 = 0
+    for i in 0..s.places.len() {
+        let p = s.places[i]
+        rows.push(marrow_ui.Row { label: p.label.clone() })
+        // The place that the folder is in, however deep.
+        if p.path.len() > most && (s.path == p.path || s.path.view_of().starts_with(folders.join(p.path, []).view_of())) {
+            at = i
+            most = p.path.len()
+        }
+    }
+    let side = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.side)) })
+    v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, pad: ui.Insets.all(GAP), style: side }) { mut v =>
+        marrow_ui.list(mut v, l, "places", "Places", rows, at, { at => .Place { at } })
+    }
+}
+
+priv fn header(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: GAP, align: .Center, pad: ui.Insets.xy(GAP, 0.0) }) { mut v =>
+        marrow_ui.icon_button(mut v, l, "back", "Back", .Back, !can_go_back(s), .Back)
+        let note = if s.preview is .Some(p) { "${if p.inside is .Text { .. } && p.size > TEXT { "the start of " } else { "" }}${size_text(p.size)}" } else if s.problem != "" { "" } else { count_text(s) }
+        let name = if s.preview is .Some(p) { std.text.from_utf8_lossy(folders.leaf(p.path)) } else { called(s, s.path) }
+        // What the button, the gaps, the note and the tabs leave.
+        let left = s.size.w - SIDE - 57.0 - note.len.to_f32() * 7.0 - if s.preview is .None { 128.0 } else { 0.0 }
+        marrow_ui.title(mut v, l, "name", name, std.f32.max(left, 40.0))
+        marrow_ui.small(mut v, l, "count", note)
+        v.space()
+        if s.preview is .None {
+            v.col("shape", ui.Box { w: .Fixed { pt: 120.0 } }) { mut v =>
+                marrow_ui.tabs(mut v, l, "tabs", "View", [marrow_ui.Tab { label: "List" }, marrow_ui.Tab { label: "Icons" }], if s.shape == .Tiles { 1 } else { 0 }, { at => .Shape { at } })
+            }
+        }
+    }
+}
+
+priv fn folder(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    if s.rows.len() == 0 {
+        nothing(mut v, l, if s.problem != "" { s.problem.clone() } else if s.path == bin(s) { "The Bin is empty" } else { "This folder is empty" })
+        return
+    }
+    if s.shape == .List {
+        v.row("columns", ui.Box { w: .Fill, h: .Fixed { pt: COLUMNS }, align: .Center, pad: ui.Insets { left: GAP, right: 12.0 + GAP, top: 0.0, bottom: 0.0 } }) { mut v =>
+            marrow_ui.small(mut v, l, "name", "Name")
+            v.space()
+            marrow_ui.small(mut v, l, "size", "Size")
+        }
+    }
+    marrow_ui.many(mut v, l, "rows", "Files", s.shape, s.rows.len(), room(s), s.spot, { i => row(s.entries[s.rows[i]]) }, { does => .Rows { does } })
+}
+
+priv fn row(e: folders.Entry) -> marrow_ui.Row {
+    let end = match e.kind {
+        .Folder => ""
+        .File => size_text(e.size)
+        .Link => "Link"
+        .Other => "Device"
+    }
+    marrow_ui.Row { label: e.text(), end, icon: .Some(if e.kind == .Folder { .Folder } else { .File }) }
+}
+
+priv fn inside(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look, p: Preview) {
+    match p.inside {
+        .Text { lines, .. } => marrow_ui.many(mut v, l, "text", "Text", .Text, lines.len(), room(s), p.spot
+            { i => marrow_ui.Row { label: lines[i].clone() } }
+            { does => .Text { does } })
+        .Picture { id, size } => {
+            let r = room(s)
+            let small = std.f32.min(1.0, std.f32.min((r.w - GAP) / size.w, r.h / size.h))
+            v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                // Blood keeps a picture itself out of the tree that screen readers get.
+                v.col("picture", ui.Box {}) { mut v => v.image("image", ui.Size { w: size.w * small, h: size.h * small }, id) }
+                v.describe(0u8, "Picture")
+            }
+        }
+        .Nothing { why } => nothing(mut v, l, why)
+    }
+}
+
+/// A line of text in the middle, where otherwise the files would be.
+priv fn nothing(mut v: ui.View<Msg>, l: marrow_ui.Look, text: str) {
+    v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => marrow_ui.small(mut v, l, "why", text) }
+}
+
+/// "10,000 items".
+priv fn count_text(s: State) -> str {
+    let n = s.rows.len()
+    let digits = "${n}"
+    let shown = if n >= 1000 { "${digits[0..digits.len - 3]},${digits[digits.len - 3..]}" } else { digits.clone() }
+    if s.more { "the first ${shown} items" } else if n == 1 { "1 item" } else { "${shown} items" }
+}
+
+/// "4 KB" or "1.2 MB", with a thousand bytes in a KB.
+pub fn size_text(n: u64) -> str {
+    if n == 1 { return "1 byte" }
+    if n < 1000 { return "${n} bytes" }
+    let unit: u64 = 1000
+    for name in ["KB", "MB", "GB", "TB"] {
+        // In tenths, rounded.
+        let tenths = (n / (unit / 10) + 5) / 10 * 10
+        if name != "KB" && n < unit * 10 { tenths = (n / (unit / 100) + 5) / 10 }
+        if tenths < 10000 || name == "TB" { return if tenths % 10 == 0 { "${tenths / 10} ${name}" } else { "${tenths / 10}.${tenths % 10} ${name}" } }
+        unit *= 1000
+    }
+    ""
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+        let args = std.os.args()
+        let s = State { places: places(std.sys.home_dir() ?? "/") }
+        let to = s.places[0].path.clone()
+        for a in args {
+            if a == "dark" { s.dark = true } else if a == "bin" { to = bin(s) } else { to = std.bytes.of_str(a) }
+        }
+        s.wish = .Go { to: Was { path: to }, keep: false, focus: true }
+        let .Some(opener) = marrow_ui.meet() else { return 2u8 }
+        let sh = ui.Window.open(W, H, "Files", look(s).theme(), .Standard {})
+        defer sh.close()
+        sh.set_min_size(480.0, 300.0)
+        // Before the first frame, so that the window opens with the folder in it.
+        let came = tend(mut sh, mut s)
+        let l = look(s)
+        // Private to agents until Files can say every path on show (docs/tickets/020-add-grants-and-file-actions.md).
+        let shows = marrow_ui.Shows { title: "Files", paths: .None }
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { s => exact(subject(s)) }, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s =>
+            if came is .Some(m) {
+                came = .None
+                return .Some(m)
+            }
+            tend(mut sh, mut s)
+        }
+    }
+}

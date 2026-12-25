@@ -45,68 +45,92 @@ pub fn small<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v
 pub fn strong<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v, key, text, TEXT, ui.FACE_SEMIBOLD, l.ink) }
 pub fn heading<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str) { say(mut v, key, text, TEXT_TITLE, ui.FACE_SEMIBOLD, l.ink) }
 
+/// `heading` for a name that can be long: what does not fit in `w` is cut out of its middle.
+pub fn title<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str, w: f32) {
+    let name = words(text, 255)
+    let shown = cut(mut v, name, ui.Font.sized(TEXT_TITLE, ui.FACE_SEMIBOLD), w)
+    heading(mut v, l, key, shown)
+    if shown != name { v.describe(0u8, name) }
+}
+
 // Icons
 
 @derive(Copy, Eq)
-pub enum Icon { Close, Down, File, Tick, Lane, LaneOpen, Marrow, Network, NoNetwork }
+pub enum Icon { Close, Down, Back, File, Folder, Tick, Lane, LaneOpen, Marrow, Network, NoNetwork }
 
 /// A stroked 16 point icon. It says nothing by itself: name the control it stands in.
-pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) {
-    v.canvas_static(key, ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) { icon_of(mut v, key, icon, ink, 1.0) }
+
+/// `icon`, `big` times as large, with lines of the same width.
+priv fn icon_of<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color, big: f32) {
+    v.canvas_static(key, ui.Size { w: 16.0 * big, h: 16.0 * big }) { mut c =>
         let st = ui.canvas.StrokeStyle { width: 1.5, ..ui.canvas.StrokeStyle.plain(ink) }
         match icon {
             .Close => {
-                c.line(ui.canvas.Pt.new(4.0, 4.0), ui.canvas.Pt.new(12.0, 12.0), st)
-                c.line(ui.canvas.Pt.new(12.0, 4.0), ui.canvas.Pt.new(4.0, 12.0), st)
+                c.line(spot(big, 4.0, 4.0), spot(big, 12.0, 12.0), st)
+                c.line(spot(big, 12.0, 4.0), spot(big, 4.0, 12.0), st)
             }
             .Down => {
-                c.line(ui.canvas.Pt.new(4.5, 6.5), ui.canvas.Pt.new(8.0, 10.0), st)
-                c.line(ui.canvas.Pt.new(8.0, 10.0), ui.canvas.Pt.new(11.5, 6.5), st)
+                c.line(spot(big, 4.5, 6.5), spot(big, 8.0, 10.0), st)
+                c.line(spot(big, 8.0, 10.0), spot(big, 11.5, 6.5), st)
+            }
+            .Back => {
+                c.line(spot(big, 9.5, 4.5), spot(big, 6.0, 8.0), st)
+                c.line(spot(big, 6.0, 8.0), spot(big, 9.5, 11.5), st)
+            }
+            .Folder => {
+                let round = ui.canvas.StrokeStyle { caps: ui.CAP_ROUND, ..st }
+                for (x, y, to_x, to_y) in [
+                    (2.0f32, 3.5f32, 6.0f32, 3.5f32), (6.0, 3.5, 7.5, 5.25), (7.5, 5.25, 14.0, 5.25)
+                    (14.0, 5.25, 14.0, 12.75), (14.0, 12.75, 2.0, 12.75), (2.0, 12.75, 2.0, 3.5)
+                ] { c.line(spot(big, x, y), spot(big, to_x, to_y), round) }
             }
             .File => {
-                c.line(ui.canvas.Pt.new(4.0, 2.5), ui.canvas.Pt.new(9.0, 2.5), st)
-                c.line(ui.canvas.Pt.new(9.0, 2.5), ui.canvas.Pt.new(12.0, 5.5), st)
-                c.line(ui.canvas.Pt.new(12.0, 5.5), ui.canvas.Pt.new(12.0, 13.5), st)
-                c.line(ui.canvas.Pt.new(12.0, 13.5), ui.canvas.Pt.new(4.0, 13.5), st)
-                c.line(ui.canvas.Pt.new(4.0, 13.5), ui.canvas.Pt.new(4.0, 2.5), st)
+                c.line(spot(big, 4.0, 2.5), spot(big, 9.0, 2.5), st)
+                c.line(spot(big, 9.0, 2.5), spot(big, 12.0, 5.5), st)
+                c.line(spot(big, 12.0, 5.5), spot(big, 12.0, 13.5), st)
+                c.line(spot(big, 12.0, 13.5), spot(big, 4.0, 13.5), st)
+                c.line(spot(big, 4.0, 13.5), spot(big, 4.0, 2.5), st)
             }
             .Tick => {
-                c.line(ui.canvas.Pt.new(3.5, 8.5), ui.canvas.Pt.new(6.5, 11.5), st)
-                c.line(ui.canvas.Pt.new(6.5, 11.5), ui.canvas.Pt.new(12.5, 4.5), st)
+                c.line(spot(big, 3.5, 8.5), spot(big, 6.5, 11.5), st)
+                c.line(spot(big, 6.5, 11.5), spot(big, 12.5, 4.5), st)
             }
             .Lane | .LaneOpen => {
-                c.line(ui.canvas.Pt.new(2.5, 2.75), ui.canvas.Pt.new(13.5, 2.75), st)
-                c.line(ui.canvas.Pt.new(14.25, 3.5), ui.canvas.Pt.new(14.25, 12.5), st)
-                c.line(ui.canvas.Pt.new(13.5, 13.25), ui.canvas.Pt.new(2.5, 13.25), st)
-                c.line(ui.canvas.Pt.new(1.75, 12.5), ui.canvas.Pt.new(1.75, 3.5), st)
-                c.line(ui.canvas.Pt.new(10.0, 2.75), ui.canvas.Pt.new(10.0, 13.25), st)
+                c.line(spot(big, 2.5, 2.75), spot(big, 13.5, 2.75), st)
+                c.line(spot(big, 14.25, 3.5), spot(big, 14.25, 12.5), st)
+                c.line(spot(big, 13.5, 13.25), spot(big, 2.5, 13.25), st)
+                c.line(spot(big, 1.75, 12.5), spot(big, 1.75, 3.5), st)
+                c.line(spot(big, 10.0, 2.75), spot(big, 10.0, 13.25), st)
                 if icon is .LaneOpen {
-                    c.line(ui.canvas.Pt.new(12.1, 5.0), ui.canvas.Pt.new(12.1, 11.0), ui.canvas.StrokeStyle { width: 4.0, ..st })
+                    c.line(spot(big, 12.1, 5.0), spot(big, 12.1, 11.0), ui.canvas.StrokeStyle { width: 4.0, ..st })
                 }
             }
             .Marrow => {
                 let bone = ui.canvas.StrokeStyle { width: 2.2, caps: ui.CAP_ROUND, ..st }
-                c.line(ui.canvas.Pt.new(8.0, 2.5), ui.canvas.Pt.new(8.0, 13.5), bone)
-                c.line(ui.canvas.Pt.new(3.2, 5.2), ui.canvas.Pt.new(12.8, 10.8), bone)
-                c.line(ui.canvas.Pt.new(12.8, 5.2), ui.canvas.Pt.new(3.2, 10.8), bone)
+                c.line(spot(big, 8.0, 2.5), spot(big, 8.0, 13.5), bone)
+                c.line(spot(big, 3.2, 5.2), spot(big, 12.8, 10.8), bone)
+                c.line(spot(big, 12.8, 5.2), spot(big, 3.2, 10.8), bone)
                 // A dot in the middle.
-                c.line(ui.canvas.Pt.new(8.0, 8.0), ui.canvas.Pt.new(8.01, 8.0), ui.canvas.StrokeStyle { width: 5.2, caps: ui.CAP_ROUND, ..st })
+                c.line(spot(big, 8.0, 8.0), spot(big, 8.01, 8.0), ui.canvas.StrokeStyle { width: 5.2, caps: ui.CAP_ROUND, ..st })
             }
             .Network | .NoNetwork => {
                 // One computer joined to two others.
                 let box = ui.canvas.StrokeStyle { width: 4.0, ..st }
-                for (x, y) in [(8.0f32, 3.5f32), (3.5, 12.5), (12.5, 12.5)] { c.line(ui.canvas.Pt.new(x - 2.0, y), ui.canvas.Pt.new(x + 2.0, y), box) }
+                for (x, y) in [(8.0f32, 3.5f32), (3.5, 12.5), (12.5, 12.5)] { c.line(spot(big, x - 2.0, y), spot(big, x + 2.0, y), box) }
                 if icon is .Network {
-                    c.line(ui.canvas.Pt.new(8.0, 5.0), ui.canvas.Pt.new(8.0, 8.0), st)
-                    c.line(ui.canvas.Pt.new(3.5, 8.0), ui.canvas.Pt.new(12.5, 8.0), st)
-                    c.line(ui.canvas.Pt.new(3.5, 8.0), ui.canvas.Pt.new(3.5, 11.0), st)
-                    c.line(ui.canvas.Pt.new(12.5, 8.0), ui.canvas.Pt.new(12.5, 11.0), st)
+                    c.line(spot(big, 8.0, 5.0), spot(big, 8.0, 8.0), st)
+                    c.line(spot(big, 3.5, 8.0), spot(big, 12.5, 8.0), st)
+                    c.line(spot(big, 3.5, 8.0), spot(big, 3.5, 11.0), st)
+                    c.line(spot(big, 12.5, 8.0), spot(big, 12.5, 11.0), st)
                 }
             }
         }
     }
     v.decorative()
 }
+
+priv fn spot(big: f32, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * big, y * big) }
 
 /// Whether the computer is connected to a network. It is no control, but a screen reader says it.
 pub fn network<Msg>(mut v: ui.View<Msg>, l: Look, key: str, on: bool) {
@@ -171,21 +195,22 @@ pub fn button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, b: Button
     if b.off { v.describe(ui.DISABLED, "") }
 }
 
-/// A button that is only an icon. `label` is its name.
-pub fn icon_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, shape: Icon, move msg: Msg) {
+/// A button that is only an icon. `label` is its name. One that is `off` stays where it is, but does nothing.
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, shape: Icon, off: bool, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed { pt: ROW }, h: .Fixed { pt: ROW } }) { mut v =>
         let st = v.style(ui.Style {
             font: ui.Font.sized(0.0, ui.FACE_REGULAR)
             radius: 8.0
             bg: .Some(CLEAR)
-            hover_bg: .Some(ui.Color.from_rgb(l.ink, 0.06))
-            pressed_bg: .Some(ui.Color.from_rgb(l.ink, 0.12))
+            hover_bg: .Some(ui.Color.from_rgb(l.ink, if off { 0.0 } else { 0.06 }))
+            pressed_bg: .Some(ui.Color.from_rgb(l.ink, if off { 0.0 } else { 0.12 }))
             focus_for: v.scope_id().child("action")
         })
         v.button_box("action", label, .Fill, .Fill, st, move msg)
+        if off { v.describe(ui.DISABLED, "") }
         v.col("icon", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            icon(mut v, "shape", shape, solid(l.ink2))
+            icon(mut v, "shape", shape, if off { l.ctl() } else { solid(l.ink2) })
         }
     }
 }
@@ -356,21 +381,7 @@ pub fn list<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, 
         v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
             for i in 0..rows.len() {
-                let now = i == at
-                let st = v.style(ui.Style {
-                    radius: RADIUS_ROW
-                    pad: ui.Insets.xy(8.0, 0.0)
-                    bg: .Some(if now { solid(l.sel) } else if rows[i].asked { solid(l.agent_tint) } else { CLEAR })
-                    border: .Some(if rows[i].asked { solid(l.agent) } else { CLEAR })
-                    border_w: 1.5
-                    clip_children: true
-                })
-                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center, style: st }) { mut v =>
-                    if rows[i].icon is .Some(shape) { icon(mut v, "icon", shape, solid(l.ink2)) }
-                    say(mut v, "label", rows[i].label, TEXT, if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, l.ink)
-                    v.space()
-                    if rows[i].end != "" { small(mut v, l, "end", rows[i].end) }
-                }
+                row_of(mut v, l, i, rows[i], i == at, 0.0)
             }
         }
         // After the rows, or the next one would paint over the focus ring. The ring lies 4 points
@@ -384,6 +395,28 @@ pub fn list<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, 
                 }
             }
         }
+    }
+}
+
+/// One row. `w` is its width when a long name must be cut in the middle, or 0.
+priv fn row_of<Msg>(mut v: ui.View<Msg>, l: Look, i: u64, row: Row, now: bool, w: f32) {
+    let st = v.style(ui.Style {
+        radius: RADIUS_ROW
+        pad: ui.Insets.xy(GAP, 0.0)
+        bg: .Some(if now { solid(l.sel) } else if row.asked { solid(l.agent_tint) } else { CLEAR })
+        border: .Some(if row.asked { solid(l.agent) } else { CLEAR })
+        border_w: 1.5
+        clip_children: true
+    })
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center, style: st }) { mut v =>
+        let face = if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        if row.icon is .Some(shape) { icon(mut v, "icon", shape, solid(l.ink2)) }
+        let room = w - 2.0 * GAP - if row.icon is .Some(_) { 16.0 + GAP } else { 0.0 } - if row.end != "" { END } else { 0.0 }
+        let shown = if w > 0.0 { cut(mut v, row.label, ui.Font.sized(TEXT, face), room) } else { row.label.clone() }
+        if shown != row.label { v.describe(0u8, row.label) }
+        say(mut v, "label", shown, TEXT, face, l.ink)
+        v.space()
+        if row.end != "" { small(mut v, l, "end", row.end) }
     }
 }
 
@@ -674,7 +707,7 @@ pub fn lines(titles: [Title], open: Option<Open>) -> u64 {
 
 /// The key of a shortcut, if a key can give it. The other keys have no use in a menu.
 priv fn chord_key(c: ui.KeyChord) -> Option<ui.KeyIn> {
-    for key in [ui.KeyIn.Enter, ui.KeyIn.Backspace, ui.KeyIn.Delete, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Up, ui.KeyIn.Down] {
+    for key in [ui.KeyIn.Escape, ui.KeyIn.Enter, ui.KeyIn.Backspace, ui.KeyIn.Delete, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Up, ui.KeyIn.Down] {
         if ui.keys(key, ui.Mods {}).key_code == c.key_code { return .Some(key) }
     }
     for n in 1u8..13u8 {
@@ -710,6 +743,7 @@ priv fn spell(c: ui.KeyChord) -> str {
         .Down => out.push("Down")
         .Delete => out.push("Delete")
         .Backspace => out.push("Backspace")
+        .Escape => out.push("Escape")
         _ => out.push("Enter")
     }
     out

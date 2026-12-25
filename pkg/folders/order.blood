@@ -1,0 +1,48 @@
+/// The order in which a folder is shown.
+namespace folders
+
+/// Sorts by name. Capitals make no difference, and numbers count as numbers: "File 2", "file 10".
+priv fn sort(mut entries: Vec<Entry>) {
+    let keyed: Vec<(str, Entry)> = Vec.new()
+    for e in entries { keyed.push((std.text.lower(e.text()), e.clone())) }
+    keyed.sort_by { a, b =>
+        let by_name = order(a.0, b.0)
+        if by_name == std.Ordering.Equal { a.1.name.cmp(b.1.name) } else { by_name }
+    }
+    entries.clear()
+    for (_, e) in keyed { entries.push(e.clone()) }
+}
+
+priv fn order(a: str, b: str) -> std.Ordering {
+    let x = std.bytes.of_str(a)
+    let y = std.bytes.of_str(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        if std.text.is_ascii_digit(x[i]) && std.text.is_ascii_digit(y[j]) {
+            // Numbers can be longer than any integer, so the digits are compared: first how many there are.
+            while i < x.len() && x[i] == '0' { i += 1 }
+            while j < y.len() && y[j] == '0' { j += 1 }
+            let m = digits(x, i)
+            let n = digits(y, j)
+            if m != n { return m.cmp(n) }
+            for k in 0..m {
+                if x[i + k] != y[j + k] { return x[i + k].cmp(y[j + k]) }
+            }
+            i += m
+            j += n
+        } else {
+            if x[i] != y[j] { return x[i].cmp(y[j]) }
+            i += 1
+            j += 1
+        }
+    }
+    (x.len() - i).cmp(y.len() - j)
+}
+
+/// How many digits there are from `from` on.
+priv fn digits(s: [u8], from: u64) -> u64 {
+    let n: u64 = 0
+    while from + n < s.len && std.text.is_ascii_digit(s[from + n]) { n += 1 }
+    n
+}

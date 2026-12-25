@@ -190,7 +190,7 @@ priv fn one(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
         marrow_ui.button(mut v, l, "review", "Review", marrow_ui.Button {}, .Press { name: "Review" })
         marrow_ui.button(mut v, l, "start", "Start", marrow_ui.Button { kind: .Primary }, .Press { name: "Start" })
         marrow_ui.button(mut v, l, "stop", "Stop", marrow_ui.Button { kind: .Stop }, .Press { name: "Stop" })
-        marrow_ui.icon_button(mut v, l, "close", "Close", .Close, .Press { name: "Close" })
+        marrow_ui.icon_button(mut v, l, "close", "Close", .Close, false, .Press { name: "Close" })
     }
     v.row("off", ui.Box { gap: marrow_ui.GAP }) { mut v =>
         marrow_ui.button(mut v, l, "review", "Review", marrow_ui.Button { off: true }, .Press { name: "Review" })
@@ -348,6 +348,6 @@ pub fn main() -> u8 {
             if args.len() > 3 { let _ = sh.post_event(ui.engine.EV_DOWN, 0u32, at.0, at.1) }
         }
         let l = look(s)
-        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, shows, settle, draw, on)
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { _ => "" }, shows, settle, draw, on, { _, _ => .None })
     }
 }

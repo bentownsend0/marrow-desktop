@@ -1,0 +1,40 @@
+namespace folders
+
+priv fn bin(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+test "a path is taken apart and put together" {
+    for (path, up, last) in [("/home/person/a b.txt", "/home/person", "a b.txt"), ("/home", "/", "home"), ("/", "/", "")] {
+        assert parent(bin(path)) == bin(up)
+        assert leaf(bin(path)) == bin(last)
+        if last != "" { assert join(bin(up), bin(last)) == bin(path) }
+    }
+}
+
+test "a path is followed to what it leads to, without opening that" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        std.os.mkdir_all(std.path.join(root, "real"))?
+        std.os.symlink("real", "${root}/link")?
+        tool("mkfifo", "${root}/real/pipe", "")?
+        let real = follow(bin(root))?.path
+        assert follow(bin("${root}/link"))? == Place { path: join(real, bin("real")), kind: .Folder }
+        assert follow(bin("${root}/link/../link/pipe"))? == Place { path: join(join(real, bin("real")), bin("pipe")), kind: .Other }
+        assert follow(bin("/"))? == Place { path: bin("/"), kind: .Folder }
+        assert (try { let _ = follow(bin("${root}/none"))?; 0 } catch { std.os.Errno { code } => code }) == std.os.ENOENT
+    }
+}
+
+test "a folder tells when something came into it" {
+    provide { std.os.Libc, std.sys.Clock.Live } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bin(root))?
+        defer f.close()
+        let before = f.changed()?
+        assert f.changed()? == before
+        std.sys.Clock.sleep(std.time.millis(20))
+        write(f, bin("new"), "")?
+        assert f.changed()? != before
+    }
+}

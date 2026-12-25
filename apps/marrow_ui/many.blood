@@ -1,0 +1,269 @@
+/// One control for any number of rows: a folder as a list or as tiles, or a long text. It draws only what is in view.
+namespace marrow_ui
+
+/// How the rows stand. `.Text` has no current row, and the keys move the text itself.
+@derive(Copy, Eq)
+pub enum Shape { List, Tiles, Text }
+
+/// Which row is current, and how far down the view is. The program keeps it, and the control says what it becomes.
+@derive(Copy, Eq)
+pub struct Spot {
+    at: u64 = 0
+    /// How many points lie above the view.
+    top: f32 = 0.0
+    /// The next draw brings the current row into view. For a program that chose a row itself.
+    find: bool = false
+    /// `top` when the person took hold of the scroll bar.
+    held: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Many { To { spot: Spot }, Open { at: u64 } }
+
+/// The strip at the right that the scroll bar has for itself.
+priv const BAR: f32 = 12.0
+/// Room for a size at the end of a row, with the gap before it.
+priv const END: f32 = 70.0
+priv const TILE_W: f32 = 104.0
+priv const TILE_H: f32 = 84.0
+/// The height of a line of text, and the width of one of its letters: 0.6 of their size.
+pub const TEXT_LINE: f32 = 18.0
+priv const LETTER: f32 = 7.2
+
+/// Where `n` rows stand in a view of `w` by `h` points.
+@derive(Copy)
+priv struct Cells { shape: Shape, n: u64, w: f32, h: f32 }
+
+priv fn Cells.across(c: Cells) -> u64 { if c.shape == Shape.Tiles { std.num.max((c.w / TILE_W).to_u64(), 1) } else { 1 } }
+priv fn Cells.lines(c: Cells) -> u64 { (c.n + c.across() - 1) / c.across() }
+/// The size of one row or tile.
+priv fn Cells.cell(c: Cells) -> ui.Size {
+    let h = match c.shape {
+        .List => ROW
+        .Tiles => TILE_H
+        .Text => TEXT_LINE
+    }
+    ui.Size { w: c.w / c.across().to_f32(), h }
+}
+/// The first row in view, and the one after the last.
+pub fn in_view(shape: Shape, n: u64, size: ui.Size, spot: Spot) -> (u64, u64) {
+    let c = Cells { shape, n, w: size.w - BAR, h: size.h }
+    let (first, end) = c.seen(c.kept(spot).top)
+    (first * c.across(), std.num.min(end * c.across(), n))
+}
+
+/// The lines in view.
+priv fn Cells.seen(c: Cells, top: f32) -> (u64, u64) {
+    let h = c.cell().h
+    ((top / h).to_u64(), std.num.min(c.lines(), ((top + c.h) / h).to_u64() + 1))
+}
+
+/// How many letters stand in a line of a text in a view of this width.
+pub fn letters(w: f32) -> u64 { std.f32.max((w - GAP - BAR) / LETTER, 1.0).to_u64() }
+
+/// The furthest that the view goes down.
+priv fn Cells.most(c: Cells) -> f32 { std.f32.max(0.0, c.lines().to_f32() * c.cell().h - c.h) }
+
+/// `s` as it can be: rows go away, and the window gets another size.
+priv fn Cells.kept(c: Cells, s: Spot) -> Spot {
+    let s = Spot { at: std.num.min(s.at, std.num.max(c.n, 1) - 1), top: std.f32.clamp(s.top, 0.0, c.most()), ..s }
+    if s.find { c.to(s, s.at) } else { s }
+}
+
+/// Makes `at` current and brings it into view.
+priv fn Cells.to(c: Cells, s: Spot, at: u64) -> Spot {
+    let h = c.cell().h
+    let y = (at / c.across()).to_f32() * h
+    let top = if y < s.top { y } else if y + h > s.top + c.h { y + h - c.h } else { s.top }
+    Spot { at, top: std.f32.clamp(top, 0.0, c.most()), find: false, ..s }
+}
+
+priv fn Cells.scroll(c: Cells, s: Spot, by: f32) -> Spot { Spot { top: std.f32.clamp(s.top + by, 0.0, c.most()), ..s } }
+
+/// The row at this place in the view.
+priv fn Cells.under(c: Cells, x: f32, y: f32, top: f32) -> Option<u64> {
+    if x < 0.0 || x >= c.w || y < 0.0 || y >= c.h { return .None }
+    let size = c.cell()
+    let at = ((y + top) / size.h).to_u64() * c.across() + std.num.min((x / size.w).to_u64(), c.across() - 1)
+    if at < c.n { .Some(at) } else { .None }
+}
+
+/// `by` rows back. A step over a whole line or page that is too long ends in the first line, in the same column.
+priv fn Cells.less(c: Cells, s: Spot, by: u64) -> u64 { if s.at >= by { s.at - by } else if by == 1 { 0 } else { s.at % c.across() } }
+priv fn Cells.more(c: Cells, s: Spot, by: u64) -> u64 { std.num.min(s.at + by, c.n - 1) }
+
+/// Where the current row is after `key`, or nothing for a key with no meaning here.
+priv fn Cells.moved(c: Cells, s: Spot, key: ui.KeyIn) -> Spot {
+    let step = c.cell().h
+    let page = std.num.max((c.h / step).to_u64(), 1)
+    if c.shape == Shape.Text {
+        return match key {
+            .Up => c.scroll(s, 0.0 - step)
+            .Down => c.scroll(s, step)
+            .PageUp => c.scroll(s, 0.0 - page.to_f32() * step)
+            .PageDown => c.scroll(s, page.to_f32() * step)
+            .Home => Spot { top: 0.0, ..s }
+            .End => Spot { top: c.most(), ..s }
+            _ => s
+        }
+    }
+    let at = match key {
+        .Up => c.less(s, c.across())
+        .Down => c.more(s, c.across())
+        .Left => c.less(s, 1)
+        .Right => c.more(s, 1)
+        .PageUp => c.less(s, page * c.across())
+        .PageDown => c.more(s, page * c.across())
+        .Home => 0
+        .End => c.n - 1
+        _ => s.at
+    }
+    c.to(s, at)
+}
+
+/// The scroll bar's thumb: how far down it is, and how long.
+priv fn Cells.thumb(c: Cells, top: f32) -> (f32, f32) {
+    if c.most() <= 0.0 { return (0.0, 0.0) }
+    let long = std.f32.max(24.0, c.h * c.h / (c.most() + c.h))
+    (top / c.most() * (c.h - long), long)
+}
+
+/// `text`, or as much of its start and its end as fits in `room`, so that the end of a file's name stays.
+priv fn cut<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let all: Vec<u32> = []
+    for c: u32 in text.chars() { all.push(c) }
+    let least: u64 = 0
+    let most = all.len()
+    while least < most {
+        let n = (least + most + 1) / 2
+        if v.measure_text(both_ends(all, n), font) <= room { least = n } else { most = n - 1 }
+    }
+    both_ends(all, least)
+}
+
+/// `n` of the letters, a third of them from the end.
+priv fn both_ends(all: [u32], n: u64) -> str {
+    let last = std.num.min(n / 3, 12)
+    let out = ""
+    for c in all[0..n - last] { out.push(std.text.from_scalar(c)) }
+    out.push("…")
+    for c in all[all.len() - last..] { out.push(std.text.from_scalar(c)) }
+    out
+}
+
+/// `n` rows in a box of this size, of which `row` gives one at a time. A press makes a row current, and a double press, Enter
+/// or Space opens it.
+pub fn many<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    l: Look,
+    key: str,
+    label: str,
+    shape: Shape,
+    n: u64,
+    size: ui.Size,
+    spot: Spot,
+    row: |u64| -> Row,
+    send: |Many| -> Msg,
+) {
+    if n == 0 { return }
+    let c = Cells { shape, n, w: size.w - BAR, h: size.h }
+    let s = c.kept(spot)
+    v.stack(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style { font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(CLEAR) })
+        v.button_box("action", label, .Fill, .Fill, st, send(if shape == Shape.Text { Many.To { spot: s } } else { Many.Open { at: s.at } }))
+        if shape != Shape.Text {
+            let now = row(s.at)
+            let value = words(now.label, 255)
+            if now.end != "" { value.push(", ${now.end}") }
+            if now.asked { value.push(", an agent asks about this") }
+            v.describe(0u8, "${value}, ${s.at + 1} of ${n}")
+        }
+        for k in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End, ui.KeyIn.PageUp, ui.KeyIn.PageDown] {
+            v.on_key(k, ui.Mods {}, send(.To { spot: c.moved(s, k) }))
+        }
+        v.on_input { move ev => match ev.kind {
+            .Wheel { dy, .. } => .Send(send(.To { spot: c.scroll(s, dy) }))
+            .Down { button: .Left, clicks } => if shape != Shape.Text && c.under(ev.x, ev.y, s.top) is .Some(at) {
+                .Send(send(if clicks == 2u32 { Many.Open { at } } else { Many.To { spot: c.to(s, at) } }))
+            } else { .Take }
+            _ => .Pass
+        } }
+
+        let h = c.cell().h
+        let (first, end) = c.seen(s.top)
+        let view = ui.ListAt { first, end, anchor: first, top: first.to_f32() * h - s.top, sticky: .None, count: c.lines() }
+        v.list("rows", ui.Box { w: .Fixed { pt: c.w }, h: .Fill }, view) { mut v =>
+            for line in first..end {
+                match shape {
+                    .List => {
+                        let r = row(line)
+                        row_of(mut v, l, line, Row { label: words(r.label, 255), ..r }, line == s.at, c.w)
+                    }
+                    .Tiles => v.row_ix(line, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+                        for i in line * c.across()..std.num.min((line + 1) * c.across(), n) { tile(mut v, l, i, row(i), i == s.at, c.cell()) }
+                    }
+                    .Text => {
+                        let mono = v.style(ui.Style { font: ui.Font.sized(TEXT_SMALL, ui.FACE_MONO), color: .Some(solid(l.ink)) })
+                        // The focus ring is over the edge.
+                        v.row_ix(line, ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left: GAP, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v => v.text("line", row(line).label, mono) }
+                    }
+                }
+            }
+        }
+        focus(mut v, l, c, s, owner)
+        let (y, long) = c.thumb(s.top)
+        if long > 0.0 {
+            v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: 2.0, top: y, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.rect("thumb", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: long }, style: v.style(ui.Style { radius: 3.5, bg: .Some(l.ctl()) }) })
+                v.on_drag { ev => match ev.kind {
+                    .Start => .Some(send(.To { spot: Spot { held: s.top, ..s } }))
+                    .Move => .Some(send(.To { spot: c.scroll(Spot { top: s.held, ..s }, ev.dy / (c.h - long) * c.most()) }))
+                    .End | .Cancel => .None
+                } }
+            }
+        }
+    }
+}
+
+/// The focus ring and the mark of the current row, over the rows. When that row is not all in view the ring goes round the whole box.
+priv fn focus<Msg>(mut v: ui.View<Msg>, l: Look, c: Cells, s: Spot, owner: ui.Id) {
+    let size = c.cell()
+    let x = (s.at % c.across()).to_f32() * size.w
+    let y = (s.at / c.across()).to_f32() * size.h - s.top
+    let seen = c.shape != Shape.Text && y >= -0.5 && y + size.h <= c.h + 0.5
+    let at = if seen { ui.Rect { x, y, w: size.w, h: size.h } } else { ui.Rect { x: 0.0, y: 0.0, w: c.w + BAR, h: c.h } }
+    v.col("focus", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, right: 0.0, top: std.f32.max(at.y, 0.0), bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        v.stack("row", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) { mut v =>
+            if seen && c.shape == Shape.List {
+                v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => mark(mut v, l, 3.0, 14.0) }
+            }
+            // The ring lies 4 points outside what it is for.
+            v.col("inner", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+                v.rect("ring", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: RADIUS_ROW - 4.0, focus_for: owner }) })
+            }
+        }
+    }
+}
+
+/// A large icon with the name under it.
+priv fn tile<Msg>(mut v: ui.View<Msg>, l: Look, i: u64, row: Row, now: bool, size: ui.Size) {
+    let st = v.style(ui.Style {
+        radius: RADIUS_ROW
+        bg: .Some(if now { solid(l.sel) } else if row.asked { solid(l.agent_tint) } else { CLEAR })
+        border: .Some(if now { l.ctl() } else if row.asked { solid(l.agent) } else { CLEAR })
+        border_w: if now { 1.0 } else { 1.5 }
+        clip_children: true
+    })
+    v.col_ix(i, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, pad: ui.Insets.xy(4.0, GAP), gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        let face = if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        let name = words(row.label, 255)
+        let shown = cut(mut v, name, ui.Font.sized(TEXT_SMALL, face), size.w - 2.0 * GAP)
+        if shown != name { v.describe(0u8, name) }
+        if row.icon is .Some(shape) { icon_of(mut v, "icon", shape, solid(l.ink2), 2.25) }
+        say(mut v, "label", shown, TEXT_SMALL, face, l.ink)
+    }
+}

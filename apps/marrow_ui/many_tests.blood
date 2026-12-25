@@ -1,0 +1,134 @@
+/// The control for many rows, without a screen.
+namespace marrow_ui
+
+priv enum LotMsg { Did { what: Many } }
+
+priv struct Lot { shape: Shape = .List, n: u64 = 10000, spot: Spot = Spot {}, opened: Option<u64> = .None, w: f32 = 400.0, h: f32 = 260.0 }
+
+priv struct Pile { scene: ui.Scene<LotMsg>, sh: ui.Window, s: Lot }
+
+priv fn draw_lot(s: Lot, mut v: ui.View<LotMsg>) {
+    many(mut v, LIGHT, "lot", "Files", s.shape, s.n, ui.Size { w: s.w, h: s.h }, s.spot
+        { i => Row { label: "file ${i}", end: "${i} KB", icon: .Some(.File) } }
+        { what => .Did { what } })
+}
+
+priv fn pile(move s: Lot) -> Pile {
+    let d = Pile { scene: ui.Scene.open<LotMsg>(256, s.w, s.h), sh: ui.Window.headless(LIGHT.theme()), s: move s }
+    d.scene.prefer(.Instant)
+    let _ = d.scene.step_with(d.s, mut d.sh, ui.OutlineText {}, draw_lot)
+    d
+}
+
+priv fn does(mut d: Pile, ev: ui.Input) {
+    feed(mut d.scene, mut d.sh, mut d.s, ev, false, { _ => ui.Menu.new<LotMsg>() }, { _, _ => () }, draw_lot) { mut s, move msg, move cmds =>
+        match msg { .Did { what } => match what {
+            .To { spot } => s.spot = spot
+            .Open { at } => s.opened = .Some(at)
+        } }
+        move cmds
+    }
+}
+
+priv fn press_at(mut d: Pile, x: f32, y: f32) {
+    does(mut d, .Down { x, y })
+    does(mut d, .Up { x, y })
+}
+
+test "ten thousand rows cost as much to draw as those in view" {
+    let d = pile(Lot {})
+    assert d.scene.slab.v.decl.len() < 90
+    does(mut d, .Key { key: .Tab })
+    does(mut d, .Key { key: .End })
+    assert d.s.spot.at == 9999 && d.s.spot.top == 260000.0 - 260.0
+    assert d.scene.slab.v.decl.len() < 90
+    assert tree(d.scene).contains("file 9999")
+    assert !tree(d.scene).contains("file 9000")
+}
+
+test "the keys move the current row and keep it in view" {
+    let d = pile(Lot {})
+    does(mut d, .Key { key: .Tab })
+    for (key, at) in [(ui.KeyIn.Up, 0u64), (ui.KeyIn.Down, 1), (ui.KeyIn.PageDown, 11), (ui.KeyIn.PageDown, 21), (ui.KeyIn.Up, 20), (ui.KeyIn.Home, 0), (ui.KeyIn.End, 9999), (ui.KeyIn.Down, 9999)] {
+        does(mut d, .Key { key })
+        assert d.s.spot.at == at
+        let y = at.to_f32() * ROW - d.s.spot.top
+        assert y >= 0.0 && y + ROW <= 260.0
+    }
+    does(mut d, .Key { key: .Enter })
+    assert d.s.opened == .Some(9999)
+}
+
+test "a press chooses the row under it and a double press opens it" {
+    let d = pile(Lot {})
+    press_at(mut d, 50.0, 26.0 * 3.5)
+    assert d.s.spot.at == 3 && d.s.opened is .None
+    press_at(mut d, 50.0, 26.0 * 3.5)
+    assert d.s.opened == .Some(3)
+}
+
+test "the wheel scrolls and leaves the current row as it is" {
+    let d = pile(Lot {})
+    does(mut d, .Wheel { x: 50.0, y: 90.0, dy: 100.0 })
+    assert d.s.spot == Spot { top: 100.0 }
+    does(mut d, .Wheel { x: 50.0, y: 90.0, dy: -300.0 })
+    assert d.s.spot.top == 0.0
+}
+
+test "the scroll bar takes the view along" {
+    let d = pile(Lot { n: 20 })   // twice as much as fits
+    does(mut d, .Down { x: 394.0, y: 60.0 })
+    does(mut d, .Move { x: 394.0, y: 100.0 })
+    does(mut d, .Move { x: 394.0, y: 125.0 })
+    assert (d.s.spot.top - 130.0).abs() < 0.01
+    does(mut d, .Move { x: 394.0, y: 900.0 })
+    assert (d.s.spot.top - 260.0).abs() < 0.01
+    does(mut d, .Up { x: 394.0, y: 900.0 })
+    assert d.s.spot.at == 0 && d.s.opened is .None
+}
+
+test "tiles stand in lines, and the keys go along and down" {
+    let d = pile(Lot { shape: .Tiles, n: 8 })   // three across
+    does(mut d, .Key { key: .Tab })
+    for (key, at) in [(ui.KeyIn.Right, 1u64), (ui.KeyIn.Down, 4), (ui.KeyIn.Down, 7), (ui.KeyIn.Down, 7), (ui.KeyIn.Left, 6), (ui.KeyIn.Up, 3), (ui.KeyIn.Up, 0), (ui.KeyIn.Up, 0)] {
+        does(mut d, .Key { key })
+        assert d.s.spot.at == at
+    }
+    press_at(mut d, 200.0, 100.0)
+    assert d.s.spot.at == 4
+    // There is no ninth.
+    press_at(mut d, 380.0, 200.0)
+    assert d.s.spot.at == 4
+}
+
+test "a text moves as a whole" {
+    let d = pile(Lot { shape: .Text, n: 100 })
+    does(mut d, .Key { key: .Tab })
+    does(mut d, .Key { key: .Down })
+    assert d.s.spot == Spot { top: 18.0 }
+    does(mut d, .Key { key: .End })
+    assert d.s.spot.top == 1800.0 - 260.0
+    does(mut d, .Key { key: .Enter })
+    assert d.s.opened is .None
+}
+
+test "the view stays inside when rows go away, and finds a row that the program chose" {
+    let d = pile(Lot { n: 5, spot: Spot { at: 40, top: 900.0 } })
+    does(mut d, .Key { key: .Tab })
+    does(mut d, .Key { key: .Up })
+    assert d.s.spot == Spot { at: 3 }
+    let d = pile(Lot { n: 100, spot: Spot { at: 40, find: true } })
+    does(mut d, .Key { key: .Tab })
+    does(mut d, .Key { key: .Up })
+    assert d.s.spot == Spot { at: 39, top: 41.0 * ROW - 260.0 }
+}
+
+test "a text file is shown line by line, without what hides or turns the letters" {
+    assert text_lines("a\tb\r\n\n  c\u{202e}d", 80) == ["a   b", "", "  cd"]
+    assert text_lines("abcdefg", 3) == ["abc", "def", "g"]
+    assert text_lines("one two three", 8) == ["one two ", "three"]
+    assert text_lines("one twothree", 5) == ["one ", "twoth", "ree"]
+    assert text_lines("  éé éé", 5) == ["  éé ", "éé"]
+    assert text_lines("", 3) == [""]
+    assert text_lines("a\n", 3) == ["a"]
+}

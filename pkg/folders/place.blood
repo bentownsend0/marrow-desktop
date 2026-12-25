@@ -1,0 +1,48 @@
+/// Paths as bytes, and where they lead.
+namespace folders
+
+/// The real path of something, without a link in it, and what is there.
+@derive(std.Eq, std.Show)
+pub struct Place { pub path: Vec<u8>, pub kind: Kind }
+
+/// Where `path` leads, through any links. It opens nothing, so a pipe or a device at the end does no harm.
+pub fn follow(path: [u8]) -> Place needs { std.os.Libc } fails { std.os.Errno } {
+    let root = std.os.DirFd.open_dir("/")?
+    defer std.os.DirFd.close_quiet(move root)
+    let it = root.open_at_bytes(path, HOLD | std.os.O_CLOEXEC, 0)?
+    defer std.os.close_quiet(move it)
+    let kind = entry_of(path, std.sys.stat_meta(it.fstat()?)).kind
+    let buf: [u8; 4096] = [0; 4096]
+    let n = std.os.readlinkat(root, held(it.borrow().raw_fd()), mut buf[..])?
+    // A longer path would come back cut, and lead somewhere else.
+    if n == buf.len() { fail std.os.Errno { code: std.os.ENAMETOOLONG } }
+    Place { path: buf[0..n].to_vec(), kind }
+}
+
+/// When something last came into the folder or left it.
+pub fn Folder.changed(f: Folder) -> std.time.Timestamp needs { std.os.Libc } fails { std.os.Errno } {
+    std.sys.stat_meta(f.dir.fstatat_bytes(std.bytes.of_str("."), 0)?).modified
+}
+
+/// Where the last name in `path` starts.
+priv fn cut_at(path: [u8]) -> u64 {
+    let at = path.len()
+    while at > 0 && path[at - 1] != '/' { at -= 1 }
+    at
+}
+
+/// The folder that `path` is in. That of "/" is "/".
+pub fn parent(path: [u8]) -> Vec<u8> {
+    let at = cut_at(path)
+    path[0..std.num.max(at, 2) - 1].to_vec()
+}
+
+/// The last name in `path`, or nothing for "/".
+pub fn leaf(path: [u8]) -> Vec<u8> { path[cut_at(path)..].to_vec() }
+
+pub fn join(path: [u8], name: [u8]) -> Vec<u8> {
+    let out = path.to_vec()
+    if path.len() > 0 && path[path.len() - 1] != '/' { out.push('/') }
+    for b in name { out.push(b) }
+    out
+}

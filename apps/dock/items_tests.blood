@@ -73,8 +73,13 @@ test "a press starts an app, brings its last window, or goes to its next one" {
     assert press(item(all, "Files"), w, 0xff000003u32) == .Bring { id: 0xff000000u32 }
     assert press(item(all, "Files"), w, 0xff000000u32) == .Bring { id: 0xff000002u32 }
     assert press(item(all, "Notes"), w, w.front()) == .Bring { id: 0xff000001u32 }
-    // The Bin is a folder in Files, and Files decides which window shows it.
+    // The Bin runs beside Files, in a window of its own.
     assert press(item(all, "Bin"), w, w.front()) == .Start { program: "files", arg: "bin" }
+    let both = desk(["marrow.files", "marrow.files.bin", "marrow.files"])
+    let now = items(fixed(), both, 20)
+    assert read(now) == "Files* Terminal Settings | Activity | Bin* "
+    assert press(item(now, "Bin"), both, both.front()) == .Bring { id: 0xff000001u32 }
+    assert press(item(now, "Files"), both, 0xff000001u32) == .Bring { id: 0xff000002u32 }
     // Its last window closed while the pointer was down.
     assert press(item(all, "Notes"), desk([]), 0u32) == .Nothing
 }

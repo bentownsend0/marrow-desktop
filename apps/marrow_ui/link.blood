@@ -144,6 +144,8 @@ priv linear struct Link {
     front: bool = false
     /// The `turn` of the menus in `menus`.
     turn: u64 = 0
+    /// The `about` of the menus in `menus`.
+    about: str = ""
     /// The bar does not know the newest state yet.
     due: bool = false
     retry: u64 = 0
@@ -157,11 +159,13 @@ priv fn hang_up(move k: Link) needs { std.sys.Net } {
 /// Tells the bar what changed, and gives the id of a pick, or 0. When the bar is not there it tries
 /// again after a second, so the order in which the programs start does not matter. The menus are looked at only
 /// when `turn` is new.
-priv fn share<Msg>(mut k: Link, menu: ui.Menu<Msg>, turn: u64, front: bool) -> u32 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
+priv fn share<Msg>(mut k: Link, menu: ui.Menu<Msg>, turn: u64, front: bool, about: str) -> u32 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
     // The serial changes with the menus and not when the bar hears of it, or a pick from the old ones would count.
-    if turn != k.turn {
+    let other = about != k.about
+    if turn != k.turn || other {
         k.turn = turn
-        if !menu.matches_wire(k.menus.view_of(), mut k.scratch) {
+        k.about = about.clone()
+        if other || !menu.matches_wire(k.menus.view_of(), mut k.scratch) {
             k.menus = menu.encode_bytes()
             k.serial = if k.serial == 0xffffffffu32 { 1u32 } else { k.serial + 1u32 }
             k.due = true

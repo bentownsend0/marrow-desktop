@@ -11,19 +11,20 @@ ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run desktop view shot vm-check isolation graphics pictures kernel check check-fast fuzz
+.PHONY: vm run desktop view shot vm-check isolation graphics pictures speed kernel check check-fast fuzz
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
 	vm/build.sh '$(VM)'
 
 run: ## Build the program in APP and start it on the desktop with ARGS. Only for code you trust, because it runs as the person
-	$(SEND) '$(APP)' . -C '$(CURDIR)/apps' marrow_ui | $(IN) marrow-run $(ARGS)
+	$(SEND) '$(APP)' . -C '$(CURDIR)/apps' marrow_ui -C '$(CURDIR)/pkg' folders | $(IN) marrow-run $(ARGS)
 
 view: ## Open the desktop in Screen Sharing, with the Mac's mouse and keyboard. It stays open until Control-C
 	@python3 -I vm/view.py '$(VM)'
 
-desktop: ## Build the wallpaper, the menu bar and the Dock, and start them. From then on they start with the desktop
+desktop: ## Build Files, and the wallpaper, the menu bar and the Dock, and start those three. From then on they start with the desktop
+	@$(MAKE) --no-print-directory run APP=apps/files ARGS=install
 	@for part in wallpaper menu_bar dock; do $(MAKE) --no-print-directory run APP=apps/$$part ARGS=session || exit; done
 
 shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine
@@ -60,6 +61,12 @@ pictures: ## Compare the gallery, a glass panel, the menu bar and the Dock on a 
 	$(SEND) . apps/gallery/pictures.sh docs/design/mockups/index.html | $(IN) sudo systemd-run --quiet --wait --pipe --collect \
 	  -p DynamicUser=yes -p StateDirectory=marrow-pictures -p WorkingDirectory=/var/lib/marrow-pictures \
 	  sh -ec 'tar -x; exec bash apps/gallery/pictures.sh /opt/marrow/bin docs/design/mockups/index.html'
+
+speed: ## Time Files with 10,000 files on a headless screen of 1280x800. It fails when that is slower than ticket 007 allows. Pictures end up in /var/lib/private/marrow-speed in the virtual machine
+	@$(MAKE) --no-print-directory run APP=apps/files ARGS=install
+	$(SEND) . apps/files/measure.sh apps/files/many-files.sh | $(IN) sudo systemd-run --quiet --wait --pipe --collect \
+	  -p DynamicUser=yes -p StateDirectory=marrow-speed -p WorkingDirectory=/var/lib/marrow-speed \
+	  sh -ec 'tar -x; exec bash apps/files/measure.sh /opt/marrow/bin/files apps/files/many-files.sh .'
 
 check: ## Run every check in the virtual machine: Blood packages, kernel tests, shell syntax and documents
 	@tools/in-vm.sh '$(VM)'
