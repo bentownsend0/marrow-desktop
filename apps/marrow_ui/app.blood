@@ -63,7 +63,7 @@ priv fn act_of<Msg>(mut menu: ui.Menu<Msg>, id: u32) -> Option<Msg> { if menu.is
 
 /// `run` for a panel from `ui.Window.open_layer`, which has no menus in the bar. It calls `poll` about
 /// 60 times a second, with the window, the state, the menus, a number that is new each time they may have changed, and whether the
-/// window has the keyboard. It gives the line of the menus that the person picked, or 0, and a message. One of them
+/// window has the keyboard. No input comes between losing the keyboard and the call that says so. It gives the line of the menus that the person picked, or 0, and a message. One of them
 /// goes to `on`, the line first. The scene holds the frame of the state, and its `quit` ends the window.
 ///
 /// `true` when `on` ended it. `false` when the window was closed from outside or the compositor has gone: `is_open` still
@@ -87,6 +87,9 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
     let look = look
     wear(mut sh, mut scene, look)
     let events = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    // How many of `events` there are, and how many of them the window has had.
+    let n: u64 = 0
+    let had: u64 = 0
     let front = false
     // Whether the pointer was in use when the window lost the keyboard, so that there was no focus ring.
     let ringless = false
@@ -126,12 +129,14 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
             if scene.quit { return true }
         }
 
-        let n = {
+        if had == n {
+            had = 0
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
-            sh.poll_window(16u64, mut into, mut scene, ui.OutlineText {})
+            n = sh.poll_window(16u64, mut into, mut scene, ui.OutlineText {})
         }
-        for i in 0..n {
-            let ev = events.get(i)
+        while had < n {
+            let ev = events.get(had)
+            had += 1
             // Only the window with the keyboard shows a focus ring.
             if ev.kind == ui.engine.EV_FOCUS && !front {
                 front = true
@@ -168,6 +173,8 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
             }
             if scene.quit { return true }
             if !route.alive() { return false }
+            // `poll` hears of it before the next input, also when the keyboard is back at once.
+            if ev.kind == ui.engine.EV_BLUR { break }
         }
     }
 }

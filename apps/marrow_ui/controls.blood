@@ -56,7 +56,7 @@ pub fn title<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str, w: f32) {
 // Icons
 
 @derive(Copy, Eq)
-pub enum Icon { Close, Plus, Down, Back, File, Folder, Tick, Lane, LaneOpen, Marrow, Network, NoNetwork }
+pub enum Icon { Close, Plus, Down, Back, File, Folder, Tick, Lock, Lane, LaneOpen, Marrow, Network, NoNetwork }
 
 /// A stroked 16 point icon. It says nothing by itself: name the control it stands in.
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) { icon_of(mut v, key, icon, ink, 1.0) }
@@ -99,6 +99,13 @@ priv fn icon_of<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color, b
             .Tick => {
                 c.line(spot(big, 3.5, 8.5), spot(big, 6.5, 11.5), st)
                 c.line(spot(big, 6.5, 11.5), spot(big, 12.5, 4.5), st)
+            }
+            .Lock => {
+                let round = ui.canvas.StrokeStyle { caps: ui.CAP_ROUND, ..st }
+                for (x, y, to_x, to_y) in [
+                    (3.5f32, 7.25f32, 12.5f32, 7.25f32), (12.5, 7.25, 12.5, 13.5), (12.5, 13.5, 3.5, 13.5), (3.5, 13.5, 3.5, 7.25)
+                    (5.25, 7.0, 5.25, 4.5), (5.25, 4.5, 6.75, 2.75), (6.75, 2.75, 9.25, 2.75), (9.25, 2.75, 10.75, 4.5), (10.75, 4.5, 10.75, 7.0)
+                ] { c.line(spot(big, x, y), spot(big, to_x, to_y), round) }
             }
             .Lane | .LaneOpen => {
                 c.line(spot(big, 2.5, 2.75), spot(big, 13.5, 2.75), st)
@@ -570,7 +577,7 @@ priv const FAR: f32 = 20000.0
 
 /// Whether this is a key again because it is held down, and one that may count only once: a press must not open and pick,
 /// or put one file after another in the Bin.
-priv fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space || key == .Backspace) }
+pub fn held(ev: ui.InputEvent) -> bool { ev.kind is .Key { key, repeat } && repeat && (key == .Enter || key == .Space || key == .Backspace) }
 
 /// Whether this opens a menu from its button. Enter and Space are here too, because what every button does
 /// with them comes from the last frame, and the choice may have changed since.
@@ -885,6 +892,15 @@ priv fn title_beside(ev: ui.InputEvent, n: u64, i: u64) -> Option<u64> {
         .Right => .Some((i + 1) % n)
         _ => .None
     }
+}
+
+/// What takes a press beside the only control of a panel that covers the screen. It comes before the control in the view.
+/// Tab stops at everything that takes a press, so this passes the focus on: `enter` gets whether that goes backwards.
+pub fn press_beside<Msg>(mut v: ui.View<Msg>, move press: Msg, enter: |bool| -> Msg) {
+    v.rect("beside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(CLEAR) }) })
+    v.on_click(move press)
+    v.on_input { move ev => if ev.kind is .Focus { .Send(enter(ev.mods.shift)) } else { .Pass } }
+    v.decorative()
 }
 
 /// What takes a press outside an open menu. It has no size, so it moves nothing.

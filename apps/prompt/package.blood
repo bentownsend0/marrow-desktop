@@ -1,0 +1,12 @@
+/// The questions that wait for the person: a notice, and the prompt that answers one (docs/adr/0005).
+Package {
+    name: "prompt"
+    src: "."
+    entry: "prompt.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "marrow_ui", allow_ffi: true }
+    ]
+    // Only to pass on what `std.os.unix_connect` needs.
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

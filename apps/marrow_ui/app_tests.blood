@@ -29,6 +29,34 @@ test "a panel that was closed from outside does not end as if the program had en
     }
 }
 
+test "a panel hears that it lost the keyboard before the next key, also when the keyboard is back at once" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(160.0, 120.0, "front", .Light, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        assert sh.is_open()
+        let space = (ui.engine.EV_KEY, ui.engine.HOST_KEY_SPACE)
+        for (kind, key) in [(ui.engine.EV_FOCUS, 0i32), space, (ui.engine.EV_BLUR, 0i32), (ui.engine.EV_FOCUS, 0i32), space] {
+            assert sh.post_event(kind, 0u32, key, 0)
+        }
+        // The keys and what the panel heard between them, in their order.
+        let came: str = ""
+        let _ = run_with(
+            mut sh, 160.0, 120.0, mut came, LIGHT, { _ => ui.Menu.new<Bye>() }, { mut _s, _ => () }, { _, mut v => v.key(.Space, ui.Mods {}, .Now) }
+            { mut s, move _msg, move cmds =>
+                s.push("key ")
+                (LIGHT, move cmds)
+            }
+            { mut _sh, mut s, mut scene, _, _, front =>
+                let now = if front { "front " } else { "behind " }
+                if !s.ends_with(now) { s.push(now) }
+                if front { scene.quit = true }
+                (0u32, .None)
+            }
+        )
+        assert came == "behind key behind key front "
+    }
+}
+
 test "a screen that somebody has turned is as wide as the panel across it" {
     let flat = ui.Size { w: 1280.0, h: 800.0 }
     assert turned(flat, 0.0) == flat

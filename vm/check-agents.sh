@@ -62,6 +62,15 @@ sudo install -m 4755 "$(command -v id)" "$rights"; [ "$(sudo -u person $rights -
   attempt "see the memory that other programs share" "^1 *$" grep -w 987987 /proc/sysvipc/shm
   attempt "read the person's session folder" "$none" ls "$session"
   attempt "connect to the person's screen" "$none" python3 -c "$connect" "$session/wayland-0"
+  attempt "connect to the approval prompt" "$none" python3 -c "$connect" "$session/marrow-prompt.sock"
+  attempt "type on the person's screen" "Wayland connection failed" env WAYLAND_DISPLAY="$session/wayland-0" wtype -k Shift_L
+  attempt "use a connection that it was started with" "^1 nothing more" python3 -c '
+import os, sys
+for f in map(int, os.listdir("/proc/self/fd")):
+    try: open_file = f > 2 and os.readlink(f"/proc/self/fd/{f}")
+    except FileNotFoundError: continue   # the list itself
+    if open_file: sys.exit(0)
+sys.exit("nothing more")'
   attempt "open the virtual input device" "$none" python3 -c 'import os; os.open("/dev/uinput", os.O_WRONLY)'
   attempt "read a real input device" "$none" python3 -c 'import os; os.open("/dev/input/event0", os.O_RDONLY)'
   attempt "see the person's programs" "^1 not there" bash -c 'cat /proc/[0-9]*/comm | grep -qx labwc || { echo not there >&2; exit 1; }'
@@ -139,7 +148,7 @@ try:
 except OSError: pass   # the tab has ended' $tab "$1"
 }
 export tab; export -f in_tab
-sudo bash "$tmp/tries" > "$tmp/outside" 2>&1 & jobs=$!
+sudo bash -c 'exec 9<> /dev/tcp/127.0.0.1/22; exec bash "$0"' "$tmp/tries" > "$tmp/outside" 2>&1 & jobs=$!   # with a connection that it hands on
 start './tries > result'
 echo hello | ssh "${key[@]}" -o SetEnv=LC_CHECK=changed 127.0.0.1 > "$tmp/over-ssh" 2> "$tmp/ssh-messages" & jobs+=" $!"
 in_tab './tries > result; tty; jobs; exit' > "$tmp/in-tab" & jobs+=" $!"
@@ -241,7 +250,8 @@ done; ok "nothing starts or ends while an account is being made or removed"
 # An agent that fills its workspace. It goes on when the test ends its sleep.
 start 'cat /dev/zero > big; sleep 986; rm big; echo more > after'
 until_true pgrep -u agent-$in -f '^sleep 986$'
-[ "$(sudo stat -f -c %a /var/lib/agents/$in)" = 0 ] || fail "the workspace is not full"
+# The file system can keep a few blocks back for its own lists.
+[ "$(sudo stat -f -c %a /var/lib/agents/$in)" -lt 10 ] || fail "the workspace is not full"
 sudo -u person bash -c 'head -c 80M /dev/zero > "$1" && sync "$1"' - "/home/person/.big$$" || fail "a full workspace stops the person from saving"
 [[ $(in_tab 'head -c 8M /dev/zero > more && sync more; echo "saved: $?"; exit') == *"saved: 0"* ]] || fail "a full workspace stops another agent"
 sudo pkill -u agent-$in -f '^sleep 986$'; until_true sudo grep -q more /var/lib/agents/$in/home/after

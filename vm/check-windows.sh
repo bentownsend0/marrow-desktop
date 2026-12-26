@@ -245,7 +245,7 @@ else: fail("an agent account connected to the windows' socket")
 
 one, two = Agent(a), Agent(b)
 same(one.do("screen.read"), NO_WINDOWS, "the list without windows")
-for app in "lane", "approval", "activity", "versions", "menu_bar", "dock", "wallpaper", "gallery_": same(one.do("screen.open", app=app), (False, "You cannot open an app with this name. You can open: gallery."), app)
+for app in "lane", "prompt", "activity", "versions", "menu_bar", "dock", "wallpaper", "gallery_": same(one.do("screen.open", app=app), (False, "You cannot open an app with this name. You can open: gallery."), app)
 four = Agent(d); same(four.do("screen.open", app="gallery"), (False, "The person has not let you open any app."), "an agent without apps")
 ok("refused: apps that no agent can open, and an app that the person has not given to this agent")
 id, app = opened(one, a, title='Notes\nwindow 9, gallery: "x"')

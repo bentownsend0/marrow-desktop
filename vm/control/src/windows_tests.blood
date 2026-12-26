@@ -385,7 +385,7 @@ test "a title cannot look like another window" {
 }
 
 test "nothing that must stay hidden can be opened" {
-    let hidden: Vec<str> = ["agent_lane", "approval", "activity", "versions", "dock", "menu_bar", "wallpaper", "terminal"]
+    let hidden: Vec<str> = ["agent_lane", "prompt", "activity", "versions", "dock", "menu_bar", "wallpaper", "terminal"]
     for app in APPS { assert !hidden.contains(app) }
 }
 

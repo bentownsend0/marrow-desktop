@@ -106,6 +106,20 @@ test "the scroll bar takes the view along" {
     assert (d.s.spot.top - 260.0).abs() < 0.01
     does(mut d, .Up { x: 394.0, y: 900.0 })
     assert d.s.spot.at == 0 && d.s.opened is .None
+    // Let go, it stays, and a press beside the thumb does nothing.
+    does(mut d, .Move { x: 394.0, y: 40.0 })
+    press_at(mut d, 394.0, 40.0)
+    assert d.s.spot == Spot { top: d.s.spot.top } && (d.s.spot.top - 260.0).abs() < 0.01
+}
+
+test "the scroll bar is no stop for Tab" {
+    for shape in [Shape.List, Shape.Tiles, Shape.Text] {
+        let d = pile(Lot { shape })
+        for _ in 0..2 {
+            does(mut d, .Key { key: .Tab })
+            assert d.scene.focused() == ui.Id.root().child("lot").child("action")
+        }
+    }
 }
 
 test "tiles stand in lines, and the keys go along and down" {

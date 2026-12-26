@@ -13,8 +13,8 @@ pub struct Spot {
     top: f32 = 0.0
     /// The next draw brings the current row into view. For a program that chose a row itself.
     find: bool = false
-    /// `top` when the person took hold of the scroll bar.
-    held: f32 = 0.0
+    /// While the person drags the scroll bar: how far below the top of its thumb the pointer took hold.
+    held: Option<f32> = .None
 }
 
 @derive(Copy, Eq)
@@ -180,6 +180,7 @@ pub fn many<Msg: std.Clone>(
             if now.asked { value.push(", an agent asks about this") }
             v.describe(0u8, "${value}, ${s.at + 1} of ${n}")
         }
+        let (y, long) = c.thumb(s.top)
         // Not with `on_key` or the button's own Enter: those answer for the frame on show, and a second key before the next
         // frame would start from the same row again.
         v.on_input { move ev => match ev.kind {
@@ -193,6 +194,10 @@ pub fn many<Msg: std.Clone>(
                 }
             }
             .Wheel { dy, .. } => .Send(send(.To { spot: c.scroll(s, dy) }))
+            // The thumb has no handler of its own, because that would make it a stop for Tab.
+            .Down { button: .Left, .. } if ev.x >= c.w && ev.y >= y && ev.y < y + long => .Send(send(.To { spot: Spot { held: .Some(ev.y - y), ..s } }))
+            .Move => if s.held is .Some(grip) { .Send(send(.To { spot: c.scroll(Spot { top: 0.0, ..s }, (ev.y - grip) / (c.h - long) * c.most()) })) } else { .Pass }
+            .Up { .. } | .Cancel => if s.held is .Some(_) { .Send(send(.To { spot: Spot { held: .None, ..s } })) } else { .Pass }
             .Down { button: .Left, clicks } => if shape != Shape.Text && c.under(ev.x, ev.y, s.top) is .Some(at) {
                 .Send(send(if clicks == 2u32 { Many.Open { at } } else { Many.To { spot: c.to(s, at) } }))
             } else { .Take }
@@ -221,16 +226,10 @@ pub fn many<Msg: std.Clone>(
             }
         }
         focus(mut v, l, c, s, owner)
-        let (y, long) = c.thumb(s.top)
         if long > 0.0 {
             v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: 2.0, top: y, bottom: 0.0 } }) { mut v =>
                 v.decorative()
                 v.rect("thumb", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: long }, style: v.style(ui.Style { radius: 3.5, bg: .Some(l.ctl()) }) })
-                v.on_drag { ev => match ev.kind {
-                    .Start => .Some(send(.To { spot: Spot { held: s.top, ..s } }))
-                    .Move => .Some(send(.To { spot: c.scroll(Spot { top: s.held, ..s }, ev.dy / (c.h - long) * c.most()) }))
-                    .End | .Cancel => .None
-                } }
             }
         }
     }

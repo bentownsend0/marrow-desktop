@@ -1,0 +1,231 @@
+/// What the person sees of the questions that wait: a notice with a Review button, and the prompt that answers one.
+/// Only what is decided here counts as an answer, so everything that must not answer is refused here too.
+namespace prompt
+
+/// The width of both.
+pub const WIDE: f32 = 326.0
+/// Where both are: under the menu bar, at the right.
+priv const RIGHT: f32 = 10.0
+priv const TOP: f32 = 52.0
+priv const PAD: f32 = 16.0
+/// The prompt takes answers when it has been on the screen for this long. A key or a click from before was not meant for it.
+pub const SEEN: u64 = 500000000
+/// More than one turn takes. A longer one counts as this much, because nothing says what the screen showed meanwhile.
+priv const TURN: u64 = 50000000
+/// Most questions at once.
+priv const MOST: u64 = 100
+
+@derive(Copy, Eq)
+pub enum Msg {
+    /// `id` is the question that the notice shows.
+    Review { id: u32 }
+    /// Escape. It answers nothing, so it always works.
+    Later
+    /// The close button, or a press beside the prompt. The second press of a double press on Review comes here too.
+    Close
+    Answer { id: u32, yes: bool }
+    To { spot: marrow_ui.Spot }
+    /// Tab came to the prompt, from its end when `back`.
+    Enter { back: bool }
+    /// Something in the state is new.
+    Fresh
+    /// The other panel's turn.
+    Swap
+}
+
+pub struct State {
+    look: marrow_ui.Look
+    /// The questions that wait, without the one in the prompt. Review shows the first.
+    waiting: Vec<Ask> = []
+    /// The question in the prompt.
+    open: Option<Ask> = .None
+    /// The paths of `open`, as the person sees them.
+    rows: Vec<str> = []
+    spot: marrow_ui.Spot = marrow_ui.Spot {}
+    /// The highest number of a question so far.
+    newest: u32 = 0
+    /// How long the prompt has been on the screen with the keyboard.
+    seen: u64 = 0
+    /// Nobody waits for the answer to `open` any more.
+    ended: bool = false
+    /// What the person has answered, until it is sent.
+    answer: Option<(u32, bool)> = .None
+    /// Whether this is the panel with the keyboard, over the whole screen.
+    over: bool = false
+}
+
+pub fn menus(_s: State) -> ui.Menu<Msg> { ui.Menu.new<Msg>() }
+pub fn settle(mut _s: State, _scene: ui.Scene<Msg>) {}
+
+/// Whether the question in the prompt can be answered now.
+priv fn takes(s: State) -> bool { s.seen >= SEEN && !s.ended }
+
+/// Adds what the control service said.
+pub fn hear(mut s: State, move t: Told) fails { std.Malformed } {
+    match move t {
+        .Waiting { ask } => {
+            if ask.id <= s.newest || s.waiting.len() + (if s.open is .Some(_) { 1u64 } else { 0u64 }) >= MOST { fail std.Malformed { at: 0 } }
+            s.newest = ask.id
+            s.waiting.push(move ask)
+        }
+        .Gone { id } => {
+            // The prompt stays, or a press on an answer would go to what is behind it.
+            if s.open is .Some(o) && o.id == id { s.ended = true }
+            if s.answer is .Some(a) && a.0 == id { s.answer = .None }
+            let left: Vec<Ask> = []
+            for a in s.waiting { if a.id != id { left.push(a.clone()) } }
+            s.waiting = move left
+        }
+    }
+}
+
+/// Counts `ns` more on the screen, and says whether that changes what the prompt takes. The time begins again when it loses the
+/// keyboard (`front` is `false`): what the person types then is meant for something else, and may come here late.
+pub fn show_for(mut s: State, ns: u64, front: bool) -> bool {
+    let before = takes(s)
+    // The keyboard may have come at the end of the first turn with it, so that one counts as nothing.
+    s.seen = if !front { 0 } else if s.seen == 0 { 1 } else { std.num.min(s.seen + std.num.min(ns, TURN), SEEN) }
+    takes(s) != before
+}
+
+/// Takes the prompt away. A question without an answer waits again, after the others, so that Review comes to each of them.
+priv fn shut(mut s: State) {
+    if std.mem.replace(mut s.open, .None) is .Some(a) && !s.ended { s.waiting.push(a.clone()) }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    match msg {
+        .Review { id } => if s.open is .None && s.waiting.len() > 0 && s.waiting[0].id == id {
+            let first = s.waiting[0].clone()
+            let _ = s.waiting.remove(0) ?? { return (s.look, move cmds) }
+            s.rows = rows(first.paths, marrow_ui.letters(LIST))
+            s.open = .Some(first)
+            s.spot = marrow_ui.Spot {}
+            s.seen = 0
+            s.ended = false
+        }
+        .Later => shut(mut s)
+        .Close => if s.seen >= SEEN { shut(mut s) }
+        .Answer { id, yes } => if takes(s) && s.open is .Some(a) && a.id == id {
+            s.answer = .Some((id, yes))
+            s.open = .None
+        }
+        .To { spot } => s.spot = spot
+        .Enter { back } => {
+            let card = ui.Id.root().child("all").child("place").child("card")
+            cmds.focus(if back { card.child("close").child("at").child("button").child("action") } else {
+                card.child("text").child("paths").child("rows").child("action")
+            })
+        }
+        .Fresh => ()
+        .Swap => cmds.quit()
+    }
+    (s.look, move cmds)
+}
+
+/// What the running panel must do next. `fresh` says that the state has changed.
+priv fn next(s: State, fresh: bool) -> Option<Msg> {
+    if s.over != (s.open is .Some(_)) || (!s.over && s.waiting.len() == 0) { return .Some(.Swap) }
+    if fresh { .Some(.Fresh) } else { .None }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !s.over {
+            notice(mut v, s)
+            return
+        }
+        v.key(.Escape, ui.Mods {}, .Later)
+        marrow_ui.press_beside(mut v, .Close) { back => .Enter { back } }
+        let high = v.height()
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: RIGHT, top: TOP, bottom: 0.0 } }) { mut v =>
+            if s.open is .Some(a) { card(mut v, s, a, high) }
+        }
+    }
+}
+
+/// The heading of the notice, and the question that Review shows.
+priv fn news(s: State) -> (str, str) {
+    if s.waiting.len() == 0 { return ("", "") }
+    (if s.waiting.len() == 1 { "Waiting for you" } else { "${s.waiting.len()} questions for you" }, marrow_ui.words(s.waiting[0].title, 32))
+}
+
+/// The notice, in a panel or in the agent lane.
+pub fn notice(mut v: ui.View<Msg>, s: State) {
+    let (title, text) = news(s)
+    let id: u32 = if s.waiting.len() > 0 { s.waiting[0].id } else { 0 }
+    // Each question has a button of its own, so a press that began on the one before opens nothing.
+    marrow_ui.notice(mut v, s.look, "notice${id}", marrow_ui.Notice { title, text, action: "Review" }, .Review { id })
+}
+
+/// The width of the list of paths.
+priv const LIST: f32 = 292.0
+
+/// The prompt, in a panel or in the agent lane of a screen that is `high`.
+pub fn card(mut v: ui.View<Msg>, s: State, a: Ask, high: f32) {
+    let l = s.look
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(PAD)
+        radius: 22.0
+        bg: .Some(marrow_ui.solid(l.win))
+        border: .Some(marrow_ui.solid(l.agent))
+        border_w: 1.5
+        shadow_blur: 26.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.24
+        // A press on an empty part must not go to what is behind.
+        overlay: true
+    })
+    let title = marrow_ui.words(a.title, 200)
+    v.stack("card", ui.Box { w: .Fixed { pt: WIDE }, h: .Hug, style: st }) { mut v =>
+        v.describe_dialog()
+        v.describe(0u8, title)
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            let head = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(marrow_ui.solid(l.ink)) })
+            // The close button is beside it.
+            v.text_box("title", title, .Fixed { pt: WIDE - 2.0 * PAD - 24.0 }, .Hug, head)
+            if a.reason != "" {
+                marrow_ui.said(mut v, l, "said", a.agent, a.reason)
+            } else {
+                marrow_ui.label(mut v, l, "who", "${marrow_ui.words(a.agent, 40)} asks this and gives no reason.")
+            }
+            let whole = s.rows.len().to_f32() * marrow_ui.TEXT_LINE
+            let tall = std.f32.min(whole, std.f32.clamp(high - 500.0, 3.0 * marrow_ui.TEXT_LINE, 12.0 * marrow_ui.TEXT_LINE))
+            let edge = v.style(ui.Style { radius: 10.0, border: .Some(l.line()), border_w: 1.0, pad: ui.Insets.xy(1.0, 8.0) })
+            v.col("paths", ui.Box { w: .Fill, h: .Hug, style: edge }) { mut v =>
+                let what = if a.paths.len() == 1 { "The file" } else { "The ${a.paths.len()} files" }
+                marrow_ui.many(mut v, l, "rows", what, .Text, s.rows.len(), ui.Size { w: LIST, h: tall }, s.spot, { i => marrow_ui.Row { label: s.rows[i].clone() } }) { m =>
+                    match m {
+                        .To { spot } => .To { spot }
+                        .Open { .. } => .Fresh
+                    }
+                }
+            }
+            if tall < whole {
+                marrow_ui.label(mut v, l, "more", if a.paths.len() == 1 { "Scroll to see the whole path." } else { "${a.paths.len()} files. Scroll to see all of them." })
+            }
+            v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                reply(mut v, s, "no", a.no, .Answer { id: a.id, yes: false })
+                reply(mut v, s, "yes", a.yes, .Answer { id: a.id, yes: true })
+            }
+            v.row("lock", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                marrow_ui.icon(mut v, "icon", .Lock, marrow_ui.solid(l.ink2))
+                marrow_ui.small(mut v, l, "text", if s.ended { "This question is no longer waiting." } else { "Only you can answer. Agents can't press these." })
+            }
+        }
+        v.row("close", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+            // It stands closer to the edge than the text.
+            v.stack("at", ui.Box { w: .Fixed { pt: marrow_ui.ROW - 8.0 }, h: .Fixed { pt: marrow_ui.ROW - 8.0 } }) { mut v =>
+                marrow_ui.icon_button(mut v, l, "button", if s.ended { "Close" } else { "Answer later" }, .Close, false, .Close)
+            }
+        }
+    }
+}
+
+/// One of the two answers. They look the same, because Marrow does not say which one is right.
+priv fn reply(mut v: ui.View<Msg>, s: State, key: str, label: str, move msg: Msg) {
+    let off = !takes(s)
+    marrow_ui.button(mut v, s.look, key, marrow_ui.words(label, 40), marrow_ui.Button { w: .Fill, h: 34.0, off }, move msg)
+    // A press counts when it is let go, so one that began too early must not begin at all.
+    v.on_input { move ev => if marrow_ui.held(ev) || (off && ev.kind is .Down { .. }) { .Take } else { .Pass } }
+}

@@ -18,7 +18,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [010: Start the control service](completed/010-start-the-control-service.md) | finished |
 | [011: Add actions for the built-in apps](011-add-actions-for-the-built-in-apps.md) | 008, 022, 025 |
 | [012: Isolate agent accounts](completed/012-isolate-agent-accounts.md) | finished |
-| [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
+| [013: Build the approval prompt](completed/013-build-the-approval-prompt.md) | finished |
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
 | [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033, 036, 039 to 041 |
 | [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
@@ -43,11 +43,12 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [035: Make Marrow easy to install](035-make-marrow-easy-to-install.md) | 007, 008 |
 | [036: Add agents' tabs to Terminal](036-add-agents-tabs-to-terminal.md) | 008, 012, 024 |
 | [037: Connect screen readers](037-connect-screen-readers.md) | 007 |
+| [038: Draw right-to-left text](038-draw-right-to-left-text.md) | 007, 013 |
 | [039: Let agents change files in granted folders](039-let-agents-change-granted-folders.md) | 020 |
 | [040: Cross into volumes that Marrow made](040-cross-into-volumes-that-marrow-made.md) | 039 |
 | [041: Let agents see their windows of Files](completed/041-let-agents-see-their-windows-of-files.md) | finished |
 
-Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
+Ticket 018 can wait until after 015, because ticket 013 found that labwc is enough.
 
 ## Kernel, second milestone
 

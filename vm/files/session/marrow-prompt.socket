@@ -1,0 +1,14 @@
+# Where the control service shows the questions of agents to the person (docs/adr/0012). It connects when one waits, and the
+# connection stays until none does.
+[Unit]
+Description=Questions of agents
+PartOf=marrow-session.target
+
+[Socket]
+# The folder of the person's session, which agent accounts cannot open.
+ListenStream=%t/marrow-prompt.sock
+SocketMode=0600
+Accept=yes
+# Two prompts would each hold the keyboard. A second connection ends at once, and the control service tries again.
+MaxConnections=1
+TriggerLimitIntervalSec=0

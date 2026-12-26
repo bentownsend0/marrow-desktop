@@ -1,0 +1,146 @@
+/// Shows the questions of agents to the person. systemd starts it when the control service connects to its socket, which is its
+/// standard input, and it ends with that connection. `prompt keys` opens the prompt from the keyboard, for the key in
+/// vm/files/labwc/rc.xml.
+///
+/// It has two panels, because a panel cannot begin to take the keyboard later. The notice never takes it. The prompt holds it
+/// until the person has answered or closed it.
+namespace prompt
+
+/// The notice is this high, with one line of text.
+priv const HIGH: f32 = 62.0
+/// The menu bar keeps 50 points for itself.
+priv const UNDER: i32 = 2
+
+/// What this program talks to.
+priv linear struct World {
+    service: std.os.Fd
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    post: marrow_ui.Post
+    /// Why the service cannot be heard any more, or "" when it has gone.
+    wrong: str = ""
+}
+
+priv fn leave(move w: World) needs { std.sys.Net } {
+    let World { service, post, .. } = move w
+    std.sys.Net.close_quiet(move service)
+    post.shut()
+}
+
+/// Hears the service and the key, and sends the answer. It says whether the state has changed, or `.None` when the service has gone.
+priv fn tend(mut s: State, mut w: World) -> Option<bool> needs { std.sys.Net } {
+    let fresh = false
+    let there = marrow_ui.hear_some(w.service, mut w.got, w.got.len() + 65536)
+    try {
+        while told(mut w.got)? is .Some(t) {
+            hear(mut s, t)?
+            fresh = true
+        }
+    } catch {
+        std.Malformed { .. } => {
+            w.wrong = "the control service sent something that is no question"
+            return .None
+        }
+    }
+    if std.mem.replace(mut s.answer, .None) is .Some(a) { w.out.push_bytes(answer(a.0, a.1).view_of()) }
+    if there && marrow_ui.send_some(w.service, mut w.out) { .Some(fresh) } else { .None }
+}
+
+/// One turn of a panel. `there` becomes `false` when the service has gone.
+priv fn turn(mut s: State, mut w: World, mut c: marrow_ui.Choice, mut there: bool) -> Option<Msg> needs { std.sys.Net, std.sys.Fs } {
+    let first: u32 = if s.waiting.len() > 0 { s.waiting[0].id } else { 0 }
+    let keys = marrow_ui.knocked(w.post.listener)
+    let .Some(heard) = tend(mut s, mut w) else {
+        there = false
+        return .Some(.Swap)
+    }
+    // Only for the question that the person could see when they pressed the key.
+    if keys && first > 0 && !s.over { return .Some(.Review { id: first }) }
+    let fresh = heard
+    if c.renew() {
+        s.look = c.look
+        fresh = true
+    }
+    next(s, fresh)
+}
+
+/// Shows the panel `sh` until it is the turn of the other one. `.None` when it or the compositor has gone, and `false` when the service has.
+priv fn panel(mut sh: ui.Window, size: ui.Size, mut s: State, mut w: World, mut c: marrow_ui.Choice) -> Option<bool> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let there = true
+    let look = s.look
+    let last = std.sys.Clock.now()
+    // The first question that a screen reader has not read out yet.
+    let said = ""
+    let own = marrow_ui.run_with(mut sh, size.w, size.h, mut s, look, menus, settle, draw, on) { mut sh, mut s, mut _scene, _, _, front =>
+        let msg = turn(mut s, mut w, mut c, mut there)
+        let now = std.sys.Clock.now()
+        // Blood says this when the compositor has a frame.
+        if s.over && show_for(mut s, now - last, front && sh.last_gpu_us > 0) && msg is .None { msg = .Some(.Fresh) }
+        last = now
+        let (title, text) = news(s)
+        if !s.over && "${title}. ${text}" != said {
+            said = "${title}. ${text}"
+            let _ = sh.a11y_announce(said, true)
+        }
+        (0u32, move msg)
+    }
+    if own { .Some(there) } else { .None }
+}
+
+/// Shows what waits until the service or the compositor has gone.
+priv fn show(mut w: World, move c: marrow_ui.Choice) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.WaylandHost } {
+    let corner = ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(UNDER), right: .Some(10), keyboard: .None }
+    let whole = ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(0), right: .Some(0), bottom: .Some(0), left: .Some(0), exclusive_zone: -1, keyboard: .Exclusive }
+    let s = State { look: c.look }
+    let all = ui.Size { w: 0.0, h: 0.0 }
+    loop {
+        if s.open is .None && s.waiting.len() == 0 {
+            // An answer that was just given goes out here.
+            let .Some(_) = tend(mut s, mut w) else { return 0u8 }
+            let _ = marrow_ui.knocked(w.post.listener)
+            if s.waiting.len() == 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+            continue
+        }
+        s.over = s.open is .Some(_)
+        let size = if s.over { all } else { ui.Size { w: WIDE, h: HIGH } }
+        let sh = ui.Window.open_layer(size.w, size.h, if s.over { "Question" } else { "Notice" }, s.look.theme(), .FloatingPanel {}, if s.over { whole } else { corner })
+        // The prompt comes only after a notice.
+        if !s.over { all = marrow_ui.screen(sh, 0.0) }
+        let there = panel(mut sh, size, mut s, mut w, mut c)
+        sh.close()
+        match there {
+            .None => return 1u8
+            .Some(service) => if !service { return 0u8 }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+        let args = std.os.args()
+        let .Some(path) = marrow_ui.own_path("marrow-prompt-keys") else {
+            std.sys.Stdio.eprintln("XDG_RUNTIME_DIR is not set")
+            return 1u8
+        }
+        if args.len() > 0 && args[0] == "keys" {
+            // Without a question there is nothing to open, and no program that listens.
+            let _ = marrow_ui.knock(path)
+            return 0u8
+        }
+        try {
+            let post = marrow_ui.listen(path)?
+            let w = World { service: std.os.from_raw(0i32), post: move post }
+            defer { leave(w) }
+            std.sys.Net.set_nonblocking(w.service, true)?
+            let code = show(mut w, marrow_ui.choice(""))
+            if w.wrong == "" { return code }
+            std.sys.Stdio.eprintln(w.wrong)
+            1u8
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln(if kind is .Exists { "a prompt runs already" } else { "cannot listen at ${path}, or standard input is no socket" })
+                1u8
+            }
+        }
+    }
+}

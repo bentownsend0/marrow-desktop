@@ -1,0 +1,11 @@
+[Unit]
+Description=The questions of agents
+PartOf=marrow-session.target
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/opt/marrow/bin/prompt
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+TimeoutStopSec=5

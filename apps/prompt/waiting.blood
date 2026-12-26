@@ -1,0 +1,78 @@
+/// What the control service and this program say to each other. Every number is 32 bits, lowest byte first.
+namespace prompt
+
+/// Most bytes of one message, without its length.
+pub const MOST_TOLD: u64 = 1048576
+
+/// A question that waits for the person. The control service writes all of it but `reason`, which is the agent's.
+pub struct Ask {
+    /// Higher than each one before it in the connection.
+    id: u32
+    agent: str
+    /// "Move 1 file to the Bin?"
+    title: str
+    yes: str
+    no: str
+    /// What the agent gives as its reason, or "".
+    reason: str
+    /// The full path of everything that the answer is about.
+    paths: Vec<str>
+}
+
+pub enum Told {
+    Waiting { ask: Ask }
+    /// Nobody waits for the answer any more.
+    Gone { id: u32 }
+}
+
+/// Takes the first message off `got`, or gives `.None` until all of it is there. It is its length, what it is, the id, and for a
+/// question its texts and then its paths. Each text is its length and its bytes.
+pub fn told(mut got: std.bytes.Bytes) -> Option<Told> fails { std.Malformed } {
+    if got.len() < 4 { return .None }
+    let n = std.bytes.load_u32_le(got.view_of(), 0).to_u64()
+    if n < 5 || n > MOST_TOLD { fail std.Malformed { at: 0 } }
+    if got.len() < n + 4 { return .None }
+    let all = got.view_range(4, n + 4)
+    let id = std.bytes.load_u32_le(all, 1)
+    let at: u64 = 5
+    let told: Told = match all[0] {
+        1u8 => {
+            let agent = text(all, mut at)?
+            let title = text(all, mut at)?
+            let yes = text(all, mut at)?
+            let no = text(all, mut at)?
+            let reason = text(all, mut at)?
+            let paths: Vec<str> = []
+            while at < n {
+                let path = text(all, mut at)?
+                if !path.starts_with("/") { fail std.Malformed { at } }
+                paths.push(path)
+            }
+            // A question about nothing would hide what it is about.
+            if paths.len() == 0 { fail std.Malformed { at } }
+            .Waiting { ask: Ask { id, agent, title, yes, no, reason, paths } }
+        }
+        2u8 => .Gone { id }
+        _ => fail std.Malformed { at: 4 }
+    }
+    if at != n { fail std.Malformed { at } }
+    marrow_ui.drop_front(mut got, n + 4)
+    .Some(told)
+}
+
+priv fn text(all: [u8], mut at: u64) -> str fails { std.Malformed } {
+    if at + 4 > all.len { fail std.Malformed { at } }
+    let end = at + 4 + std.bytes.load_u32_le(all, at).to_u64()
+    if end > all.len { fail std.Malformed { at } }
+    let said = std.text.from_utf8_slice(all[at + 4..end]) ?? { fail std.Malformed { at } }
+    at = end
+    said
+}
+
+/// The person's answer to the question `id`.
+pub fn answer(id: u32, yes: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(id)
+    out.push_byte(if yes { 1u8 } else { 0u8 })
+    out
+}

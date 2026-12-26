@@ -1,0 +1,134 @@
+/// Paths as the person must see them before an answer. An agent can choose the names of its files, so that one looks like another
+/// or hides a part of itself.
+namespace prompt
+
+/// The characters that stand for themselves: those that the fonts of the desktop can draw and that look like no other.
+/// All others show their number, such as ‹U+202E›. That sign is not in the list itself, so no name can pretend to have one.
+/// More fonts can add more alphabets, each with a number in `alphabet`.
+priv const PLAIN: [(u32, u32); 23] = [
+    (0x21, 0x7e), (0xa1, 0xa1), (0xa3, 0xa3), (0xa5, 0xa5), (0xa7, 0xa7), (0xa9, 0xa9), (0xab, 0xab), (0xae, 0xae), (0xb0, 0xb0)
+    (0xbb, 0xbb), (0xbf, 0xd6), (0xd8, 0xf6), (0xf8, 0x131), (0x134, 0x13e), (0x141, 0x148), (0x14a, 0x17e), (0x218, 0x21b)
+    (0x1ea0, 0x1ef9), (0x2013, 0x2014), (0x2018, 0x2019), (0x201c, 0x201d), (0x2026, 0x2026), (0x20ac, 0x20ac)
+]
+
+/// Letters of other alphabets, and which one. Not all of each: the rest is rare, looks like another letter, or cannot be drawn.
+/// Hebrew and Arabic are missing until ticket 038: Blood's Linux host draws a line that has them in the wrong order, so that
+/// "pdf" can read "fdp".
+priv const LETTERS: [(u32, u32, u8); 7] = [
+    (0x386, 0x386, GREEK), (0x388, 0x38a, GREEK), (0x38c, 0x38c, GREEK), (0x38e, 0x3a1, GREEK), (0x3a3, 0x3ce, GREEK)
+    (0x400, 0x45f, CYRILLIC), (0x490, 0x491, CYRILLIC)
+]
+
+priv const NONE: u8 = 0u8
+priv const LATIN: u8 = 1u8
+priv const GREEK: u8 = 2u8
+priv const CYRILLIC: u8 = 3u8
+
+/// Greek and Cyrillic letters that look like Latin ones or like digits.
+priv const ALIKE: str = "αγικνορυάίόύϊϋΑΒΕΖΗΙΚΜΝΟΡΤΥΧΆΈΉΊΌΎΪΫагеорсухѕіјёїѐАВЕЗКМНОРСТУХЅІЈЁЇЀ"
+
+priv fn alphabet(c: u32) -> u8 {
+    if (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || (c >= 0xc0 && c <= 0x1ef9 && c != 0xd7 && c != 0xf7 && plain(c)) { return LATIN }
+    for (first, last, which) in LETTERS {
+        if c >= first && c <= last { return which }
+    }
+    NONE
+}
+
+priv fn plain(c: u32) -> bool {
+    for (first, last) in PLAIN {
+        if c >= first && c <= last { return true }
+    }
+    false
+}
+
+priv fn code(c: u32) -> str { "‹U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}›" }
+
+/// One path as the pieces that a line must not break, and how many letters wide each is.
+priv fn pieces(path: str) -> Vec<(str, u64)> {
+    let all: Vec<std.text.Char> = []
+    for c in path.chars() { all.push(c) }
+    let out: Vec<(str, u64)> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let end = i
+        while end < all.len() && alphabet(all[end]) != NONE { end += 1 }
+        if end > i {
+            let odd = pretends(all, i, end)
+            for k in i..end {
+                out.push(if odd && alphabet(all[k]) != LATIN { coded(all[k]) } else { (std.text.from_scalar(all[k]), 1) })
+            }
+            i = end
+            continue
+        }
+        let c = all[i]
+        // A space counts only between two other characters of a name, where it can be seen.
+        let inner = c == 0x20 && i > 0 && i + 1 < all.len() && shows(all[i - 1]) && shows(all[i + 1])
+        out.push(if inner || plain(c) { (std.text.from_scalar(c), 1) } else { coded(c) })
+        i += 1
+    }
+    out
+}
+
+priv fn shows(c: u32) -> bool { c != 0x2f && c != 0x20 }
+
+priv fn coded(c: u32) -> (str, u64) { (code(c), if c > 0xfffff { 10 } else if c > 0xffff { 9 } else { 8 }) }
+
+/// Whether the word can pass for another: it mixes alphabets, or every letter of it looks like a Latin one.
+priv fn pretends(all: Vec<std.text.Char>, first: u64, end: u64) -> bool {
+    let which = alphabet(all[first])
+    let alike = true
+    for i in first..end {
+        if alphabet(all[i]) != which { return true }
+        if alike && !looks_latin(all[i]) { alike = false }
+    }
+    which != LATIN && alike
+}
+
+priv fn looks_latin(c: u32) -> bool {
+    for a in ALIKE.chars() {
+        if a == c { return true }
+    }
+    false
+}
+
+/// All `paths`, in lines of at most `across` letters. When there are several, each has its number. The later lines of a path are
+/// further in, so that none of them can pass for a path of its own. A name is broken only when a line of its own is too short for it.
+pub fn rows(paths: Vec<str>, across: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let deep = if paths.len() > 1 { "${paths.len()}".len() + 1 } else { 0 }
+    for at in 0..paths.len() {
+        let number = if deep > 0 { "${at + 1}" } else { "" }
+        let row = "${number}${" ".repeat(deep - number.len())}"
+        let n = deep
+        let begins = true
+        let all = pieces(paths[at])
+        for i in 0..all.len() {
+            // Nobody can see a space at the end of a line.
+            let last = all[i].0 == " " && n + 1 + all[i + 1].1 > across
+            let (said, wide) = if last { coded(0x20) } else { (all[i].0.clone(), all[i].1) }
+            let whole = if begins { name_width(all, i) } else { wide }
+            let moves = n + whole > across && deep + 2 + whole <= across
+            begins = said == "/"
+            if moves || n + wide > across {
+                out.push(row)
+                row = " ".repeat(deep + 2)
+                n = deep + 2
+            }
+            row.push(said)
+            n += wide
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// How many letters wide the name is that begins at `from`, with the "/" after it.
+priv fn name_width(all: Vec<(str, u64)>, from: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..all.len() {
+        n += all[i].1
+        if all[i].0 == "/" { break }
+    }
+    n
+}

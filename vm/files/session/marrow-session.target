@@ -1,4 +1,5 @@
 [Unit]
-Description=The wallpaper, the menu bar, the Dock, and the apps that an agent can open
+Description=The wallpaper, the menu bar, the Dock, the questions of agents, and the apps that an agent can open
 Wants=marrow-session@wallpaper.service marrow-session@menu_bar.service marrow-session@dock.service
 Wants=marrow-window-files.socket marrow-window-gallery.socket
+Wants=marrow-prompt.socket

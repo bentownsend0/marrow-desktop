@@ -76,9 +76,26 @@ test "the arrow keys, Home, End and Tab move through the Dock, and Enter picks" 
         seen.push("${name(d).replace(", button", "").replace(", Running", "")} ")
     }
     assert seen == "Terminal Settings Bin Files Bin Files "
+    // What takes a press beside the Dock is no stop for Tab, in either direction.
+    send(mut d, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert turn(mut d) && name(d) == "Bin, button"
+    tap(mut d, .Tab)
+    assert turn(mut d) && name(d) == "Files, button, Running"
     tap(mut d, .Right)
     tap(mut d, .Enter)
     assert d.s.picked == .Some("own terminal ") && !turn(mut d)
+    // A Dock with one item keeps the focus on it.
+    let s = full(true)
+    while s.items.len() > 1 { let _ = s.items.pop()? }
+    s.cut = marrow_ui.dock_place(s.items, ui.Size { w: WIDE, h: 800.0 })
+    let one = open(move s)
+    assert turn(mut one)
+    for shift in [false, true] {
+        for _ in 0..3 {
+            send(mut one, .Key { key: .Tab, mods: ui.Mods { shift } })
+            assert turn(mut one) && name(one) == "Files, button, Running"
+        }
+    }
 }
 
 test "Escape and a press beside the Dock give the keyboard back, and nothing is picked" {

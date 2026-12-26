@@ -10,8 +10,6 @@ priv const STRIP: i32 = 84
 /// The names and the shadow end here.
 priv const DEEP: f32 = 128.0
 priv const SECOND: u64 = 1000000000
-/// As many as can wait (`marrow_ui.listen`), and one more.
-priv const ASKS: u64 = 17
 
 @derive(Eq)
 pub enum Msg {
@@ -74,9 +72,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("all", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
         if s.over {
             v.key(.Escape, ui.Mods {}, .Leave)
-            v.rect("beside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.0)) }) })
-            v.on_click(.Leave)
-            v.decorative()
+            marrow_ui.press_beside(mut v, .Leave) { back => .Dock { does: .At { key: s.items[if back { s.items.len() - 1 } else { 0 }].key.clone() } } }
         }
         // The Dock below this one has the shadow already.
         marrow_ui.dock(mut v, s.look, "dock", size, s.items, s.at, s.behind, !s.over, !s.mute, { move does => .Dock { does } })
@@ -89,7 +85,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
     match msg {
         .Dock { does } => match does {
             // A press gives an item the focus too, but the panel without the keyboard shows none.
-            .At { key } => if s.over && key != s.at {
+            .At { key } => if s.over {
                 s.at = key.clone()
                 cmds.focus(marrow_ui.dock_item(dock_id(), key))
             }
@@ -124,7 +120,7 @@ priv fn look_round(mut s: State, mut w: World) -> Option<bool> needs { std.sys.F
     // The Dock that has the keyboard already, or still has something to do, does not take it again: that would undo Escape.
     // This comes first, so that what waits now does not count later.
     let busy = s.over || w.owes || s.picked is .Some(_)
-    if asked(w.post.listener) && !busy { s.keys = true }
+    if marrow_ui.knocked(w.post.listener) && !busy { s.keys = true }
     if !w.line.hear() { return .None }
     if s.over {
         // The compositor still says which window is in front while the Dock has the keyboard.
@@ -161,7 +157,7 @@ priv fn settled(mut s: State, mut w: World, front: u32) needs { std.sys.Net, std
     if s.picked is .Some(key) {
         pick(s, mut w, key, front)
         // To start an app takes a while. The key pressed in that time does not count either.
-        let _ = asked(w.post.listener)
+        let _ = marrow_ui.knocked(w.post.listener)
     }
     s.picked = .None
     w.owes = false
@@ -177,23 +173,6 @@ priv fn pick(s: State, mut w: World, key: str, front: u32) needs { std.sys.Proce
             .Start { program, arg } => start(w.folder, program, arg)
         }
     }
-}
-
-/// Whether someone asks for the keyboard. Whoever connects does. There is nothing else to say, so nothing is read. Only a
-/// few at a time, or a program that asks all the time would stop the Dock.
-priv fn asked(listener: std.os.Fd) -> bool needs { std.sys.Net } {
-    let any = false
-    for _ in 0..ASKS {
-        if !called(listener) { break }
-        any = true
-    }
-    any
-}
-
-priv fn called(listener: std.os.Fd) -> bool needs { std.sys.Net } {
-    let fd = try { std.sys.Net.accept_nonblocking(listener)? } catch { std.sys.IoError { .. } => return false }
-    std.sys.Net.close_quiet(move fd)
-    true
 }
 
 /// One turn of a panel. `there` becomes `false` when the compositor has gone.
@@ -343,12 +322,9 @@ pub fn main() -> u8 {
             return 1u8
         }
         if mode == "keys" {
-            // It must not wait for a Dock that is busy: the key can start this again and again.
-            try { std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?) } catch {
-                std.os.Errno { .. } => {
-                    std.sys.Stdio.eprintln("the Dock does not run, or does not answer")
-                    return 1u8
-                }
+            if !marrow_ui.knock(path) {
+                std.sys.Stdio.eprintln("the Dock does not run, or does not answer")
+                return 1u8
             }
             return 0u8
         }

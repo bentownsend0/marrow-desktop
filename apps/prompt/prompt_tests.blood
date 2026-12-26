@@ -1,0 +1,459 @@
+/// The notice and the prompt, from the keyboard and with the pointer, and what the control service says. No screen is needed.
+namespace prompt
+
+priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
+
+priv fn open(move s: State, high: f32) -> Desk {
+    let (w, h) = if s.over { (1280.0f32, high) } else { (WIDE, HIGH) }
+    let d = Desk { scene: ui.Scene.open<Msg>(256, w, h), sh: ui.Window.headless(s.look.theme()), s: move s }
+    d.scene.prefer(.Instant)
+    let _ = d.scene.step_with(d.s, mut d.sh, ui.OutlineText {}, draw)
+    d
+}
+
+priv fn send(mut d: Desk, ev: ui.Input, repeat: bool = false) {
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, repeat, menus, settle, draw) { mut s, move msg, move cmds =>
+        let (_, out) = on(mut s, move msg, move cmds)
+        move out
+    }
+}
+
+/// Draws the state again, as the running panel does after `.Fresh`.
+priv fn again(mut d: Desk) {
+    d.scene.invalidate()
+    send(mut d, .Key { key: .F { n: 12u8 } })
+}
+
+priv fn tap(mut d: Desk, key: ui.KeyIn, repeat: bool = false) { send(mut d, .Key { key }, repeat) }
+priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
+
+priv fn place(d: Desk, label: str) -> ui.Rect {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return d.scene.slab.shown.presented[i] }
+    }
+    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+priv fn down(mut d: Desk, at: ui.Rect) { send(mut d, .Down { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 }) }
+priv fn up(mut d: Desk, at: ui.Rect) { send(mut d, .Up { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 }) }
+
+priv fn a_question(id: u32, path: str) -> Ask {
+    let paths: Vec<str> = []
+    paths.push(path.clone())
+    Ask { id, agent: "Claude Code", title: "Move 1 file to the Bin?", yes: "Move to Bin", no: "Keep file", reason: "It is a copy.", paths }
+}
+
+/// Two questions, 1 and 2.
+priv fn two() -> State {
+    let s = State { look: marrow_ui.LIGHT }
+    s.waiting.push(a_question(1u32, "/home/person/one.pdf"))
+    s.waiting.push(a_question(2u32, "/home/person/two.pdf"))
+    s
+}
+
+/// What Review does to `s`, and the panel after it.
+priv fn reviewed(move s: State, high: f32 = 800.0) -> Desk {
+    let low = open(move s, high)
+    let review = place(low, "Review")
+    down(mut low, review)
+    up(mut low, review)
+    assert next(low.s, false) == .Some(.Swap)
+    let s = low.s.clone()
+    s.over = true
+    open(move s, high)
+}
+
+/// Lets the time pass that the prompt must be on the screen.
+priv fn wait(mut d: Desk) {
+    let _ = show_for(mut d.s, 1, false)
+    let turns: u64 = 0
+    // One long turn is not enough, and the first one may have begun before the prompt had the keyboard.
+    while !show_for(mut d.s, 1000000000, true) { turns += 1 }
+    assert turns == 10
+    again(mut d)
+}
+
+priv fn ids(s: State) -> str {
+    let out: str = ""
+    for a in s.waiting { out.push("${a.id} ") }
+    out
+}
+
+test "a new question shows a notice, and never the prompt" {
+    let s = State { look: marrow_ui.LIGHT }
+    assert next(s, false) == .Some(.Swap)
+    hear(mut s, .Waiting { ask: a_question(7u32, "/a") })?
+    assert next(s, false) is .None && s.open is .None
+    let d = open(move s, 800.0)
+    assert news(d.s) == ("Waiting for you", "Move 1 file to the Bin?")
+    assert name(d) == ""
+    // Nothing on the notice takes a key by itself.
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Escape] { tap(mut d, key) }
+    assert d.s.open is .None && d.s.answer is .None
+    let more = d.s.clone()
+    hear(mut more, .Waiting { ask: a_question(8u32, "/b") })?
+    assert news(more).0 == "2 questions for you"
+    // A number that was used before, also by a question that has gone, would make it unclear which of the two gets the answer.
+    hear(mut more, .Gone { id: 8u32 })?
+    for id in [0u32, 7u32, 8u32] { assert (try hear(mut more, .Waiting { ask: a_question(id, "/c") })) is .Err(_) }
+    // The question on the notice ends and another takes its place while the person presses Review.
+    hear(mut more, .Waiting { ask: a_question(9u32, "/c") })?
+    hear(mut more, .Gone { id: 7u32 })?
+    let e = open(move more, 800.0)
+    let look = e.s.look
+    let _ = marrow_ui.give(mut e.scene, mut e.s, .Review { id: 7u32 }, look, menus, settle, draw, on)
+    assert e.s.open is .None && ids(e.s) == "9 "
+    // It ends while the button is down, and the next one is on the notice when it is let go.
+    let review = place(e, "Review")
+    down(mut e, review)
+    hear(mut e.s, .Waiting { ask: a_question(10u32, "/d") })?
+    hear(mut e.s, .Gone { id: 9u32 })?
+    again(mut e)
+    up(mut e, review)
+    assert e.s.open is .None && ids(e.s) == "10 "
+    down(mut e, review)
+    up(mut e, review)
+    assert e.s.open is .Some(a) && a.id == 10u32
+}
+
+test "a hundred questions can wait, with the one in the prompt" {
+    let s = two()
+    s.newest = 2
+    let d = reviewed(move s)
+    for id in 3u32..101u32 { hear(mut d.s, .Waiting { ask: a_question(id, "/a") })? }
+    assert d.s.open is .Some(_) && d.s.waiting.len() == 99
+    assert (try hear(mut d.s, .Waiting { ask: a_question(101u32, "/a") })) is .Err(_)
+    hear(mut d.s, .Gone { id: 50u32 })?
+    hear(mut d.s, .Waiting { ask: a_question(101u32, "/a") })?
+}
+
+test "both answers, the paths and the close button are reached with Tab, with a ring, and Enter answers" {
+    for (tabs, yes) in [(2u64, false), (3u64, true)] {
+        let d = reviewed(two())
+        wait(mut d)
+        assert name(d) == ""
+        let seen: str = ""
+        let wrong: str = ""
+        for _ in 0..5 {
+            tap(mut d, .Tab)
+            seen.push("${name(d)}; ")
+            wrong.push(marrow_ui.ring(d.scene, d.sh, d.s.look))
+        }
+        assert seen == "The file, button; Keep file, button; Move to Bin, button; Answer later, button; The file, button; "
+        assert wrong == ""
+        send(mut d, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        assert name(d) == "Answer later, button" && marrow_ui.ring(d.scene, d.sh, d.s.look) == ""
+        tap(mut d, .Tab)
+        for _ in 1..tabs { tap(mut d, .Tab) }
+        tap(mut d, .Enter)
+        assert d.s.answer == .Some((1u32, yes)) && next(d.s, false) == .Some(.Swap)
+        assert ids(d.s) == "2 "
+    }
+}
+
+test "a key or a press from before the prompt was visible, and a key held down, answer nothing" {
+    let d = reviewed(two())
+    let (keep, act, later) = (place(d, "Keep file"), place(d, "Move to Bin"), place(d, "Answer later"))
+    // Not long enough yet.
+    for _ in 0..10 { assert !show_for(mut d.s, 1000000000, true) }
+    again(mut d)
+    // The second press of a double press on Review.
+    down(mut d, later)
+    up(mut d, later)
+    assert d.s.open is .Some(_)
+    for at in [keep, act] {
+        down(mut d, at)
+        up(mut d, at)
+    }
+    // Tab passes over the two answers, and Enter works on nothing that it reaches.
+    let seen: str = ""
+    for _ in 0..3 {
+        tap(mut d, .Tab)
+        seen.push("${name(d)}; ")
+        tap(mut d, .Enter)
+        tap(mut d, .Space)
+    }
+    assert seen.contains("The file, button; Answer later, button; ")
+    for key in ["no", "yes"] {
+        let answers = ui.Id.root().child("all").child("place").child("card").child("text").child("answers")
+        assert d.scene.a11y.speak(answers.child(key)).ends_with(", button, dimmed")
+        send(mut d, .Focus { id: answers.child(key) })
+        tap(mut d, .Enter)
+        send(mut d, .Activate { id: answers.child(key) })
+    }
+    assert d.s.answer is .None && d.s.open is .Some(_)
+    // These begin too early and end later.
+    down(mut d, act)
+    wait(mut d)
+    up(mut d, act)
+    assert d.s.answer is .None
+    for answer in ["Keep file, button", "Move to Bin, button"] {
+        while name(d) != answer { tap(mut d, .Tab) }
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space] { tap(mut d, key, true) }
+    }
+    assert d.s.answer is .None && d.s.open is .Some(_)
+    // What is typed while something else has the keyboard may come late. So the time begins again after that.
+    assert show_for(mut d.s, 1, false) && !show_for(mut d.s, 1, false)
+    again(mut d)
+    for at in [act, later] {
+        down(mut d, at)
+        up(mut d, at)
+    }
+    assert d.s.answer is .None && d.s.open is .Some(_)
+    wait(mut d)
+    // The same things count from now on.
+    down(mut d, act)
+    up(mut d, act)
+    assert d.s.answer == .Some((1u32, true))
+}
+
+test "an answer goes only to the question on show, also when one arrives or ends at that moment" {
+    let d = reviewed(two())
+    wait(mut d)
+    let act = place(d, "Move to Bin")
+    // An answer to one that is not on show.
+    let look = d.s.look
+    let _ = marrow_ui.give(mut d.scene, mut d.s, .Answer { id: 2u32, yes: true }, look, menus, settle, draw, on)
+    assert d.s.answer is .None && d.s.open is .Some(_)
+    // Another one arrives and another one ends while the button is down.
+    down(mut d, act)
+    hear(mut d.s, .Waiting { ask: a_question(3u32, "/home/person/three.pdf") })?
+    hear(mut d.s, .Gone { id: 2u32 })?
+    again(mut d)
+    up(mut d, act)
+    assert d.s.answer == .Some((1u32, true)) && ids(d.s) == "3 "
+
+    // This one ends itself. The prompt stays, or the press would go to what is behind it.
+    let e = reviewed(two())
+    wait(mut e)
+    down(mut e, act)
+    hear(mut e.s, .Gone { id: 1u32 })?
+    again(mut e)
+    up(mut e, act)
+    tap(mut e, .Enter)
+    assert e.s.answer is .None && next(e.s, false) is .None
+    assert place(e, "This question is no longer waiting.").w > 0.0
+    // A message that was on its way is refused too.
+    for id in [1u32, 2u32] { let _ = marrow_ui.give(mut e.scene, mut e.s, .Answer { id, yes: true }, look, menus, settle, draw, on) }
+    assert e.s.answer is .None
+    // One that ends before the answer to it is sent.
+    e.s.answer = .Some((1u32, true))
+    hear(mut e.s, .Gone { id: 2u32 })?
+    assert e.s.answer is .Some(_) && ids(e.s) == ""
+    hear(mut e.s, .Gone { id: 1u32 })?
+    assert e.s.answer is .None
+    hear(mut e.s, .Waiting { ask: a_question(3u32, "/home/person/three.pdf") })?
+    tap(mut e, .Escape)
+    assert next(e.s, false) == .Some(.Swap) && ids(e.s) == "3 "
+}
+
+test "Escape, the close button and a press beside the prompt leave the question, and Review comes to the next one" {
+    for way in 0..3 {
+        let d = reviewed(two())
+        // Escape works at once.
+        if way == 0 { tap(mut d, .Escape) } else {
+            wait(mut d)
+            // An empty part of the prompt does nothing.
+            let title = place(d, "Move 1 file to the Bin?")
+            down(mut d, title)
+            up(mut d, title)
+            assert d.s.open is .Some(_)
+            let at = if way == 1 { place(d, "Answer later") } else { ui.Rect { x: 300.0, y: 400.0, w: 10.0, h: 10.0 } }
+            down(mut d, at)
+            up(mut d, at)
+        }
+        assert d.s.answer is .None && ids(d.s) == "2 1 " && next(d.s, false) == .Some(.Swap)
+        let s = d.s.clone()
+        s.over = false
+        let e = reviewed(move s)
+        assert e.s.open is .Some(a) && a.id == 2u32
+        // The time begins again with each question.
+        assert !takes(e.s)
+    }
+}
+
+test "the whole prompt is on a small screen, with every path in it" {
+    for (high, many) in [(600.0f32, 100u64), (800.0f32, 100u64), (800.0f32, 1u64)] {
+        let s = State { look: marrow_ui.DARK }
+        let a = a_question(1u32, "/home/person/0.pdf")
+        for i in 1..many { a.paths.push("/home/person/${i}.pdf") }
+        a.title = "Move these files, which have a long name in this question, to the Bin of the person?"
+        a.reason = "word ".repeat(100)
+        s.waiting.push(move a)
+        let d = reviewed(move s, high)
+        wait(mut d)
+        let lock = place(d, "Only you can answer.")
+        assert lock.h > 0.0 && lock.y + lock.h + PAD <= high - 10.0
+        assert d.s.rows.len() == many
+        // Nobody should answer for files that they do not know of.
+        assert (place(d, "100 files. Scroll to see all of them.").w > 0.0) == (many == 100)
+        for _ in 0..2 { tap(mut d, .Tab) }
+        assert name(d) == "Keep file, button"
+    }
+    // Twelve lines just fit on this screen. A single path can be longer than that too.
+    for (many, long, hint) in [(12u64, 1u64, false), (13u64, 1u64, true), (1u64, 400u64, false), (1u64, 500u64, true)] {
+        let s = State { look: marrow_ui.LIGHT }
+        let a = a_question(1u32, "/${"x".repeat(long)}")
+        for i in 1..many { a.paths.push("/${i}") }
+        s.waiting.push(move a)
+        let d = reviewed(move s)
+        let (all, whole) = (place(d, "13 files. Scroll to see all of them."), place(d, "Scroll to see the whole path."))
+        assert (all.w > 0.0) == (hint && many > 1) && (whole.w > 0.0) == (hint && many == 1)
+        assert (d.s.rows.len() > 12) == hint
+    }
+}
+
+/// `text` as the paths of one question, a line for each row.
+priv fn seen(paths: Vec<str>, across: u64 = 37) -> str {
+    let out: str = ""
+    for row in rows(paths, across) { out.push("${row}\n") }
+    out
+}
+
+priv fn one(path: str) -> str {
+    let paths: Vec<str> = []
+    paths.push(path.clone())
+    seen(paths, 200)
+}
+
+test "no name can hide a part of itself, look like another one or pass for a second path" {
+    for (path, shown) in [
+        ("/home/person/Über uns (2).pdf", "/home/person/Über uns (2).pdf\n")
+        ("/a\n/b", "/a‹U+000A›/b\n")
+        ("/a\u{202e}fdp.exe", "/a‹U+202E›fdp.exe\n")
+        ("/a\u{200b}b\u{ad}c\u{301}", "/a‹U+200B›b‹U+00AD›c‹U+0301›\n")
+        ("/ a  b /c ", "/‹U+0020›a‹U+0020›‹U+0020›b‹U+0020›/c‹U+0020›\n")
+        ("/‹U+202E›", "/‹U+2039›U+202E‹U+203A›\n")
+        // A Cyrillic a in a Latin word, and a Cyrillic word that looks Latin as a whole.
+        ("/p\u{430}y", "/p‹U+0430›y\n")
+        ("/\u{440}\u{430}\u{443}", "/‹U+0440›‹U+0430›‹U+0443›\n")
+        ("/отчёт/Έγγραφα", "/отчёт/Έγγραφα\n")
+        // Between the Greek letters are numbers that no letter has.
+        ("/\u{38b}\u{38d}\u{3a2}", "/‹U+038B›‹U+038D›‹U+03A2›\n")
+        ("/\u{1f600}", "/‹U+1F600›\n")
+        ("/报告", "/‹U+62A5›‹U+544A›\n")
+        ("/דו.pdf", "/‹U+05D3›‹U+05D5›.pdf\n")
+    ] { assert one(path) == shown }
+}
+
+test "a long path goes on in the next lines, and several paths have numbers" {
+    let long = "/home/person/${"x".repeat(100)}.pdf"
+    let paths: Vec<str> = []
+    paths.push(long.clone())
+    let all = rows(paths, 37)
+    assert all.len() == 4 && all[0].len == 37
+    let back: str = ""
+    for row in all { back.push(row.replace(" ", "")) }
+    assert back == long
+    paths.push("/b")
+    let both = rows(paths, 37)
+    assert both[0].starts_with("1 /home") && both[1].starts_with("    xx") && both[both.len() - 1] == "2 /b"
+    // A number of a character stays in one line.
+    let odd: Vec<str> = []
+    odd.push("/aaaa\u{202e}b")
+    assert seen(odd, 10) == "/aaaa\n  ‹U+202E›\n  b\n"
+    // A name that has room in a line of its own is not broken.
+    let named: Vec<str> = []
+    named.push("/home/person/Invoices/Invoice 12 (copy).pdf")
+    assert seen(named) == "/home/person/Invoices/\n  Invoice 12 (copy).pdf\n"
+    // Where a line ends, nobody could see a space.
+    for at in 1..60 {
+        let spaced: Vec<str> = []
+        spaced.push("/${"x".repeat(at)} ${"x".repeat(60 - at)}")
+        let all = rows(spaced, 20)
+        let letters: str = ""
+        for i in 0..all.len() {
+            let row = if i == 0 { all[i].clone() } else { all[i][2..all[i].len()].clone() }
+            assert all[i].len() <= 24 && !row.starts_with(" ") && !row.ends_with(" ")
+            letters.push(row)
+        }
+        assert letters.replace("‹U+0020›", " ") == spaced[0]
+    }
+}
+
+priv fn put(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len.to_u32())
+    out.push_str(text)
+}
+
+/// The message with which the control service sends `a`.
+priv fn sent(a: Ask) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_byte(1u8)
+    body.push_u32_le(a.id)
+    for text in [a.agent.clone(), a.title.clone(), a.yes.clone(), a.no.clone(), a.reason.clone()] { put(mut body, text) }
+    for path in a.paths { put(mut body, path) }
+    framed(body)
+}
+
+priv fn framed(body: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body.view_of())
+    out
+}
+
+test "a message counts when all of it is there, and one that is wrong is refused" {
+    let whole = sent(a_question(5u32, "/a"))
+    for n in 0..whole.len() {
+        let got = std.bytes.Bytes.new()
+        got.push_bytes(whole.view_range(0, n))
+        assert told(mut got)? is .None && got.len() == n
+    }
+    whole.push_bytes(b"\x05\x00\x00\x00\x02\x05\x00\x00\x00")
+    assert told(mut whole)? is .Some(.Waiting { ask }) && ask.id == 5u32 && ask.agent == "Claude Code" && ask.reason == "It is a copy." && ask.paths[0] == "/a"
+    assert told(mut whole)? is .Some(.Gone { id }) && id == 5u32
+    assert whole.len() == 0
+    let none = a_question(5u32, "/a")
+    none.paths = []
+    for wrong in [none, a_question(5u32, ""), a_question(5u32, "a")] {
+        let bad = sent(wrong)
+        assert (try told(mut bad)) is .Err(_)
+    }
+    for wrong in [b"\x00\x00\x00\x00".to_vec(), b"\xff\xff\xff\x7f".to_vec(), b"\x05\x00\x00\x00\x03\x01\x00\x00\x00".to_vec(), b"\x06\x00\x00\x00\x02\x01\x00\x00\x00\x00".to_vec(),
+        b"\x0a\x00\x00\x00\x01\x01\x00\x00\x00\xff\x00\x00\x00a".to_vec(), b"\x0a\x00\x00\x00\x01\x01\x00\x00\x00\x01\x00\x00\x00\xff".to_vec()] {
+        let got = std.bytes.Bytes.new()
+        got.push_bytes(wrong[0..wrong.len()])
+        assert (try told(mut got)) is .Err(_)
+    }
+}
+
+test "questions and answers go over the connection, and the key opens the prompt only for a question that was there" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let path = "${dir.path()}/keys"
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        // Numbers, so that a failure of `listen` leaves nothing that must be closed.
+        let near = std.os.into_raw(move ours)
+        let far = std.os.from_raw(std.os.into_raw(move theirs))
+        defer { std.sys.Net.close_quiet(move far) }
+        let w = World { service: std.os.from_raw(near), post: marrow_ui.listen(path)? }
+        defer { leave(w) }
+        let s = State { look: marrow_ui.LIGHT }
+        let c = marrow_ui.choice("")
+        let there = true
+        // The key comes at the same moment as the question.
+        assert marrow_ui.knock(path)
+        assert std.sys.Net.send_from(far, sent(a_question(9u32, "/a")), 0)? > 0
+        assert turn(mut s, mut w, mut c, mut there) == .Some(.Fresh) && ids(s) == "9 "
+        assert turn(mut s, mut w, mut c, mut there) is .None
+        assert marrow_ui.knock(path)
+        assert turn(mut s, mut w, mut c, mut there) == .Some(.Review { id: 9u32 })
+        // The key is for the question that was there, also when it ends at the same moment.
+        assert marrow_ui.knock(path)
+        let gone = std.bytes.Bytes.new()
+        gone.push_bytes(b"\x02\x09\x00\x00\x00")
+        assert std.sys.Net.send_from(far, framed(gone), 0)? > 0
+        assert std.sys.Net.send_from(far, sent(a_question(10u32, "/b")), 0)? > 0
+        assert turn(mut s, mut w, mut c, mut there) == .Some(.Review { id: 9u32 }) && ids(s) == "10 "
+        s.answer = .Some((9u32, true))
+        let _ = turn(mut s, mut w, mut c, mut there)
+        let got = std.bytes.Bytes.new()
+        assert marrow_ui.hear_some(far, mut got, 100) && got.view_of() == b"\x09\x00\x00\x00\x01"
+        assert there
+        assert std.sys.Net.send_from(far, framed(got), 0)? > 0
+        assert turn(mut s, mut w, mut c, mut there) == .Some(.Swap) && !there && w.wrong != ""
+    }
+}

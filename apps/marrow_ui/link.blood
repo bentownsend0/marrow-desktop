@@ -51,6 +51,30 @@ pub fn Post.shut(move p: Post) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move lock)
 }
 
+/// As many as can wait in `listen`, and one more.
+priv const KNOCKS: u64 = 17
+
+/// Asks the program that listens at `path` for its turn with the keyboard, for a key in vm/files/labwc/rc.xml. `false` when it
+/// does not run or does not answer. It never waits, because the key can start this again and again.
+pub fn knock(path: str) -> bool needs { std.sys.Net, std.os.Libc } {
+    try {
+        std.sys.Net.close_quiet(move std.os.unix_connect_nonblocking(path)?)
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+/// Whether someone has asked. Whoever connects does. There is nothing else to say, so nothing is read. Only a few at a time,
+/// or a program that asks all the time would stop the one that listens.
+pub fn knocked(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let any = false
+    for _ in 0..KNOCKS {
+        let fd = try { std.sys.Net.accept_nonblocking(listener)? } catch { std.sys.IoError { .. } => break }
+        std.sys.Net.close_quiet(move fd)
+        any = true
+    }
+    any
+}
+
 /// A connection to the menu bar, if it runs and has room for one more now. Another program that listens in its
 /// place gets nothing.
 pub fn call_bar() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
