@@ -1,0 +1,305 @@
+/// The part of Terminal that needs the system: the shells, the clipboard and the fonts.
+namespace marrow_terminal
+
+/// All tabs together read for this long in one turn, so the window keeps answering while programs print.
+priv const READ_NS: u64 = 8000000
+/// A program that does not read gets no more than this kept for it.
+priv const MOST_OUT: u64 = 4194304
+
+/// The programs in a closed tab have this long to end by themselves.
+priv const GRACE_NS: u64 = 2000000000
+/// The window waits this long at most for programs to end. Most need a few milliseconds.
+priv const WAIT_NS: u64 = 100000000
+
+/// Signals through a handle, which stays with one process. The number of a process that has ended can go to another one.
+pub extern service Handles {
+    fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    fn pidfd_send_signal(handle: i32, sig: i32, info: Option<std.ffi.Ptr<u8>>, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_send_signal"
+}
+
+/// The shell of the tab `id`.
+pub struct Run {
+    id: u64
+    session: ui.terminal.LocalSession
+    /// The process number of the shell. Its session, which the jobs that it starts are in as well, has the same one.
+    sid: u64
+    /// The tab has gone, and what still runs in it at this time is stopped. 0 while there is a tab.
+    until: u64 = 0
+}
+
+/// Moves everything between the tabs and their shells once. Gives a message when there is something to draw.
+pub fn tend(mut sh: ui.Window, mut s: State, mut runs: Vec<Run>) -> Option<Msg>
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    s.now = std.sys.Clock.now()
+    end_gone(s, mut runs)
+    // The window has room for a few hundred images, and does not know when one is no longer used.
+    for pane in mut s.gone { pane.release_gpu_media(mut sh) }
+    s.gone.clear()
+    if s.tabs.len() == 0 { return .None }
+    if s.measure { measure(mut sh, mut s) }
+    clipboard(mut sh, mut s)
+    if std.mem.replace(mut s.here, false) { return .Some(.Here) }
+
+    let news = false
+    if s.note != "" && s.now >= s.note_until {
+        s.note = ""
+        news = true
+    }
+    let room = room(s)
+    let share = READ_NS / s.tabs.len()
+    for i in 0..s.tabs.len() {
+        let acts: Vec<ui.terminal.PaneAction> = []
+        if s.tabs[i].room != room {
+            s.tabs[i].room = room
+            s.tabs[i].pane.handle_input(.Resize { width_pt: room.w, height_pt: room.h }, s.now, mut acts)
+        }
+        let run = run_of(runs, s.tabs[i].id)
+        if run is .None && !s.tabs[i].failed {
+            run = start(mut s.tabs[i], mut runs)
+        }
+        let yes = s.tabs[i].yes
+        if run is .Some(r) {
+            if !serve(mut s.tabs[i], mut runs[r], share) { return .Some(.Ended { id: s.tabs[i].id }) }
+        } else { agree(mut s.tabs[i], 0, s.now) }
+        if yes && !s.tabs[i].yes {
+            s.here = s.here || i == s.at
+            news = true
+        }
+        let why = std.mem.replace(mut s.tabs[i].why, "")
+        if why != "" { tell(mut s, why) }
+        s.tabs[i].pane.tick(s.now, mut acts)
+        if s.tabs[i].pane.has_pending_snapshot() { s.tabs[i].pane.flush_snapshot() }
+        program(mut s.tabs[i], acts)
+        let label = name_of(s.tabs[i].pane.published_title())
+        if label != s.tabs[i].label {
+            s.tabs[i].label = label
+            news = true
+        }
+        if i == s.at {
+            if s.tabs[i].pane.has_pending_media_sync() { s.tabs[i].pane.sync_gpu_media(mut sh) }
+            if s.tabs[i].pane.dirty {
+                s.tabs[i].pane.dirty = false
+                news = true
+            }
+        }
+    }
+    if news { .Some(.Drawn) } else { .None }
+}
+
+priv fn place_of(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn run_of(runs: [Run], id: u64) -> Option<u64> {
+    for i in 0..runs.len() { if runs[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A title is text from a program: short, on one line and without hidden characters.
+priv fn name_of(title: str) -> str {
+    let name = marrow_ui.words(title, 80)
+    if name == "" { "Terminal" } else { name }
+}
+
+/// Starts the person's shell in their home folder. When that fails the tab says why, and stays.
+priv fn start(mut t: Tab, mut runs: Vec<Run>) -> Option<u64> needs { std.sys.Clock, std.sys.Env, std.os.Libc, pty.PtySys } {
+    spawn(mut t, mut runs, std.sys.Env.var("SHELL") ?? "/bin/bash", std.sys.home_dir() ?? "/")
+}
+
+priv fn spawn(mut t: Tab, mut runs: Vec<Run>, shell: str, home: str) -> Option<u64> needs { std.sys.Clock, std.os.Libc, pty.PtySys } {
+    try {
+        let session = ui.terminal.LocalSession.spawn(shell, [], home, t.pane.term.size())?
+        let sid = session.process_id().raw().to_u64()
+        runs.push(Run { id: t.id, session: move session, sid })
+        return .Some(runs.len() - 1)
+    } catch { std.sys.IoError { .. } => {
+        t.failed = true
+        let acts: Vec<ui.terminal.PaneAction> = []
+        t.pane.feed(std.bytes.of_str("The shell ${marrow_ui.words(shell, 200)} did not start.\r\n"), std.sys.Clock.now(), mut acts)
+        return .None
+    } }
+}
+
+/// Sends and reads for one tab. `false` when its shell has ended, also while a job that it left behind still prints.
+priv fn serve(mut t: Tab, mut run: Run, share: u64) -> bool needs { std.sys.Clock, std.sys.ProcSys, std.os.Libc, pty.PtySys } {
+    let from = std.sys.Clock.now()
+    let sent = send(mut t, mut run.session)
+    // Most programs show a key at once. Waiting for that here saves a frame.
+    if sent { let _ = run.session.wait_readable(3i32) }
+    let got = std.bytes.Bytes.new()
+    loop {
+        got.clear()
+        let read = try { run.session.poll_read(mut got)? } catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+        match read {
+            .Eof => return false
+            .Pending => {
+                // Nothing that the program said waits here now, so this is how it takes a paste.
+                agree(mut t, run.session.pending_tx_len(), std.sys.Clock.now())
+                break
+            }
+            .Ready(_) => {
+                let now = std.sys.Clock.now()
+                let acts: Vec<ui.terminal.PaneAction> = []
+                t.pane.feed_deferred(got.view_of(), now, mut acts)
+                program(mut t, acts)
+                if now - from > share { break }
+            }
+        }
+    }
+    let _ = send(mut t, mut run.session)
+    // This only looks. Until `stop` collects the shell, Linux gives its number, and so that of the session, to nobody else.
+    (try std.sys.peek_child_exit(run.sid.to_i32())) is .Ok(.None)
+}
+
+/// Hands over the size and what is waiting. Whether there was text to send.
+priv fn send(mut t: Tab, mut session: ui.terminal.LocalSession) -> bool needs { std.os.Libc, pty.PtySys } {
+    if std.mem.replace(mut t.size, .None) is .Some((size, pixels)) { let _ = try session.resize(size, pixels) }
+    let some = t.out.len() > 0
+    if some || session.has_pending_tx() {
+        // What does not fit is dropped: the program has not read for a long time.
+        if session.pending_tx_len() + t.out.len() <= MOST_OUT { let _ = try session.send(t.out.view_of()) } else { let _ = try session.flush_tx() }
+        t.out.clear()
+    }
+    some
+}
+
+/// Ends what runs in the tabs that have gone, and does not hold up the window for it.
+priv fn end_gone(s: State, mut runs: Vec<Run>) needs { std.sys.Clock, std.sys.Fs, Handles, std.os.Libc, pty.PtySys } {
+    let new: Vec<u64> = []
+    let late = false
+    for i in 0..runs.len() {
+        if runs[i].until > 0 { late = late || s.now >= runs[i].until } else if place_of(s, runs[i].id) is .None { new.push(i) }
+    }
+    if new.len() > 0 { hang_up(mut runs, new) }
+    if new.len() > 0 || late { finish(mut runs, WAIT_NS) }
+}
+
+/// Ends everything, after the window has closed.
+pub fn end_all(move runs: Vec<Run>) needs { std.sys.Clock, std.sys.Fs, Handles, std.os.Libc, pty.PtySys } {
+    let new: Vec<u64> = []
+    for i in 0..runs.len() { if runs[i].until == 0 { new.push(i) } }
+    hang_up(mut runs, new)
+    finish(mut runs, GRACE_NS + WAIT_NS)
+    for run in move runs { stop(move run) }
+}
+
+/// Tells the programs in these tabs that the terminal has gone.
+priv fn hang_up(mut runs: Vec<Run>, which: [u64]) needs { std.sys.Clock, std.sys.Fs, Handles, std.os.Libc } {
+    let until = std.sys.Clock.now() + GRACE_NS
+    let all = members()
+    for i in which {
+        runs[i].until = until
+        for (pid, sid) in all {
+            if sid != runs[i].sid { continue }
+            signal(pid, sid, std.os.SIGHUP)
+            // One that was paused hears nothing before it goes on.
+            signal(pid, sid, std.os.SIGCONT)
+        }
+    }
+}
+
+/// Waits for `most` at most until the tabs that have gone are empty, and stops the programs whose time is over.
+priv fn finish(mut runs: Vec<Run>, most: u64) needs { std.sys.Clock, std.sys.Fs, Handles, std.os.Libc, pty.PtySys } {
+    let from = std.sys.Clock.now()
+    loop {
+        let all = members()
+        let now = std.sys.Clock.now()
+        let waits = false
+        let i: u64 = 0
+        while i < runs.len() {
+            let late = now >= runs[i].until
+            let left = false
+            for (pid, sid) in all {
+                if sid != runs[i].sid { continue }
+                left = true
+                if runs[i].until > 0 && late { signal(pid, sid, std.sys.SIGKILL) }
+            }
+            if runs[i].until == 0 || (left && !(late && now - from >= most)) {
+                waits = waits || runs[i].until > 0
+                i += 1
+            } else { stop(runs.swap_remove(i) ?? return) }
+        }
+        if !waits || now - from >= most { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// Lets go of a tab that has gone. A shell that `signal` may not stop, such as after `exec sudo`, hears from Linux that its
+/// terminal has gone.
+priv fn stop(move run: Run) needs { std.os.Libc, pty.PtySys } {
+    let Run { session, .. } = move run
+    session.let_go()
+}
+
+/// All programs that run, each with its session.
+priv fn members() -> Vec<(u64, u64)> needs { std.sys.Fs } {
+    let all: Vec<(u64, u64)> = []
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let pid = std.num.parse_u64(e.name) ?? continue
+        all.push((pid, session_of(pid) ?? continue))
+    }
+    all
+}
+
+/// The session of a program that runs.
+priv fn session_of(pid: u64) -> Option<u64> needs { std.sys.Fs } {
+    let stat = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${pid}/stat") ?? return .None)
+    // The program chose its name, and that can have a ")" as well.
+    let rest = stat[(stat.rfind(")") ?? return .None) + 1..].clone().trim().split(" ")
+    // One that has ended stays until its parent asks how. No session has the number 0.
+    if rest.len() < 4 || rest[0] == "Z" || rest[0] == "X" || rest[3] == "0" { return .None }
+    .Some(std.num.parse_u64(rest[3]) ?? return .None)
+}
+
+/// Sends `sig` to a program of the session `sid`. Since the list was made its number can have gone to another program, so
+/// the handle comes first and the look at the session after it. One that starts a session of its own right after that look
+/// still gets the signal, as it would have a moment earlier.
+priv fn signal(pid: u64, sid: u64, sig: i32) needs { Handles, std.sys.Fs, std.os.Libc } {
+    let raw = try { Handles.pidfd_open(pid.to_i32(), 0u32)? } catch { std.os.Errno { .. } => return }
+    let handle = std.os.from_raw(raw)
+    if session_of(pid) == .Some(sid) { let _ = try Handles.pidfd_send_signal(raw, sig, .None, 0u32) }
+    std.os.close_quiet(move handle)
+}
+
+priv fn clipboard(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
+    if std.mem.replace(mut s.copied, .None) is .Some(text) { let _ = sh.clipboard_write(text) }
+    if s.pastes.len() > 0 { paste(mut s, sh.clipboard_read() ?? "") }
+}
+
+/// Pastes where the person asked for it. The tab can have gone, and so can Find, and then the text goes nowhere: what was
+/// meant for a search is no command. No text is no paste: Blood would ask for one again, for ever.
+priv fn paste(mut s: State, text: str) {
+    for wish in std.mem.replace(mut s.pastes, []) {
+        if text != "" && place_of(s, wish.id) is .Some(i) && finds(s.tabs[i]) == wish.find { person_at(mut s, i, .Paste(text.clone())) }
+    }
+}
+
+/// How large a letter is on this screen.
+priv fn measure(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
+    s.measure = false
+    let usual = ui.terminal.CellMetrics.default_mono()
+    let big = s.text / USUAL
+    let wide = sh.measure_text("MMMMMMMMMM", s.text, ui.FACE_MONO, "")
+    let m = ui.terminal.CellMetrics { cell_w: if std.f32.is_finite(wide) && wide >= 20.0 { wide / 10.0 } else { usual.cell_w * big }, cell_h: usual.cell_h * big, ascent: usual.ascent * big, descent: usual.descent * big, ..usual }
+    if sh.font_metrics(s.text, ui.FACE_MONO) is .Some(f) && f.valid() && f.line_h() >= 8.0 {
+        m.cell_h = f.line_h() * 1.12
+        m.ascent = f.ascent
+        m.descent = f.descent
+    }
+    m.scale_factor = part(if sh.window_display() is .Some(d) { d.scale } else { 1.0 }) * part(sh.ui_scale())
+    s.metrics = m
+    s.faces = (face(mut sh, 0u8, "DejaVu Sans Mono", 3u8), face(mut sh, 1u8, "DejaVuSansMono-Oblique", 0u8), face(mut sh, 2u8, "DejaVuSansMono-BoldOblique", 0u8))
+    for i in 0..s.tabs.len() {
+        dress(s.metrics, s.faces, s.text, mut s.tabs[i].pane)
+        // Told again of its room, the pane works out its rows and columns.
+        s.tabs[i].room = ui.Size { w: 0.0, h: 0.0 }
+    }
+}
+
+/// A scale, or 1 when the screen gives nothing that makes sense.
+priv fn part(x: f32) -> f32 { if std.f32.is_finite(x) && x > 0.0 { x } else { 1.0 } }
+
+priv fn face(mut sh: ui.Window, slot: u8, name: str, weight: u8) -> u8 needs { ui.WindowHost } {
+    if sh.font(ui.FACE_USER + slot, name, weight) { ui.FACE_USER + slot } else { ui.FACE_MONO }
+}

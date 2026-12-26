@@ -1,3 +1,19 @@
+--- a/pkg/pty/pty.blood
++++ b/pkg/pty/pty.blood
+@@ -1057,3 +1057,13 @@ pub fn Pty.close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc } {
+ pub fn Pty.kill_and_close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc } {
+     close_and_reap(move p, .Force)
+ }
++
++/// Marrow: closes the PTY of a child on Linux without a signal, and collects the child if it has ended. One that still runs
++/// hears from the kernel that its terminal has gone, and nobody collects it before this program ends.
++pub fn Pty.let_go(move p: Pty) needs { PtySys, std.os.Libc } {
++    let p = move p
++    let _ = p.try_wait()
++    let Pty { guard, backend, .. } = move p
++    PtyGuard.close(move guard)
++    if backend is .Posix { fd, .. } && fd >= 0i32 { std.os.close_quiet(move std.os.from_raw(fd)) }
++}
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
 @@ -26,7 +26,8 @@
@@ -35,6 +51,46 @@
          let fq2 = if asym {
              fq.with_radii(eff_radii[0u64] + inset, eff_radii[1u64] + inset, eff_radii[2u64] + inset, eff_radii[3u64] + inset)
          } else { fq }
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -50,11 +50,13 @@
+     /// an unoccluded hosted sibling `NSView` owns focus, `Cmd+W` still does not close the window,
+     /// and AppKit routes the key to the sibling like other `Cmd` chords without emitting `EV_KEY`;
+     /// does not enable AppKit native window tabbing; no-op on Linux/Windows);
+-    /// `min_w_pt` and `min_h_pt` set minimum content size in logical points (`0.0` = unconstrained).
++    /// `min_w_pt` and `min_h_pt` set minimum content size in logical points (`0.0` = unconstrained);
++    /// Marrow: `ctrl_q` sends `Ctrl+Q` to the app as `EV_KEY` on Linux, where it quits otherwise.
+     Standard {
+         start_hidden: bool = false
+         unified_toolbar: bool = false
+         tabbed: bool = false
++        ctrl_q: bool = false
+         min_w_pt: f32 = 0.0
+         min_h_pt: f32 = 0.0
+     }
+@@ -131,6 +133,8 @@
+ /// FFI bitmask flag in `WindowHost.open` (`UI_WINDOW_TABBED`): routes `Cmd+W` to the app and
+ /// moves the macOS `Window -> Close` menu item to `Close Window` (`Cmd+Shift+W`) while key.
+ pub const WINDOW_TABBED: u64 = 32768u64
++/// FFI bitmask flag in `WindowHost.open` (`UI_WINDOW_CTRL_Q`): routes `Ctrl+Q` to the app on Linux.
++pub const WINDOW_CTRL_Q: u64 = 65536u64
+ /// Maximum simultaneous native windows (`UI_MAX_WINDOWS` in `ui_host_abi.h`).
+ pub const MAX_WINDOWS: u64 = 16u64
+ /// Flag bit in `WindowHost.present_frame` (`UI_PRESENT_OFFSCREEN`) to render into the offscreen
+@@ -277,11 +281,12 @@
+ @budget(max_heap_allocs: 0)
+ pub fn SurfaceMode.open_bits(m: ui.SurfaceMode) -> u64 {
+     match m {
+-        ui.SurfaceMode.Standard { start_hidden, unified_toolbar, tabbed, .. } => {
++        ui.SurfaceMode.Standard { start_hidden, unified_toolbar, tabbed, ctrl_q, .. } => {
+             WINDOW_KIND_STANDARD
+                 | (if start_hidden { ui.WINDOW_START_HIDDEN } else { 0u64 })
+                 | (if unified_toolbar { ui.WINDOW_UNIFIED_TOOLBAR } else { 0u64 })
+                 | (if tabbed { ui.WINDOW_TABBED } else { 0u64 })
++                | (if ctrl_q { ui.WINDOW_CTRL_Q } else { 0u64 })
+         }
+         ui.SurfaceMode.FloatingPanel { start_hidden, focus, ignores_mouse, .. } => {
+             let focus_bit: u64 = match focus {
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
 @@ -84,6 +84,14 @@
@@ -147,7 +203,24 @@
  fn tri_fs(in: TriVOut) -> @location(0) vec4f {
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -858,7 +858,8 @@
+@@ -664,7 +664,7 @@
+     // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
+     // and nowhere else.
+     bool primary = (mods & MOD_PRIMARY) != 0;
+-    if (primary && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
++    if (primary && !s->ctrl_q && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
+         push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
+     } else if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
+         (void)toggle_fullscreen(s);
+@@ -798,6 +798,7 @@
+     s->is_panel = base_kind == UI_WINDOW_FLOATING_PANEL || s->is_overlay;
+     s->no_key = (kind & UI_WINDOW_NO_KEY) != 0 || s->is_overlay;
+     s->ignores_mouse = (kind & UI_WINDOW_IGNORES_MOUSE) != 0;
++    s->ctrl_q = (kind & UI_WINDOW_CTRL_Q) != 0;
+     s->activating = (kind & UI_WINDOW_ACTIVATING) != 0 && !s->no_key;
+     if ((kind & UI_WINDOW_HEADLESS_DAEMON) != 0) {
+         s->headless_daemon = true;
+@@ -858,7 +859,8 @@
          destroy_shell(s, false);
          return 0uLL;
      }
@@ -157,6 +230,16 @@
          ui_gpu_enable_transparency(s->gpu);
      }
      uint64_t handle = ui_host_table_alloc(&g_shells, s);
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -114,6 +114,7 @@
+     bool          is_overlay;
+     bool          no_key;
+     bool          ignores_mouse;
++    bool          ctrl_q;
+     bool          activating;
+     uint64_t      next_tick_ns;
+     char          title[256];
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
 @@ -20,7 +20,7 @@
@@ -348,6 +431,64 @@
      }
      bool ok = write_png(path, px, g->px_w, g->px_h);
      free(px);
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -2332,6 +2332,7 @@
+ 
+ typedef struct LinuxShell {
+     struct xkb_state *xkb_st;
++    bool ctrl_q;
+ } LinuxShell;
+ 
+ static xkb_keysym_t xkb_state_key_get_one_sym(struct xkb_state *st, uint32_t key) {
+@@ -2424,6 +2425,11 @@
+     key_down_repeat(&s, 24u, true);
+     if (g_event_count != 1 || g_events[0].kind != EV_QUIT || g_events[0].mods != 0u) return 14;
+     reset_events();
++    // Marrow: a window that asked for Ctrl+Q gets it as a key.
++    s.ctrl_q = true;
++    key_down(&s, 24u);
++    if (g_event_count != 1 || g_events[0].kind != EV_KEY || g_events[0].mods != MOD_PRIMARY || g_events[0].a != 'q') return 16;
++    reset_events();
+     set_key(&st, XKB_KEY_F11, 0u, 0u);
+     key_down_repeat(&s, 95u, true);
+     if (g_event_count != 0 || g_fs_toggles != 1) return 15;
+--- a/pkg/ui/terminal/transport.blood
++++ b/pkg/ui/terminal/transport.blood
+@@ -677,6 +677,11 @@ pub fn LocalSession.wait_handle(session: LocalSession) -> pty.WaitHandle {
+     session.handle.wait_handle()
+ }
+ 
++/// Marrow: the process number of the shell, which its session has as well.
++pub fn LocalSession.process_id(session: LocalSession) -> pty.ProcessId {
++    session.handle.process_id()
++}
++
+ /// True while outbound bytes are waiting to drain to the PTY master.
+ pub fn LocalSession.has_pending_tx(session: LocalSession) -> bool {
+     !session.tx.is_empty()
+@@ -806,6 +811,11 @@ pub fn LocalSession.close(move session: LocalSession) -> pty.ExitStatus needs {
+     session.handle.close()
+ }
+ 
++/// Marrow: closes the PTY without a signal to the child.
++pub fn LocalSession.let_go(move session: LocalSession) needs { pty.PtySys, std.os.Libc } {
++    session.handle.let_go()
++}
++
+ /// Kills the child process group if still running, closes the PTY, and returns its exit status.
+ pub fn LocalSession.kill_and_close(move session: LocalSession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+     session.handle.kill_and_close()
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -23,6 +23,7 @@
+ #define UI_WINDOW_SCALE_1X        0x2000u
+ #define UI_WINDOW_LIGHT           0x4000u
+ #define UI_WINDOW_TABBED          0x8000u
++#define UI_WINDOW_CTRL_Q          0x10000u
+ 
+ // Per-process window handle table capacity (matches pkg/ui/ui_host_table.h; handles pack
+ // ((gen << 32) | (slot + 1)) for ABA safety; 0 is invalid/full).
 --- a/pkg/ui/window/wayland.blood
 +++ b/pkg/ui/window/wayland.blood
 @@ -15,6 +15,8 @@
@@ -393,3 +534,13 @@
  }
  
  test "Wayland options leave headless windows alone" {
+--- a/pkg/ui/window_host_tests.blood
++++ b/pkg/ui/window_host_tests.blood
+@@ -280,6 +280,7 @@
+     s.push("_Static_assert(UI_WINDOW_SCALE_1X == ${ui.WINDOW_SCALE_1X}u, \"UI_WINDOW_SCALE_1X\");\n")
+     s.push("_Static_assert(UI_WINDOW_LIGHT == ${ui.WINDOW_LIGHT}u, \"UI_WINDOW_LIGHT\");\n")
+     s.push("_Static_assert(UI_WINDOW_TABBED == ${ui.WINDOW_TABBED}u, \"UI_WINDOW_TABBED\");\n")
++    s.push("_Static_assert(UI_WINDOW_CTRL_Q == ${ui.SurfaceMode.Standard { ctrl_q: true }.open_bits()}u, \"UI_WINDOW_CTRL_Q\");\n")
+     s.push("_Static_assert(UI_MAX_WINDOWS == ${ui.MAX_WINDOWS}u, \"UI_MAX_WINDOWS\");\n")
+     s.push("_Static_assert(UI_WINDOW_LEVEL_NORMAL == ${ui.WindowLevel.Normal.bits()}u, \"UI_WINDOW_LEVEL_NORMAL\");\n")
+     s.push("_Static_assert(UI_WINDOW_LEVEL_FLOATING == ${ui.WindowLevel.Floating.bits()}u, \"UI_WINDOW_LEVEL_FLOATING\");\n")

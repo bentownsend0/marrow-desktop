@@ -1,0 +1,15 @@
+/// Terminal: shells in tabs. Blood has a package called `terminal` already.
+Package {
+    name: "marrow_terminal"
+    src: "."
+    entry: "marrow_terminal.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "marrow_ui", allow_ffi: true }
+        Dep { name: "ui.terminal", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "vt" }
+        Dep { name: "pty", allow_ffi: true }
+    ]
+    // The two are for `Handles`. The packages above need this as well.
+    ffi: .Some { value: Ffi { symbols: ["pidfd_open", "pidfd_send_signal"] } }
+}

@@ -12,16 +12,17 @@ name=$(sed -n 's/^ *name: "\([a-z][a-z0-9_]*\)"$/\1/p' "$new/package.blood" | he
 entry=$(sed -n 's/^ *entry: "\([a-z][a-z0-9_.]*\)"$/\1/p' "$new/package.blood" | head -1)
 [ -n "$name" ] && [ -n "$entry" ] || fail "package.blood needs a name and an entry"
 if git -C "$source" cat-file -e "HEAD:apps/$name" 2>/dev/null; then fail "Blood already has a program called $name"; fi
+bin=$name; [ "$name" != marrow_terminal ] || bin=terminal   # Blood has a package called terminal, so ours has another name, but its program does not
 git -C "$source" clean -fdq apps   # what was built here before: Blood reads all of it, and an old program may not fit the new marrow_ui
 for part in marrow_ui folders; do rm -rf "${source:?}/apps/$part"; mv "$new/$part" "$source/apps/"; done   # beside the program, so that Blood finds it by name
 rm -rf "${source:?}/apps/$name"; mv "$new" "$source/apps/$name"; mkdir -p ~/build
-cd "$source"; BLOOD_CC=clang-19 blood build --dev "$entry" -o ~/build/"$name"
-on-desktop systemctl --user stop "marrow-$name.service" "marrow-session@$name.service" "marrow-window-$name@*.service" 2>/dev/null || true
-sudo install -D ~/build/"$name" "/opt/marrow/bin/$name"
-if [ "$*" = install ]; then echo "$name is installed."; exit; fi
-if [ "$*" = session ]; then unit=marrow-session@$name.service; on-desktop systemctl --user start "$unit"
-else unit=marrow-$name.service; on-desktop systemd-run --user --quiet --collect --unit="$unit" -E WAYLAND_DISPLAY=wayland-0 "/opt/marrow/bin/$name" "$@"; fi
+cd "$source"; BLOOD_CC=clang-19 blood build --dev "$entry" -o ~/build/"$bin"
+on-desktop systemctl --user stop "marrow-$bin.service" "marrow-session@$bin.service" "marrow-window-$bin@*.service" 2>/dev/null || true
+sudo install -D ~/build/"$bin" "/opt/marrow/bin/$bin"
+if [ "$*" = install ]; then echo "$bin is installed."; exit; fi
+if [ "$*" = session ]; then unit=marrow-session@$bin.service; on-desktop systemctl --user start "$unit"
+else unit=marrow-$bin.service; on-desktop systemd-run --user --quiet --collect --unit="$unit" -E WAYLAND_DISPLAY=wayland-0 "/opt/marrow/bin/$bin" "$@"; fi
 sleep 1.5   # longer than RestartSec, so that one that starts again and again is seen
 state=$(on-desktop systemctl --user show -p ActiveState -p NRestarts "$unit" | sort | tr '\n' ' ')
-[ "$state" = "ActiveState=active NRestarts=0 " ] || { sudo journalctl -q -n 20 "_SYSTEMD_USER_UNIT=$unit"; fail "$name stopped straight away"; }
-echo "$name is running on the desktop."
+[ "$state" = "ActiveState=active NRestarts=0 " ] || { sudo journalctl -q -n 20 "_SYSTEMD_USER_UNIT=$unit"; fail "$bin stopped straight away"; }
+echo "$bin is running on the desktop."

@@ -23,8 +23,9 @@ run: ## Build the program in APP and start it on the desktop with ARGS. Only for
 view: ## Open the desktop in Screen Sharing, with the Mac's mouse and keyboard. It stays open until Control-C
 	@python3 -I vm/view.py '$(VM)'
 
-desktop: ## Build Files, and the wallpaper, the menu bar and the Dock, and start those three. From then on they start with the desktop
+desktop: ## Build Files, Terminal, the wallpaper, the menu bar and the Dock, and start the last three. From then on they start with the desktop
 	@$(MAKE) --no-print-directory run APP=apps/files ARGS=install
+	@$(MAKE) --no-print-directory run APP=apps/terminal ARGS=install
 	@for part in wallpaper menu_bar dock; do $(MAKE) --no-print-directory run APP=apps/$$part ARGS=session || exit; done
 
 shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual machine

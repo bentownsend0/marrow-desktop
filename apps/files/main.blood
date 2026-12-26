@@ -486,7 +486,7 @@ priv fn header(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
         v.space()
         if s.preview is .None {
             v.col("shape", ui.Box { w: .Fixed { pt: 120.0 } }) { mut v =>
-                marrow_ui.tabs(mut v, l, "tabs", "View", [marrow_ui.Tab { label: "List" }, marrow_ui.Tab { label: "Icons" }], if s.shape == .Tiles { 1 } else { 0 }, { at => .Shape { at } })
+                marrow_ui.tabs(mut v, l, "tabs", "View", [marrow_ui.Tab { label: "List" }, marrow_ui.Tab { label: "Icons" }], if s.shape == .Tiles { 1 } else { 0 }, 0.0, { at => .Shape { at } })
             }
         }
     }

@@ -1,0 +1,483 @@
+/// Terminal runs the person's shell, one in each tab. Blood's `ui.terminal` reads what programs print and
+/// draws it. `terminal [dark]` starts it.
+///
+/// What a program prints is hostile: it changes what the tab shows and answers the program itself, and nothing
+/// else. Only the person's own keys, pointer and menus reach the clipboard.
+namespace marrow_terminal
+
+pub const W: f32 = 760.0
+pub const H: f32 = 480.0
+priv const HEADER: f32 = 42.0
+priv const GAP: f32 = 8.0
+/// The room for the focus ring around the text.
+priv const EDGE: f32 = 6.0
+/// The sizes of the text, in points.
+priv const SMALLEST: f32 = 9.0
+priv const USUAL: f32 = 13.0
+priv const LARGEST: f32 = 32.0
+/// More tabs than this would be too narrow to tell apart.
+pub const MOST_TABS: u64 = 12
+/// A tab that is narrower than this has only room for its number.
+priv const NARROW: f32 = 64.0
+/// This many lines of a paste are shown in the question about it, and this many letters of each.
+priv const GLIMPSE: u64 = 4
+priv const ACROSS: u64 = 48
+/// How long a note stays.
+priv const NOTE_NS: u64 = 5000000000
+
+@derive(Eq)
+pub enum Msg {
+    /// A key, a text or the pointer, for the program in the current tab.
+    Input { e: ui.InputEvent }
+    New
+    Close
+    Tab { at: u64 }
+    /// To the next tab, or the one before.
+    Step { on: bool }
+    Tabs
+    Copy
+    Paste
+    Find
+    Clear
+    Larger
+    Smaller
+    Usual
+    /// The answer to the question about a paste in this tab.
+    Answer { id: u64, yes: bool }
+    /// The shell in this tab has ended.
+    Ended { id: u64 }
+    /// There is something new to draw.
+    Drawn
+    /// The keyboard goes where it belongs in the current tab.
+    Here
+}
+
+pub struct Tab {
+    /// Never used again, so what is meant for a tab that has closed reaches no other one.
+    id: u64
+    pane: ui.terminal.PaneState
+    /// What `tend` still has to send to the program.
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The size that the program does not know yet.
+    size: Option<(vt.GridSize, Option<vt.PixelSize>)> = .None
+    /// The room that `pane` was last told of.
+    room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// What the tab is called.
+    label: str = "Terminal"
+    /// The shell did not start. The tab says why.
+    failed: bool = false
+    /// A paste that waits for a yes.
+    ask: Option<Ask> = .None
+    /// The person said yes. `tend` pastes once it has read everything that the program said until then.
+    yes: bool = false
+    /// Why nothing was pasted after a yes, or "". `tend` tells the person.
+    why: str = ""
+}
+
+/// A paste that could do more than type: it has more than one line, or characters that are hidden or act as keys.
+@derive(Eq)
+pub struct Ask {
+    text: str
+    /// The program wants to know a paste from typing.
+    wrapped: bool
+    lines: u64
+    hidden: bool
+    rows: Vec<str>
+}
+
+/// Where the person asked for a paste: in which tab, and whether Find was open in it.
+@derive(Copy)
+pub struct Wish { id: u64, find: bool }
+
+/// A button of the pointer that is down: in which tab it went down, and where it is now.
+@derive(Copy)
+pub struct Held { id: u64, button: ui.Button, x: f32, y: f32 }
+
+pub struct State {
+    dark: bool = false
+    tabs: Vec<Tab> = []
+    at: u64 = 0
+    last_id: u64 = 0
+    metrics: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    /// The faces for bold, italic, and both.
+    faces: (u8, u8, u8) = plain()
+    /// The size of the text.
+    text: f32 = 13.0
+    /// `metrics` do not fit `text` yet.
+    measure: bool = true
+    /// What the person copied. `tend` puts it on the clipboard.
+    copied: Option<str> = .None
+    /// The pastes that the person asked for. `tend` reads the clipboard.
+    pastes: Vec<Wish> = []
+    /// Parts of a line that the wheel has turned.
+    wheel: f32 = 0.0
+    held: Option<Held> = .None
+    /// The text of the current tab has the keyboard.
+    typing: bool = false
+    /// The current tab has closed by itself.
+    ended: bool = false
+    /// What tabs that have closed showed. `tend` gives back the room that their images take.
+    gone: Vec<ui.terminal.PaneState> = []
+    /// Something to tell the person, or "", and until when.
+    note: str = ""
+    note_until: u64 = 0
+    /// The time, from `tend`.
+    now: u64 = 0
+    /// `tend` sends `Here`.
+    here: bool = false
+    /// The size of the window.
+    size: ui.Size = ui.Size { w: 760.0, h: 480.0 }
+}
+
+pub fn look(s: State) -> marrow_ui.Look { if s.dark { marrow_ui.DARK } else { marrow_ui.LIGHT } }
+
+priv fn plain() -> (u8, u8, u8) { (ui.FACE_MONO, ui.FACE_MONO, ui.FACE_MONO) }
+
+/// The part of the window that takes the keys.
+priv fn screen() -> ui.Id { ui.key("window").child("body").child("main").child("content").child("screen") }
+/// "Cancel" has the keyboard first, so that an Enter meant for the program pastes nothing.
+priv fn cancel() -> ui.Id { answers().child("no") }
+priv fn answers() -> ui.Id { ui.key("window").child("body").child("main").child("content").child("ask").child("card").child("answers") }
+/// Where the keyboard belongs in the current tab.
+priv fn home(s: State) -> ui.Id { if s.at < s.tabs.len() && s.tabs[s.at].ask is .Some(_) { cancel() } else { screen() } }
+priv fn strip() -> ui.Id { ui.key("window").child("body").child("main").child("header").child("strip").child("tabs").child("action") }
+
+/// A new tab, after the current one. `tend` starts its shell.
+pub fn open(mut s: State) {
+    if s.tabs.len() >= MOST_TABS { return }
+    s.last_id += 1
+    let l = look(s)
+    let kind = if s.dark { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light }
+    let pane = ui.terminal.PaneState.new(24, 80, kind)
+    let back = ui.terminal.Srgb { r: (l.term >> 16u32).to_u8(), g: ((l.term >> 8u32) & 255u32).to_u8(), b: (l.term & 255u32).to_u8() }
+    pane.set_custom_theme(ui.terminal.Theme { bg: back, cursor_text: back, ..ui.terminal.Theme.for_kind(kind) }, kind)
+    // The window paints the ground, with round corners.
+    pane.bg_alpha = 0.0
+    // Programs choose colours without knowing the ground.
+    pane.min_contrast = 4.5
+    // Each blink would draw the whole window again, and nothing should blink for longer than five seconds.
+    pane.cursor_blink_enabled = false
+    let at = if s.tabs.len() == 0 { 0 } else { s.at + 1 }
+    s.tabs.insert(at, Tab { id: s.last_id, pane: move pane }) ?? return
+    dress(s.metrics, s.faces, s.text, mut s.tabs[at].pane)
+    s.at = at
+}
+
+/// Gives the pane the current size of text.
+priv fn dress(metrics: ui.terminal.CellMetrics, faces: (u8, u8, u8), text: f32, mut pane: ui.terminal.PaneState) {
+    pane.bold_face = faces.0
+    pane.italic_face = faces.1
+    pane.bold_italic_face = faces.2
+    pane.set_metrics(metrics, text)
+}
+
+/// The room for the text of a tab.
+priv fn room(s: State) -> ui.Size {
+    ui.Size { w: std.f32.max(s.size.w - 2.0 * EDGE, 40.0), h: std.f32.max(s.size.h - 1.0 - HEADER - EDGE, 40.0) }
+}
+
+/// Whether the window keeps this key for itself, so that no program gets it.
+priv fn ours(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if !mods.cmd || mods.opt || mods.ctrl { return false }
+    match key {
+        .Char { ch } => {
+            let c = std.text.lower(std.text.from_scalar(ch))
+            c == "=" || c == "+" || (if mods.shift { "twcvfk" } else { "-0" }).contains(c)
+        }
+        .PageUp | .PageDown => !mods.shift
+        .Up => mods.shift
+        _ => false
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    // More can come in the same moment as the end of the last tab.
+    if s.tabs.len() == 0 { return (look(s), move cmds) }
+    let was = s.tabs[s.at].id
+    match msg {
+        .Input { e } => input(mut s, e)
+        .New => open(mut s)
+        .Close => close(mut s, s.at)
+        .Ended { id } => if place_of(s, id) is .Some(i) {
+            close(mut s, i)
+            if id == was { s.ended = true }
+        }
+        // The pointer says the same tab again when it lets go, and so does Enter: the choice is made, so typing goes on.
+        .Tab { at } => if at == s.at { cmds.focus(home(s)) } else { s.at = std.num.min(at, s.tabs.len() - 1) }
+        .Step { on } => {
+            let n = s.tabs.len()
+            s.at = (s.at + if on { 1 } else { n - 1 }) % n
+            cmds.focus(home(s))
+        }
+        .Tabs => cmds.focus(strip())
+        .Copy => person(mut s, .Copy)
+        .Paste => wish(mut s, s.at)
+        .Find => person(mut s, .OpenFind)
+        .Clear => s.tabs[s.at].pane.clear_scrollback()
+        .Larger => size(mut s, s.text + 1.0)
+        .Smaller => size(mut s, s.text - 1.0)
+        .Usual => size(mut s, USUAL)
+        .Here => cmds.focus(home(s))
+        .Answer { id, yes } => {
+            answer(mut s, id, yes)
+            // After a yes `tend` moves the keyboard, when it has pasted.
+            if !yes { cmds.focus(home(s)) }
+        }
+        .Drawn => {}
+    }
+    if s.tabs.len() == 0 {
+        cmds.quit()
+        return (look(s), move cmds)
+    }
+    if msg is .New | .Close | .Find { cmds.focus(home(s)) }
+    if s.tabs[s.at].id != was {
+        release(mut s, vt.KeyMods.none())
+        s.wheel = 0.0
+        // The keyboard stays in the same place of the window, so nothing else tells the two programs.
+        if s.typing {
+            if place_of(s, was) is .Some(i) { person_at(mut s, i, .Focus(false)) }
+            person(mut s, .Focus(true))
+        }
+    }
+    (look(s), move cmds)
+}
+
+priv fn size(mut s: State, text: f32) {
+    s.text = std.f32.clamp(text, SMALLEST, LARGEST)
+    s.measure = true
+}
+
+/// Closes a tab. `tend` ends what runs in it.
+priv fn close(mut s: State, at: u64) {
+    let Tab { pane, .. } = s.tabs.remove(at) ?? return
+    s.gone.push(move pane)
+    if s.at > at || s.at >= s.tabs.len() { s.at = if s.at > 0 { s.at - 1 } else { 0 } }
+}
+
+pub fn menus(s: State) -> ui.Menu<Msg> {
+    let m = ui.Menu.new<Msg>()
+    m.menu("Shell") { mut m =>
+        m.item("New Tab", .New)
+        m.key(ui.cmd_shift("t"))
+        m.enabled(s.tabs.len() < MOST_TABS)
+        m.item("Close Tab", .Close)
+        m.key(ui.cmd_shift("w"))
+    }
+    m.menu("Edit") { mut m =>
+        m.item("Copy", .Copy)
+        m.key(ui.cmd_shift("c"))
+        m.item("Paste", .Paste)
+        m.key(ui.cmd_shift("v"))
+        m.line()
+        m.item("Find", .Find)
+        m.key(ui.cmd_shift("f"))
+        m.item("Clear What Scrolled Away", .Clear)
+        m.key(ui.cmd_shift("k"))
+    }
+    m.menu("View") { mut m =>
+        m.item("Larger Text", .Larger)
+        m.key(ui.cmd("="))
+        m.enabled(s.text < LARGEST)
+        m.item("Smaller Text", .Smaller)
+        m.key(ui.cmd("-"))
+        m.enabled(s.text > SMALLEST)
+        m.item("Usual Text Size", .Usual)
+        m.key(ui.cmd("0"))
+        m.line()
+        m.item("Next Tab", .Step { on: true })
+        m.key(ui.keys(.PageDown, ui.Mods { cmd: true }))
+        m.enabled(s.tabs.len() > 1)
+        m.item("Previous Tab", .Step { on: false })
+        m.key(ui.keys(.PageUp, ui.Mods { cmd: true }))
+        m.enabled(s.tabs.len() > 1)
+        m.item("Go to Tabs", .Tabs)
+        m.key(ui.keys(.Up, ui.Mods { cmd: true, shift: true }))
+    }
+    m
+}
+
+pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
+    // `scene.vp()` still is the size of the frame before.
+    s.size = scene.draft.vp()
+    // Nobody asked for the end of a shell, so a person who is in the header stays there. Blood tells only here where that is.
+    if std.mem.replace(mut s.ended, false) {
+        let at = scene.focused()
+        s.here = at == ui.Id.none() || at == screen() || at == cancel() || at == answers().child("yes")
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = look(s)
+    // Asking for the size makes a new one draw again.
+    let _ = v.width() + v.height()
+    if s.tabs.len() == 0 { return }
+    marrow_ui.window(mut v, l) { mut v =>
+        v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: GAP, align: .Center, pad: ui.Insets.xy(GAP, 0.0) }) { mut v =>
+                // What the two buttons and the gaps leave.
+                let w = std.f32.max(s.size.w - 4.0 * GAP - 2.0 * marrow_ui.ROW, 40.0)
+                let narrow = w / s.tabs.len().to_f32() < NARROW
+                let tabs: Vec<marrow_ui.Tab> = []
+                for i in 0..s.tabs.len() { tabs.push(if narrow { marrow_ui.Tab { label: "${i + 1}", more: s.tabs[i].label.clone() } } else { marrow_ui.Tab { label: s.tabs[i].label.clone() } }) }
+                v.col("strip", ui.Box { w: .Fill }) { mut v => marrow_ui.tabs(mut v, l, "tabs", "Tabs", tabs, s.at, w, { at => .Tab { at } }) }
+                marrow_ui.icon_button(mut v, l, "close", "Close Tab", .Close, false, .Close)
+                marrow_ui.icon_button(mut v, l, "new", "New Tab", .Plus, s.tabs.len() >= MOST_TABS, .New)
+            }
+            let pad = ui.Insets { left: EDGE, right: EDGE, top: 0.0, bottom: EDGE }
+            v.stack("content", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+                text(mut v, s, l)
+                if s.tabs[s.at].ask is .Some(a) { ask(mut v, l, a, s.tabs[s.at].id, s.size.w) }
+            }
+        }
+    }
+}
+
+/// The question about a paste, over the text.
+priv fn ask(mut v: ui.View<Msg>, l: marrow_ui.Look, a: Ask, id: u64, w: f32) {
+    let what = if a.lines == 1 { "Paste this text?" } else { "Paste these ${a.lines} lines?" }
+    let why = if a.hidden { "It has hidden characters, so it may do more than you see." } else { "They may run as commands at once." }
+    // A program can put a picture over its text. An overlay is above that, and keeps the pointer and the keyboard from the text.
+    v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0), style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Answer { id, yes: false })
+        let st = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.raise)), radius: 12.0, border: .Some(l.ctl()), border_w: 1.0, pad: ui.Insets.all(marrow_ui.PAD) })
+        v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(400.0, w - 40.0) }, h: .Hug, gap: GAP, style: st }) { mut v =>
+            v.describe_dialog()
+            v.describe(0u8, "${what} ${why}")
+            marrow_ui.strong(mut v, l, "what", what)
+            marrow_ui.label(mut v, l, "why", why)
+            let mono = v.style(ui.Style { font: ui.Font.sized(marrow_ui.TEXT_SMALL, ui.FACE_MONO), color: .Some(marrow_ui.solid(l.ink)) })
+            v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..a.rows.len() { v.text_box("row${i}", a.rows[i], .Fill, .Hug, mono) }
+            }
+            v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: .End }) { mut v =>
+                marrow_ui.button(mut v, l, "no", "Cancel", marrow_ui.Button {}, .Answer { id, yes: false })
+                v.describe(0u8, "${what} ${why}")
+                marrow_ui.button(mut v, l, "yes", "Paste", marrow_ui.Button { kind: .Primary }, .Answer { id, yes: true })
+            }
+        }
+    }
+}
+
+/// What the question about a paste says. It shows what the program will get and not what was copied, so each line end counts
+/// and each key can be seen.
+priv fn question(move text: str, wrapped: bool) -> Ask {
+    let end = text.len()
+    // Blood leaves these out as well.
+    while !wrapped && end > 0 && (text.byte(end - 1) == 10u8 || text.byte(end - 1) == 13u8) { end -= 1 }
+    let hidden = (vt.check_paste(text) is .Unsafe { has_control, .. } && has_control) || unseen(text) || (!wrapped && text.contains("\t"))
+    let sent = std.bytes.Bytes.new()
+    // This makes each line end the same one, and leaves out the marks around a wrapped paste.
+    vt.encode_paste_into(text[0..end], false, mut sent)
+    let rows: Vec<str> = []
+    let row = ""
+    // The letters in `row`, and the marks on the last one.
+    let n: u64 = 0
+    let marks: u64 = 0
+    let lines: u64 = 1
+    let last = false
+    for c in (sent.to_str() ?? "").chars() {
+        // A line end at the end of a text starts no new line.
+        if last { lines += 1 }
+        last = c == 13u32
+        if lines > GLIMPSE { continue }
+        if last {
+            rows.push(std.mem.replace(mut row, ""))
+            n = 0
+            marks = 0
+            continue
+        }
+        if n > ACROSS { continue }
+        let wide = std.text.char_width(c)
+        marks = if wide == 0 { marks + 1 } else { 0 }
+        let name = name_of_key(c, marks > 3)
+        n += if name == "" { wide } else { name.len() }
+        // Past the end there is only the sign that more follows.
+        row.push(if n > ACROSS { "…" } else if name == "" { std.text.from_scalar(c) } else { name })
+    }
+    if lines <= GLIMPSE && !last { rows.push(row) }
+    if lines > rows.len() { rows.push("and ${lines - rows.len()} more") }
+    Ask { text: move text, wrapped, lines, hidden, rows: move rows }
+}
+
+/// Whether a text has characters that show nothing, besides tabs and line ends.
+priv fn unseen(text: str) -> bool {
+    for c in text.chars() { if c != 9u32 && c != 10u32 && c != 13u32 && marrow_ui.hidden(c) { return true } }
+    false
+}
+
+/// The name of the key that a character acts as, or its number when it shows nothing, looks like a space or is one of
+/// many marks on a letter. "" for one that can be seen.
+priv fn name_of_key(c: std.text.Char, many: bool) -> str {
+    if c == 9u32 { return "[Tab]" }
+    if c < 32u32 { return "[Ctrl+${std.text.from_scalar(c + 64u32)}]" }
+    if c == 32u32 || !(many || marrow_ui.hidden(c) || std.text.is_whitespace(c)) { return "" }
+    "[U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}]"
+}
+
+/// The text of the current tab, which takes keys and the pointer.
+priv fn text(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    let pane = s.tabs[s.at].pane
+    let all = s.held is .Some(_) || pane.term.modes().mouse_tracking != vt.MouseTracking.None
+    // Few programs want to know that a key was let go.
+    let ups = !pane.term.kitty_flags().is_empty()
+    let ground = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.term)), radius: 10.0, focus_for: screen() })
+    v.stack("screen", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("ground", ui.Box { w: .Fill, h: .Fill, style: ground })
+        ui.terminal.view_pane(pane, mut v)
+        if s.note != "" {
+            v.col("low", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(GAP) }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.raise)), radius: 8.0, border: .Some(l.ctl()), border_w: 1.0 })
+                v.row("note", ui.Box { pad: ui.Insets.xy(10.0, 6.0), style: st }) { mut v => marrow_ui.label(mut v, l, "text", s.note) }
+            }
+        }
+    }
+    v.describe(0u8, says(s))
+    v.on_input { move e => match e.kind {
+        .Key { key, .. } => if ours(key, e.mods) { .Pass } else { .Send(.Input { e: e.clone() }) }
+        .KeyUp { key } => if ups && !ours(key, e.mods) { .Send(.Input { e: e.clone() }) } else { .Pass }
+        .Move => if all || e.mods.cmd { .Send(.Input { e: e.clone() }) } else { .Pass }
+        .Down { .. } | .Up { .. } | .Cancel | .Leave | .Wheel { .. } | .Text { .. } | .Composing { .. } | .Focus | .Blur => .Send(.Input { e: e.clone() })
+        _ => .Pass
+    } }
+}
+
+/// What the text says about itself.
+priv fn says(s: State) -> str {
+    let t = s.tabs[s.at]
+    let about = match t.pane.overlay {
+        .Find(bar) => ", ${ui.terminal.a11y_find_desc(bar)}"
+        _ => ""
+    }
+    "Terminal, ${t.label}${about}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys, ui.WindowHost, ui.WaylandHost } {
+        // A program that ends while its tab still writes to it must not end the window.
+        std.sys.Process.ignore_sigpipe()
+        let s = State {}
+        for a in std.os.args() { if a == "dark" { s.dark = true } }
+        let .Some(opener) = marrow_ui.meet() else { return 2u8 }
+        // In a shell Ctrl+Q goes on after Ctrl+S, so here it is a key and does not quit.
+        let sh = ui.Window.open(W, H, "Terminal", look(s).theme(), .Standard { ctrl_q: true })
+        defer sh.close()
+        sh.set_min_size(480.0, 300.0)
+        open(mut s)
+        let runs = Vec.new_linear<Run>()
+        let first = true
+        let l = look(s)
+        // Private to agents, because a shell can show anything.
+        let shows = marrow_ui.Shows { title: "Terminal", paths: .None }
+        let code = marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { s => "${if s.tabs.len() > 0 { s.tabs[s.at].id } else { 0 }}" }, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s =>
+            if first {
+                first = false
+                return .Some(.Here)
+            }
+            tend(mut sh, mut s, mut runs)
+        }
+        // What has to be waited for here holds up no window.
+        sh.close()
+        end_all(move runs)
+        code
+    }
+}

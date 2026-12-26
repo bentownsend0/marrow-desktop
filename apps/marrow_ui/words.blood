@@ -98,7 +98,8 @@ priv const UNSEEN: [(u32, u32); 21] = [
     (0x0, 0x1f), (0x7f, 0x9f), (0xfff9, 0xfffb), (0x2800, 0x2800)
 ]
 
-priv fn hidden(c: u32) -> bool {
+/// Whether a character shows nothing.
+pub fn hidden(c: u32) -> bool {
     for (first, last) in UNSEEN {
         if c >= first && c <= last { return true }
     }

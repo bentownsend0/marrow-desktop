@@ -1,0 +1,201 @@
+/// From the keys and the pointer of a window to what a program in a terminal understands.
+namespace marrow_terminal
+
+/// One step of a wheel is this many points, and moves this many lines.
+priv const STEP: f32 = 40.0
+priv const STEP_LINES: f32 = 3.0
+
+/// Hands one input of the person to the current tab.
+priv fn input(mut s: State, e: ui.InputEvent) {
+    let mods = vt.KeyMods { shift: e.mods.shift, alt: e.mods.opt, ctrl: e.mods.cmd, super_key: e.mods.ctrl, ..vt.KeyMods.none() }
+    let (col, row) = s.metrics.hit_cell(e.x, e.y, s.tabs[s.at].pane.term.size())
+    let x_pt = e.x
+    let y_pt = e.y
+    match e.kind {
+        .Key { key, repeat } => {
+            let action = if repeat { vt.KeyAction.Repeat } else { vt.KeyAction.Press }
+            let asks = !(s.tabs[s.at].pane.overlay is .None)
+            if key is .Escape && asks {
+                if !repeat { person(mut s, .CloseOverlay) }
+                return
+            }
+            // A letter without Ctrl, Alt or Super is text.
+            if key is .Char { ch } && !e.mods.cmd && !e.mods.opt && !e.mods.ctrl {
+                person(mut s, .Commit { text: std.text.from_scalar(ch), composed: false, repeat })
+            } else if key_of(key) is .Some(k) {
+                person(mut s, .Key(stroke(k, mods, action)))
+            }
+        }
+        .KeyUp { key } => if key_of(key) is .Some(k) { person(mut s, .Key(stroke(k, mods, .Release))) }
+        .Text { text } => if text != "" { person(mut s, .Commit { text: text.clone(), composed: false, repeat: false }) }
+        .Composing { text, caret } => person(mut s, .Preedit { text: text.clone(), cursor: caret })
+        .Focus | .Blur => {
+            s.typing = e.kind is .Focus
+            person(mut s, .Focus(s.typing))
+        }
+        .Move => {
+            if s.held is .Some(h) { s.held = .Some(Held { id: h.id, button: h.button, x: e.x, y: e.y }) }
+            person(mut s, .PointerMove { col, row, x_pt, y_pt, mods })
+        }
+        .Down { button, clicks } => {
+            s.held = .Some(Held { id: s.tabs[s.at].id, button, x: e.x, y: e.y })
+            let clicks = match clicks % 3u32 { 1u32 => ui.terminal.ClickKind.Single, 2u32 => ui.terminal.ClickKind.Double, _ => ui.terminal.ClickKind.Triple }
+            person(mut s, .PointerDown { button: button_of(button), col, row, x_pt, y_pt, clicks, mods })
+        }
+        .Up { .. } => {
+            if s.held is .Some(h) { s.held = .Some(Held { id: h.id, button: h.button, x: e.x, y: e.y }) }
+            release(mut s, mods)
+        }
+        .Cancel => release(mut s, mods)
+        .Wheel { dy, precise, .. } => {
+            // Blood's terminal counts up as more.
+            s.wheel -= if precise { dy / s.metrics.cell_h } else { dy / STEP * STEP_LINES }
+            let whole = std.f32.trunc(std.f32.clamp(s.wheel, -1000.0, 1000.0))
+            s.wheel -= whole
+            if whole != 0.0 { person(mut s, .Scroll { delta_lines: whole.to_i64(), mods, col, row, x_pt, y_pt }) }
+        }
+        _ => {}
+    }
+}
+
+priv fn stroke(key: vt.Key, mods: vt.KeyMods, action: vt.KeyAction) -> vt.KeyEvent {
+    let plain = key == vt.Key.Char(32u32) && !mods.ctrl && !mods.alt && !mods.super_key && action != vt.KeyAction.Release
+    vt.KeyEvent { key, mods, action, text: if plain { " " } else { "" }, shifted_key: .None, base_layout_key: .None }
+}
+
+priv fn button_of(b: ui.Button) -> vt.MouseButton {
+    match b { .Left => .Left, .Right => .Right, .Middle => .Middle }
+}
+
+priv fn key_of(key: ui.KeyIn) -> Option<vt.Key> {
+    .Some(match key {
+        .Tab => vt.Key.Tab
+        .Enter => vt.Key.Enter
+        .Escape => vt.Key.Escape
+        .Backspace => vt.Key.Backspace
+        .Space => vt.Key.Char(32u32)
+        .Delete => vt.Key.Delete
+        .Home => vt.Key.Home
+        .End => vt.Key.End
+        .PageUp => vt.Key.PageUp
+        .PageDown => vt.Key.PageDown
+        .Left => vt.Key.Left
+        .Right => vt.Key.Right
+        .Up => vt.Key.Up
+        .Down => vt.Key.Down
+        .F { n } => vt.Key.F(n)
+        .Char { ch } => vt.Key.Char(ch)
+        _ => return .None
+    })
+}
+
+/// Lets go of the button that is down, in the tab where it went down.
+priv fn release(mut s: State, mods: vt.KeyMods) {
+    let .Some(h) = std.mem.replace(mut s.held, .None) else { return }
+    let i = place_of(s, h.id) ?? return
+    let (col, row) = s.metrics.hit_cell(h.x, h.y, s.tabs[i].pane.term.size())
+    person_at(mut s, i, .PointerUp { button: button_of(h.button), col, row, x_pt: h.x, y_pt: h.y, mods })
+}
+
+/// Asks for the clipboard, for this tab or for the Find in it.
+priv fn wish(mut s: State, i: u64) { s.pastes.push(Wish { id: s.tabs[i].id, find: finds(s.tabs[i]) }) }
+
+priv fn finds(t: Tab) -> bool { t.pane.overlay is .Find(_) }
+
+/// Gives the current tab what the person did, and does what follows from it.
+priv fn person(mut s: State, move what: ui.terminal.PaneInput) {
+    let i = s.at
+    person_at(mut s, i, move what)
+}
+
+priv fn person_at(mut s: State, i: u64, move what: ui.terminal.PaneInput) {
+    // Until there is an answer nothing else reaches the program.
+    if s.tabs[i].ask is .Some(_) && !(what is .Focus(_) | .Copy) { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    let wrapped = s.tabs[i].pane.term.modes().bracketed_paste
+    let doubt: Option<str> = .None
+    if what is .Paste(text) {
+        // The question can take the pointer away, so a press ends before it.
+        if s.held is .Some(h) && h.id == s.tabs[i].id { release(mut s, vt.KeyMods.none()) }
+        // Blood lets a tab through, which is a key for a program that cannot know a paste from typing, and all that is hidden
+        // but no key.
+        if s.tabs[i].pane.overlay is .None && (unseen(text) || (!wrapped && text.contains("\t"))) {
+            doubt = .Some(text.clone())
+            what = .Preedit { text: "", cursor: 0 }
+        }
+    }
+    s.tabs[i].pane.handle_input(what, s.now, mut acts)
+    // Blood's own question covers the window and keeps the keys from it, so Marrow asks.
+    if s.tabs[i].pane.overlay is .SafePaste(p) {
+        doubt = .Some(p.text.clone())
+        s.tabs[i].pane.cancel_overlay()
+    }
+    if move doubt is .Some(text) {
+        s.tabs[i].ask = .Some(question(move text, wrapped))
+        s.here = s.here || i == s.at
+    }
+    follow(mut s, i, acts)
+}
+
+/// Takes the answer to the question in the tab `id`.
+priv fn answer(mut s: State, id: u64, yes: bool) {
+    let i = place_of(s, id) ?? return
+    s.tabs[i].yes = yes && s.tabs[i].ask is .Some(_)
+    if !yes { s.tabs[i].ask = .None }
+}
+
+/// Pastes what the person said yes to. `waits` is how much the program has still to read.
+priv fn agree(mut t: Tab, waits: u64, now: u64) {
+    if !std.mem.replace(mut t.yes, false) { return }
+    let .Some(a) = std.mem.replace(mut t.ask, .None) else { return }
+    // The yes was only for what the question showed. A new question in its place could get the rest of a double click, or of
+    // an Enter that is held down.
+    if question(a.text.clone(), t.pane.term.modes().bracketed_paste) != a {
+        t.why = "The program just changed how it takes a paste, so nothing was pasted."
+        return
+    }
+    let had = t.out.len()
+    let acts: Vec<ui.terminal.PaneAction> = []
+    t.pane.handle_input(.Paste(a.text), now, mut acts)
+    if t.pane.overlay is .SafePaste(_) {
+        t.pane.mark_presented()
+        t.pane.confirm_paste(mut acts)
+    }
+    program(mut t, acts)
+    if waits + t.out.len() > MOST_OUT {
+        t.out.truncate(had)
+        t.why = "This is more than the program takes at once, so nothing was pasted."
+    }
+}
+
+priv fn follow(mut s: State, i: u64, acts: [ui.terminal.PaneAction]) {
+    for act in acts {
+        match act {
+            .CopyText(text) => s.copied = .Some(text.clone())
+            .RequestPaste => wish(mut s, i)
+            // shortcut: Marrow has no browser, so there is nothing to open a link with.
+            .OpenLink(_) => {
+                tell(mut s, "Marrow cannot open links yet.")
+            }
+            _ => either(mut s.tabs[i], act)
+        }
+    }
+}
+
+priv fn tell(mut s: State, note: str) {
+    s.note = note.clone()
+    s.note_until = s.now + NOTE_NS
+}
+
+/// What a program caused by printing, or a paste. It can answer the program and nothing else: a request to fill or to read
+/// the clipboard, or to open something, ends here.
+priv fn program(mut t: Tab, acts: [ui.terminal.PaneAction]) { for act in acts { either(mut t, act) } }
+
+/// What both the person and a program may cause.
+priv fn either(mut t: Tab, act: ui.terminal.PaneAction) {
+    match act {
+        .SendBytes(b) => t.out.push_bytes(b.view_of())
+        .ResizePty { size, pixels } => t.size = .Some((size, pixels))
+        _ => {}
+    }
+}

@@ -1,0 +1,764 @@
+/// Terminal with real shells, from the keyboard and with the pointer. No screen is needed.
+namespace marrow_terminal
+
+priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
+
+priv fn desk(mut runs: Vec<Run>) -> Desk needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    let s = State {}
+    open(mut s)
+    let d = Desk { scene: ui.Scene.open<Msg>(256, W, H), sh: ui.Window.headless(look(s).theme()), s: move s }
+    d.scene.prefer(.Instant)
+    give(mut d, .Here)
+    turn(mut d, mut runs)
+    d
+}
+
+priv fn give(mut d: Desk, move m: Msg) { let _ = marrow_ui.give(mut d.scene, mut d.s, move m, look(d.s), menus, settle, draw, on) }
+
+/// What the running window does between two inputs, and the frame after it.
+priv fn turn(mut d: Desk, mut runs: Vec<Run>) needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    if tend(mut d.sh, mut d.s, mut runs) is .Some(m) { give(mut d, move m) }
+    d.scene.invalidate()
+    feed(mut d, .Tick { now_ns: std.sys.Clock.now() })
+}
+
+priv fn feed(mut d: Desk, ev: ui.Input) {
+    marrow_ui.feed(mut d.scene, mut d.sh, mut d.s, ev, false, menus, settle, draw) { mut s, move msg, move cmds =>
+        let (_, out) = on(mut s, move msg, move cmds)
+        move out
+    }
+}
+
+priv fn step(mut d: Desk, mut runs: Vec<Run>, ev: ui.Input) needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    feed(mut d, ev)
+    turn(mut d, mut runs)
+}
+
+priv fn tap(mut d: Desk, key: ui.KeyIn) { feed(mut d, .Key { key }) }
+priv fn ctrl(mut d: Desk, key: ui.KeyIn) { feed(mut d, .Key { key, mods: ui.Mods { cmd: true } }) }
+priv fn both(mut d: Desk, key: str) { for c: u32 in key.chars() { feed(mut d, .Key { key: .Char { ch: c }, mods: ui.Mods { cmd: true, shift: true } }) } }
+
+/// Types a line and presses Enter.
+priv fn line(mut d: Desk, mut runs: Vec<Run>, text: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    for c: u32 in text.chars() { tap(mut d, if c == 32u32 { ui.KeyIn.Space } else { ui.KeyIn.Char { ch: c } }) }
+    tap(mut d, .Enter)
+    turn(mut d, mut runs)
+}
+
+/// Whether the text of the current tab has a line that starts with `text`.
+priv fn shows(s: State, text: str) -> bool {
+    let term = s.tabs[s.at].pane.term
+    for r in 0..term.rows() { if term.row_text(r).starts_with(text) { return true } }
+    false
+}
+
+/// Waits until the current tab has a line that starts with `text`.
+priv fn wait(mut d: Desk, mut runs: Vec<Run>, text: str) -> bool needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    let from = std.sys.Clock.now()
+    while std.sys.Clock.now() - from < 10000000000 {
+        turn(mut d, mut runs)
+        if d.s.tabs.len() == 0 { return false }
+        if shows(d.s, text) { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn lives(pid: str) -> bool needs { std.os.Libc } {
+    let dir = try { std.os.DirFd.open_dir("/proc/${pid}")? } catch { std.os.Errno { .. } => return false }
+    dir.close_quiet()
+    true
+}
+
+/// Whether a program still runs in this session.
+priv fn busy(sid: u64) -> bool needs { std.sys.Fs } {
+    for (_, of) in members() { if of == sid { return true } }
+    false
+}
+
+/// Checks that `is` starts with `want`, and is empty when `want` is. The failing test prints both.
+priv fn said(is: str, want: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("said: ${want} | ${is}")
+    assert is.starts_with(want) && (want != "" || is == "")
+}
+priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
+priv fn ring(d: Desk) -> str { marrow_ui.ring(d.scene, d.sh, look(d.s)) }
+
+priv fn place(d: Desk, label: str) -> ui.Rect {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() {
+        if d.scene.a11y.speak(decl.id[i]).starts_with(label) { return d.scene.slab.shown.presented[i] }
+    }
+    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+/// Where the text is.
+priv fn pane(d: Desk) -> ui.Rect { spot(d, screen()) }
+
+priv fn spot(d: Desk, id: ui.Id) -> ui.Rect {
+    let decl = d.scene.slab.v.decl
+    for i in 0..decl.len() { if decl.id[i] == id { return d.scene.slab.shown.presented[i] } }
+    ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+priv fn press(mut d: Desk, x: f32, y: f32) {
+    feed(mut d, .Down { x, y })
+    feed(mut d, .Up { x, y })
+}
+
+/// Prints `text` in the current tab, as a program would.
+priv fn prints(mut s: State, text: str) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    let at = s.at
+    s.tabs[at].pane.feed(std.bytes.of_str(text), s.now, mut acts)
+    program(mut s.tabs[at], acts)
+}
+
+/// Prints a picture over the whole tab, above its text. A window without a screen keeps no pictures, so this gives it a number.
+priv fn picture(mut s: State) {
+    prints(mut s, "\u{1b}[1;1H\u{1b}_Ga=T,f=32,s=1,v=1,c=80,r=20,z=1,q=2;AAAA/w==\u{1b}\\")
+    let ops: Vec<ui.terminal.MediaGpuOp> = []
+    let done: Vec<ui.terminal.MediaUploadResult> = []
+    let at = s.at
+    s.tabs[at].pane.plan_media_sync(mut ops)
+    for op in ops { if op is .Upload { slot_key, .. } { done.push(ui.terminal.MediaUploadResult { slot_key, image_id: ui.ImageId { raw: 7u32 } }) } }
+    assert done.len() == 1
+    s.tabs[at].pane.commit_media_sync(done)
+}
+
+/// The number after "pid " that a program printed at the start of a line.
+priv fn printed_pid(s: State) -> str {
+    let term = s.tabs[s.at].pane.term
+    for r in 0..term.rows() {
+        let t = term.row_text(r)
+        if t.starts_with("pid ") { return t[4..t.len()].clone().trim() }
+    }
+    ""
+}
+
+/// Whether the program is gone within `most` milliseconds, while the window goes on.
+priv fn ends(mut d: Desk, mut runs: Vec<Run>, pid: str, most: u64) -> bool needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys } {
+    let from = std.sys.Clock.now()
+    while lives(pid) {
+        if std.sys.Clock.now() - from > most * 1000000 { return false }
+        turn(mut d, mut runs)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    true
+}
+
+priv fn sent(s: State, at: u64) -> str { s.tabs[at].out.to_str() ?? "?" }
+
+/// The pointer with any button, in the text.
+priv fn point(mut d: Desk, kind: ui.InputKind, x: f32, y: f32) {
+    give(mut d, .Input { e: ui.InputEvent { kind: kind.clone(), x, y, rect: pane(d), mods: ui.Mods {}, time_ns: 0 } })
+}
+
+test "a shell runs what is typed, and hears of a new size" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        said(name(d), "group, Terminal, ")
+        said(ring(d), "")
+        line(mut d, mut runs, "PS1=; echo a$((20+3))b")
+        assert wait(mut d, mut runs, "a23b")
+        let was = d.s.tabs[0].pane.term.size()
+        step(mut d, mut runs, .Resize { width: 1000.0, height: 700.0 })
+        turn(mut d, mut runs)
+        // The pane waits a moment for the last of many sizes.
+        std.sys.Clock.sleep(std.time.millis(200))
+        turn(mut d, mut runs)
+        let now = d.s.tabs[0].pane.term.size()
+        assert now.cols > was.cols && now.rows > was.rows
+        line(mut d, mut runs, "clear; echo is $(stty size)")
+        assert wait(mut d, mut runs, "is ${now.rows} ${now.cols}")
+        ctrl(mut d, .Char { ch: 61u32 })
+        assert d.s.text == 14.0
+        turn(mut d, mut runs)
+        assert !d.s.measure
+        ctrl(mut d, .Char { ch: 48u32 })
+        assert d.s.text == 13.0
+        end_all(move runs)
+    }
+}
+
+test "tabs open, move, close with the keyboard, and end what runs in them" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        line(mut d, mut runs, "PS1=; echo \"p\"id $$BASHPID; sleep 1000")
+        assert wait(mut d, mut runs, "pid ")
+        let pid = printed_pid(d.s)
+        assert lives(pid)
+        both(mut d, "t")
+        turn(mut d, mut runs)
+        assert d.s.tabs.len() == 2 && d.s.at == 1 && runs.len() == 2
+        said(name(d), "group, Terminal, ")
+        // Tab is for the program, so another key leads to the tabs and the buttons.
+        tap(mut d, .Tab)
+        said(name(d), "group, Terminal, ")
+        feed(mut d, .Key { key: .Up, mods: ui.Mods { cmd: true, shift: true } })
+        said(name(d), "Tabs, ")
+        said(ring(d), "")
+        tap(mut d, .Left)
+        assert d.s.at == 0 && name(d).starts_with("Tabs, ")
+        tap(mut d, .Left)
+        assert d.s.at == 0 && name(d).starts_with("Tabs, ")
+        tap(mut d, .Tab)
+        said(name(d), "Close Tab, button")
+        said(ring(d), "")
+        tap(mut d, .Tab)
+        said(name(d), "New Tab, button")
+        said(ring(d), "")
+        tap(mut d, .Tab)
+        said(name(d), "group, Terminal, ")
+        ctrl(mut d, .PageDown)
+        assert d.s.at == 1
+        ctrl(mut d, .PageDown)
+        assert d.s.at == 0
+        both(mut d, "w")
+        turn(mut d, mut runs)
+        assert d.s.tabs.len() == 1 && runs.len() == 1
+        assert !lives(pid)
+        // The last shell that ends closes the window.
+        line(mut d, mut runs, "exit")
+        assert !wait(mut d, mut runs, "never")
+        turn(mut d, mut runs)
+        assert d.s.tabs.len() == 0 && runs.len() == 0
+        end_all(move runs)
+    }
+}
+
+test "the pointer opens, chooses and closes tabs, and twelve are the most" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        let new = place(d, "New Tab")
+        for _ in 0..14u64 { press(mut d, new.x + 5.0, new.y + 5.0) }
+        assert d.s.tabs.len() == MOST_TABS && d.s.at == 11
+        let strip = place(d, "Tabs, button, 12, ${d.s.tabs[11].label}")
+        press(mut d, strip.x + 3.0, strip.y + 5.0)
+        assert d.s.at == 0
+        said(name(d), "group, Terminal, ")
+        let shut = place(d, "Close Tab")
+        for _ in 0..11u64 { press(mut d, shut.x + 5.0, shut.y + 5.0) }
+        assert d.s.tabs.len() == 1
+        end_all(move runs)
+    }
+}
+
+test "what a program prints reaches neither the clipboard nor a link" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let s = State {}
+        open(mut s)
+        // Sets, asks for and sets the clipboard, in the ways that terminals know.
+        for text in ["\u{1b}]52;c;aGVsbG8=\u{7}", "\u{1b}]52;c;?\u{7}", "\u{1b}]1337;Copy=:aGVsbG8=\u{7}", "\u{1b}]1337;CopyToClipboard=general\u{7}hello\u{1b}]1337;EndCopy\u{7}", "\u{1b}]8;;https://example.com\u{7}hello\u{1b}]8;;\u{7}"] {
+            prints(mut s, text)
+            assert s.copied is .None
+            assert s.pastes.len() == 0
+            assert s.note == ""
+            assert s.tabs[0].out.len() == 0
+        }
+        // The program may ask where the cursor is, and only that comes back.
+        prints(mut s, "\u{1b}[2J\u{1b}[1;1H\u{1b}[6n")
+        assert (s.tabs[0].out.to_str() ?? "") == "\u{1b}[1;1R"
+        s.tabs[0].out.clear()
+        // A title is one short line, and is never sent back as if it was typed.
+        prints(mut s, "\u{1b}]2;good\u{202e}\u{9}name${"x".repeat(500)}\u{7}\u{1b}[21t")
+        assert s.tabs[0].out.len() == 0
+        let label = name_of(s.tabs[0].pane.published_title())
+        assert label.starts_with("good") && label.len() < 100 && !label.contains("\u{202e}")
+    }
+}
+
+test "the person copies and pastes, and a paste that could run commands asks first" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        prints(mut d.s, "\u{1b}[2J\u{1b}[1;1Hhello world")
+        turn(mut d, mut runs)
+        let at = pane(d)
+        let m = d.s.metrics
+        let y = at.y + m.pad_y + m.cell_h / 2.0
+        // A press, a way and a release choose what is between them.
+        feed(mut d, .Down { x: at.x + m.pad_x + 1.0, y })
+        feed(mut d, .Move { x: at.x + m.pad_x + m.cell_w * 4.8, y })
+        feed(mut d, .Up { x: at.x + m.pad_x + m.cell_w * 4.8, y })
+        assert d.s.copied is .None
+        both(mut d, "c")
+        assert (d.s.copied ?? "") == "hello"
+        both(mut d, "v")
+        assert d.s.pastes.len() == 1 && d.s.pastes[0].id == d.s.tabs[0].id
+        d.s.pastes.clear()
+        d.s.tabs[0].out.clear()
+        person(mut d.s, .Paste("one line"))
+        assert (d.s.tabs[0].out.to_str() ?? "").contains("one line")
+        d.s.tabs[0].out.clear()
+        // Escape and Enter say no. An Enter that was typed too early meets "Cancel".
+        for key in [ui.KeyIn.Escape, ui.KeyIn.Enter] {
+            person(mut d.s, .Paste("echo one\necho two\n"))
+            turn(mut d, mut runs)
+            said(name(d), "Cancel, button, Paste these 2 lines? They may run as commands at once.")
+            said(ring(d), "")
+            tap(mut d, key)
+            assert d.s.tabs[0].out.len() == 0 && d.s.tabs[0].ask is .None
+            said(name(d), "group, Terminal, ")
+        }
+        let long = question("1\n2\n\n4\u{1b}[31m\n5\n6\n", false).rows
+        assert long.len() == 5 && long[2] == "" && long[3] == "4 [31m" && long[4] == "and 2 more"
+        let short = question("one\ntwo", false).rows
+        assert short.len() == 2 && short[1] == "two"
+        person(mut d.s, .Paste("echo one\necho two\n"))
+        turn(mut d, mut runs)
+        // The question stays with its tab.
+        both(mut d, "t")
+        assert d.s.tabs[1].ask is .None
+        ctrl(mut d, .PageUp)
+        tap(mut d, .Tab)
+        said(name(d), "Paste, button")
+        said(ring(d), "")
+        d.s.tabs[0].out.clear()
+        tap(mut d, .Enter)
+        assert d.s.tabs[0].out.len() == 0
+        agree(mut d.s.tabs[0], 0, 0)
+        assert (d.s.tabs[0].out.to_str() ?? "").contains("echo two") && d.s.tabs[0].ask is .None
+        assert d.s.tabs[1].out.len() == 0
+        end_all(move runs)
+    }
+}
+
+test "a picture does not cover the question about a paste, and no key or click gets past it" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        line(mut d, mut runs, "PS1=; stty -echo; echo ready")
+        assert wait(mut d, mut runs, "ready")
+        picture(mut d.s)
+        prints(mut d.s, "\u{1b}[?1003h\u{1b}[?1006h")
+        person(mut d.s, .Paste("echo one\necho two\n"))
+        turn(mut d, mut runs)
+        turn(mut d, mut runs)
+        d.s.tabs[0].out.clear()
+        let card = spot(d, answers().child("no"))
+        assert card.w > 0.0
+        let above: Option<u32> = .None
+        for q in d.sh.core.fb.quads {
+            let r = std.simd.f32x4.to_array(q.rect)
+            if (r[0] - card.x).abs() < 0.01 && (r[1] - card.y).abs() < 0.01 && (r[2] - card.w).abs() < 0.01 { above = .Some(q.flags) }
+        }
+        let shown: u64 = 0
+        for im in d.sh.core.fb.images {
+            if im.image != 7u32 { continue }
+            shown += 1
+            // Blood paints from the lowest band to the highest, and in each the pictures last.
+            assert above is .Some(flags) && (flags & ui.engine.QUAD_OVERLAY) != 0u32 && (flags & ui.engine.QUAD_OVERLAY_BAND_MASK) > (im.flags & ui.engine.IMAGE_OVERLAY_BAND_MASK)
+        }
+        assert shown == 1
+        // A click on the card, and one on the text beside it.
+        let at = pane(d)
+        press(mut d, card.x - 20.0, card.y + 5.0)
+        press(mut d, at.x + 10.0, at.y + at.h - 10.0)
+        assert sent(d.s, 0) == "" && !name(d).starts_with("group, Terminal, ")
+        give(mut d, .Here)
+        said(name(d), "Cancel, button")
+        feed(mut d, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        assert !name(d).starts_with("group, Terminal, ")
+        for c: u32 in "rm".chars() { tap(mut d, .Char { ch: c }) }
+        // Neither does what is handed to the tab in another way.
+        person(mut d.s, .Commit { text: "rm", composed: false, repeat: false })
+        person(mut d.s, .Paste("rm"))
+        assert sent(d.s, 0) == "" && d.s.tabs[0].ask is .Some(_)
+        press(mut d, card.x - 20.0, card.y + 5.0)
+        tap(mut d, .Escape)
+        assert sent(d.s, 0) == "" && d.s.tabs[0].ask is .None
+        said(name(d), "group, Terminal, ")
+        end_all(move runs)
+    }
+}
+
+test "a paste goes to the tab that asked for it, or nowhere" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        for shut in [false, true] {
+            // All of this comes before the clipboard is read. A window without a screen has none, so the text comes from here.
+            both(mut d, "t")
+            let to = d.s.at
+            both(mut d, "v")
+            if shut { both(mut d, "w") } else { ctrl(mut d, .PageUp) }
+            for i in 0..d.s.tabs.len() { d.s.tabs[i].out.clear() }
+            paste(mut d.s, "one line")
+            for i in 0..d.s.tabs.len() { assert sent(d.s, i).contains("one line") == (!shut && i == to) }
+            ctrl(mut d, .PageDown)
+        }
+        // Two tabs that ask at once both get it.
+        for _ in 0..2u64 {
+            both(mut d, "v")
+            ctrl(mut d, .PageDown)
+        }
+        for i in 0..2u64 { d.s.tabs[i].out.clear() }
+        paste(mut d.s, "one line")
+        assert d.s.pastes.len() == 0
+        for i in 0..2u64 { assert sent(d.s, i).contains("one line") }
+        // What was meant for a search is no command after Find has closed, and the other way round.
+        let at = d.s.at
+        d.s.tabs[at].out.clear()
+        both(mut d, "fv")
+        tap(mut d, .Escape)
+        paste(mut d.s, "rm")
+        assert sent(d.s, at) == ""
+        both(mut d, "vf")
+        paste(mut d.s, "rm")
+        assert sent(d.s, at) == "" && d.s.tabs[at].pane.overlay is .Find(a) && a.query == ""
+        both(mut d, "v")
+        paste(mut d.s, "needle")
+        assert sent(d.s, at) == "" && d.s.tabs[at].pane.overlay is .Find(b) && b.query == "needle"
+        end_all(move runs)
+    }
+}
+
+test "the question about a paste shows what the program will get" {
+    provide { std.sys.SystemStdio } {
+        // A carriage return runs a line just as a line feed does.
+        for text in ["echo one\recho two", "echo one\r\necho two\r\n", "echo one\necho two\n\n"] {
+            let a = question(text.clone(), false)
+            assert a.lines == 2 && a.rows.len() == 2 && a.rows[0] == "echo one" && a.rows[1] == "echo two" && !a.hidden
+        }
+        let keys = question("a\tb\u{10}c", false)
+        assert keys.hidden && keys.rows[0] == "a[Tab]b[Ctrl+P]c"
+        // What does not fit is not left out in silence.
+        let long = question("echo ok${" ".repeat(900)}; rm -r x", false)
+        assert long.rows.len() == 1 && long.rows[0].ends_with("…")
+        let wide = question("${"x".repeat(60)}; rm -r x", false)
+        assert wide.rows[0].ends_with("…")
+        assert question("x".repeat(48), false).rows[0] == "x".repeat(48) && wide.rows[0] == "${"x".repeat(48)}…"
+        // A letter that is twice as wide counts twice.
+        assert question("日".repeat(24), false).rows[0] == "日".repeat(24) && question("日".repeat(25), false).rows[0].ends_with("日…")
+        // Spaces stay, and what shows nothing or only looks like a space has a number.
+        assert question("a  b\u{200b}c\u{a0}d ", false).rows[0] == "a  b[U+200B]c[U+00A0]d "
+        assert question("e${"\u{301}".repeat(4)}", false).rows[0] == "e${"\u{301}".repeat(3)}[U+0301]"
+        let s = State {}
+        open(mut s)
+        // A shell that takes a paste for typing would complete a name at a tab.
+        person(mut s, .Paste("a\tb"))
+        assert sent(s, 0) == "" && s.tabs[0].ask is .Some(a) && a.hidden && a.rows[0] == "a[Tab]b"
+        // The program can change how it takes a paste while the question shows. The yes was not for that.
+        prints(mut s, "\u{1b}[?2004h")
+        answer(mut s, 1, true)
+        agree(mut s.tabs[0], 0, 0)
+        assert sent(s, 0) == "" && s.tabs[0].ask is .None && s.tabs[0].why.contains("changed")
+        person(mut s, .Paste("a\tb"))
+        assert sent(s, 0) == "\u{1b}[200~a\tb\u{1b}[201~" && s.tabs[0].ask is .None
+        s.tabs[0].out.clear()
+        // The same lines, but now each would run at once.
+        person(mut s, .Paste("echo one\necho two"))
+        assert s.tabs[0].ask is .Some(c) && c.wrapped
+        prints(mut s, "\u{1b}[?2004l")
+        answer(mut s, 1, true)
+        agree(mut s.tabs[0], 0, 0)
+        assert sent(s, 0) == "" && s.tabs[0].ask is .None
+        person(mut s, .Paste("echo one\necho two"))
+        answer(mut s, 1, true)
+        s.tabs[0].why = ""
+        agree(mut s.tabs[0], 0, 0)
+        assert sent(s, 0) == "echo one\recho two" && s.tabs[0].ask is .None && s.tabs[0].why == ""
+        // Without room for all of it nothing goes, and what waited before stays.
+        person(mut s, .Paste("one\ntwo"))
+        answer(mut s, 1, true)
+        agree(mut s.tabs[0], MOST_OUT - 20, 0)
+        assert sent(s, 0) == "echo one\recho two" && s.tabs[0].why.contains("more than")
+        // One line with something hidden asks however the program takes it, and one that ends its line does not.
+        for how in ["l", "h"] {
+            prints(mut s, "\u{1b}[?2004${how}")
+            s.tabs[0].out.clear()
+            person(mut s, .Paste("echo a\u{200b}b"))
+            assert sent(s, 0) == "" && s.tabs[0].ask is .Some(f) && f.hidden && f.rows[0] == "echo a[U+200B]b"
+            answer(mut s, 1, true)
+            agree(mut s.tabs[0], 0, 0)
+            assert sent(s, 0).contains("echo a\u{200b}b") && s.tabs[0].ask is .None
+        }
+        prints(mut s, "\u{1b}[?2004l")
+        s.tabs[0].out.clear()
+        person(mut s, .Paste("echo é\n"))
+        assert sent(s, 0) == "echo é" && s.tabs[0].ask is .None
+    }
+}
+
+test "a yes to a paste counts for what the program said until then" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        line(mut d, mut runs, "PS1=; stty -echo; printf 'rea'; printf 'dy\\033[?2004l\\n'; sleep 0.5; printf '\\033[?2004h'; exec cat")
+        assert wait(mut d, mut runs, "ready")
+        person(mut d.s, .Paste("echo one\necho two\n"))
+        turn(mut d, mut runs)
+        assert d.s.tabs[0].ask is .Some(a) && !a.wrapped
+        // The program changes how it takes a paste, and the window has not read that when the yes comes.
+        std.sys.Clock.sleep(std.time.millis(900))
+        tap(mut d, .Tab)
+        said(name(d), "Paste, button")
+        tap(mut d, .Enter)
+        assert d.s.tabs[0].ask is .Some(b) && !b.wrapped
+        turn(mut d, mut runs)
+        // The program got nothing, the window says so, and an Enter that is still held down pastes nothing either.
+        assert d.s.tabs[0].ask is .None && !d.s.tabs[0].yes && d.s.note.contains("nothing was pasted")
+        tap(mut d, .Enter)
+        for _ in 0..20u64 {
+            std.sys.Clock.sleep(std.time.millis(10))
+            turn(mut d, mut runs)
+        }
+        assert !shows(d.s, "echo one")
+        said(name(d), "group, Terminal, ")
+        person(mut d.s, .Paste("echo one\necho two\n"))
+        turn(mut d, mut runs)
+        assert d.s.tabs[0].ask is .Some(c) && c.wrapped
+        tap(mut d, .Tab)
+        tap(mut d, .Enter)
+        assert wait(mut d, mut runs, "echo one") && d.s.tabs[0].ask is .None
+        said(name(d), "group, Terminal, ")
+        end_all(move runs)
+    }
+}
+
+test "letting go of a shell sends it no signal and does not wait" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        line(mut d, mut runs, "PS1=; trap '' HUP; echo \"p\"id $$$$; exec sleep 1000")
+        assert wait(mut d, mut runs, "pid ")
+        let pid = printed_pid(d.s)
+        let from = std.sys.Clock.now()
+        if (try runs.swap_remove(0)) is .Ok(run) { stop(move run) }
+        assert std.sys.Clock.now() - from < 100000000
+        std.sys.Clock.sleep(std.time.millis(50))
+        let id = std.num.parse_u64(pid) ?? 0
+        assert busy(id)
+        signal(id, id, std.sys.SIGKILL)
+        let gone = false
+        for _ in 0..100u64 {
+            gone = gone || !busy(id)
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert gone
+        end_all(move runs)
+    }
+}
+
+test "a tab that closes gives back its pictures and ends its programs, without holding up the window" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        // The shell and its job both do not care that the terminal goes.
+        both(mut d, "t")
+        line(mut d, mut runs, "PS1=; trap '' HUP; sleep 1000 & echo \"p\"id $!")
+        assert wait(mut d, mut runs, "pid ")
+        let stays = printed_pid(d.s)
+        picture(mut d.s)
+        both(mut d, "w")
+        assert d.s.tabs.len() == 1 && d.s.gone.len() == 1
+        // A window without a screen has no picture to give back, so this looks at what is planned.
+        let ops: Vec<ui.terminal.MediaGpuOp> = []
+        d.s.gone[0].plan_release_media(mut ops)
+        assert ops.len() == 1 && ops[0] is .Release { image_id } && image_id.raw == 7u32
+        let from = std.sys.Clock.now()
+        turn(mut d, mut runs)
+        let took = (std.sys.Clock.now() - from) / 1000000
+        std.sys.Stdio.eprintln("closing took ${took} ms")
+        assert took < 300 && d.s.gone.len() == 0
+        assert lives(stays) && runs.len() == 2
+        assert ends(mut d, mut runs, stays, 5000)
+        turn(mut d, mut runs)
+        assert runs.len() == 1
+        // A program in a session of its own was started to stay.
+        both(mut d, "t")
+        line(mut d, mut runs, "PS1=; setsid bash -c 'echo \"p\"id $$BASHPID; exec sleep 1000' &")
+        assert wait(mut d, mut runs, "pid ")
+        let own = printed_pid(d.s)
+        both(mut d, "w")
+        turn(mut d, mut runs)
+        assert runs.len() == 1 && lives(own)
+        // A number that now belongs to a program of another session is left alone.
+        let id = std.num.parse_u64(own) ?? 0
+        signal(id, runs[0].sid, std.sys.SIGKILL)
+        std.sys.Clock.sleep(std.time.millis(50))
+        assert lives(own)
+        signal(id, id, std.sys.SIGKILL)
+        assert ends(mut d, mut runs, own, 5000)
+        // The shell ends by itself, and a job keeps the terminal open.
+        both(mut d, "t")
+        line(mut d, mut runs, "PS1=; sleep 1000 & echo \"p\"id $!")
+        assert wait(mut d, mut runs, "pid ")
+        let job = printed_pid(d.s)
+        line(mut d, mut runs, "exit")
+        assert ends(mut d, mut runs, job, 5000)
+        assert d.s.tabs.len() == 1
+        end_all(move runs)
+    }
+}
+
+test "a shell that ends closes its tab while a job still prints, and keeps its number until then" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        both(mut d, "t")
+        turn(mut d, mut runs)
+        let sid = runs[1].sid
+        assert session_of(sid) == .Some(sid)
+        line(mut d, mut runs, "PS1=; yes & sleep 0.3; exit")
+        let from = std.sys.Clock.now()
+        while (try std.sys.peek_child_exit(sid.to_i32())) is .Ok(.None) {
+            assert std.sys.Clock.now() - from < 5000000000
+            let _ = serve(mut d.s.tabs[1], mut runs[1], READ_NS)
+        }
+        // There is text to read and no time for more than one part of it, so the end is not seen in a pause.
+        assert runs[1].session.wait_readable(1000i32)
+        assert !serve(mut d.s.tabs[1], mut runs[1], 0)
+        loop {
+            assert std.sys.Clock.now() - from < 5000000000
+            if tend(mut d.sh, mut d.s, mut runs) is .Some(m) {
+                if m is .Ended { .. } {
+                    // Nobody has collected the shell, and `yes` still prints.
+                    assert lives("${sid}") && session_of(sid) is .None
+                    assert busy(sid)
+                    give(mut d, move m)
+                    break
+                }
+                give(mut d, move m)
+            }
+        }
+        assert ends(mut d, mut runs, "${sid}", 5000)
+        assert d.s.tabs.len() == 1 && runs.len() == 1 && !busy(sid)
+        end_all(move runs)
+    }
+}
+
+test "programs hear when their tab comes and goes" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        both(mut d, "t")
+        for _ in 0..2u64 {
+            prints(mut d.s, "\u{1b}[?1004h")
+            ctrl(mut d, .PageDown)
+        }
+        for i in 0..2u64 { d.s.tabs[i].out.clear() }
+        ctrl(mut d, .PageUp)
+        assert d.s.at == 0 && sent(d.s, 0) == "\u{1b}[I" && sent(d.s, 1) == "\u{1b}[O"
+        // While the keyboard is in the header no program has it.
+        for i in 0..2u64 { d.s.tabs[i].out.clear() }
+        feed(mut d, .Key { key: .Up, mods: ui.Mods { cmd: true, shift: true } })
+        tap(mut d, .Right)
+        assert d.s.at == 1 && sent(d.s, 0) == "\u{1b}[O" && sent(d.s, 1) == ""
+        give(mut d, .Here)
+        assert sent(d.s, 1) == "\u{1b}[I"
+        end_all(move runs)
+    }
+}
+
+test "Ctrl+Q goes to the shell, which goes on after Ctrl+S" {
+    provide { std.sys.SystemStdio } {
+        let s = State {}
+        open(mut s)
+        for (ch, code) in [(115u32, "\u{13}"), (113u32, "\u{11}")] {
+            input(mut s, ui.InputEvent { kind: .Key { key: .Char { ch }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods: ui.Mods { cmd: true }, time_ns: 0 })
+            assert sent(s, 0) == code
+            s.tabs[0].out.clear()
+        }
+    }
+}
+
+test "a shell that ends leaves the keyboard where it is, and a press ends in its own tab" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        both(mut d, "ttt")
+        give(mut d, .Ended { id: 1 })
+        turn(mut d, mut runs)
+        said(name(d), "group, Terminal, ")
+        // The current one, while its question has the keyboard.
+        person(mut d.s, .Paste("echo one\necho two\n"))
+        turn(mut d, mut runs)
+        said(name(d), "Cancel, button")
+        give(mut d, .Ended { id: d.s.tabs[d.s.at].id })
+        turn(mut d, mut runs)
+        said(name(d), "group, Terminal, ")
+        both(mut d, "t")
+        // One in the background, and then the current one.
+        feed(mut d, .Key { key: .Up, mods: ui.Mods { cmd: true, shift: true } })
+        for id in [d.s.tabs[0].id, d.s.tabs[d.s.at].id] {
+            give(mut d, .Ended { id })
+            turn(mut d, mut runs)
+            said(name(d), "Tabs, ")
+        }
+        assert d.s.tabs.len() == 1
+        // From the question the keyboard can go on to the header as well.
+        both(mut d, "t")
+        person(mut d.s, .Paste("echo one\necho two\n"))
+        turn(mut d, mut runs)
+        said(name(d), "Cancel, button")
+        tap(mut d, .Tab)
+        tap(mut d, .Tab)
+        said(name(d), "Tabs, ")
+        let there = d.scene.focused()
+        give(mut d, .Ended { id: d.s.tabs[d.s.at].id })
+        turn(mut d, mut runs)
+        assert d.scene.focused() == there
+        give(mut d, .Here)
+        both(mut d, "t")
+        prints(mut d.s, "\u{1b}[?1002h\u{1b}[?1006h")
+        d.s.tabs[1].out.clear()
+        point(mut d, .Down { button: .Right, clicks: 1u32 }, 100.0, 100.0)
+        assert sent(d.s, 1).starts_with("\u{1b}[<2;") && sent(d.s, 1).ends_with("M")
+        ctrl(mut d, .PageUp)
+        assert d.s.at == 0 && sent(d.s, 1).ends_with("m") && d.s.held is .None
+        d.s.tabs[0].out.clear()
+        d.s.tabs[1].out.clear()
+        point(mut d, .Up { button: .Right }, 100.0, 100.0)
+        assert sent(d.s, 0) == "" && sent(d.s, 1) == ""
+        // A press that is called off lets go of the button that was down.
+        ctrl(mut d, .PageDown)
+        point(mut d, .Down { button: .Right, clicks: 1u32 }, 100.0, 100.0)
+        d.s.tabs[1].out.clear()
+        point(mut d, .Cancel, 0.0, 0.0)
+        assert sent(d.s, 1).starts_with("\u{1b}[<2;") && sent(d.s, 1).ends_with("m")
+        end_all(move runs)
+    }
+}
+
+test "find, the wheel, a program that takes the pointer, and a shell that is missing" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        line(mut d, mut runs, "PS1=; seq 1 200; echo end")
+        assert wait(mut d, mut runs, "end")
+        let at = pane(d)
+        feed(mut d, .Wheel { x: at.x + 50.0, y: at.y + 50.0, dy: -80.0 })
+        assert !shows(d.s, "end")
+        both(mut d, "f")
+        for c: u32 in "150".chars() { tap(mut d, .Char { ch: c }) }
+        turn(mut d, mut runs)
+        said(name(d), "group, Terminal, ")
+        assert name(d).contains("150")
+        assert shows(d.s, "150")
+        tap(mut d, .Escape)
+        assert d.s.tabs[0].pane.overlay is .None
+        // `cat -v` would show these. Without the program's wish the pointer sends nothing.
+        d.s.tabs[0].out.clear()
+        feed(mut d, .Move { x: at.x + 60.0, y: at.y + 50.0 })
+        assert d.s.tabs[0].out.len() == 0
+        prints(mut d.s, "\u{1b}[?1003h\u{1b}[?1006h")
+        turn(mut d, mut runs)
+        feed(mut d, .Move { x: at.x + 90.0, y: at.y + 90.0 })
+        assert (d.s.tabs[0].out.to_str() ?? "").starts_with("\u{1b}[<35;")
+        end_all(move runs)
+        let t = Tab { id: 9, pane: ui.terminal.PaneState.new(24, 80, .Dark) }
+        let none = Vec.new_linear<Run>()
+        assert spawn(mut t, mut none, "/none", "/") is .None
+        assert t.failed && t.pane.term.row_text(0).starts_with("The shell /none did not start.")
+        // One that ends at once still has its number, which nobody else gets.
+        assert spawn(mut t, mut none, "/bin/true", "/") == .Some(0)
+        std.sys.Clock.sleep(std.time.millis(50))
+        assert none[0].sid > 1 && lives("${none[0].sid}")
+        end_all(move none)
+    }
+}

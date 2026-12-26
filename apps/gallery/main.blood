@@ -223,7 +223,7 @@ priv fn two(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
         marrow_ui.Tab { label: "home" }
         marrow_ui.Tab { label: "Codex", agent: true }
         marrow_ui.Tab { label: "build" }
-    ], s.tab, { at => .Tab { at } })
+    ], s.tab, 0.0, { at => .Tab { at } })
     let term = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.term)), radius: marrow_ui.RADIUS_FIELD, pad: ui.Insets.xy(14.0, 10.0) })
     v.col("term", ui.Box { w: .Fill, style: term }) { mut v =>
         let mono = v.style(ui.Style { font: ui.Font.sized(marrow_ui.TEXT_SMALL, ui.FACE_MONO), color: .Some(marrow_ui.solid(l.ink)) })

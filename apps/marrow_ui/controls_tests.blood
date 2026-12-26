@@ -31,7 +31,7 @@ priv fn draw_few(s: Few, mut v: ui.View<FewMsg>) {
         }
         v.col("others", ui.Box { w: .Fixed { pt: 200.0 }, h: .Hug }) { mut v =>
             list(mut v, LIGHT, "list", "List", rows, 3, { at => .Move { at } })
-            tabs(mut v, LIGHT, "tabs", "Tabs", parts, 3, { at => .Move { at } })
+            tabs(mut v, LIGHT, "tabs", "Tabs", parts, 3, 0.0, { at => .Move { at } })
             timeline(mut v, LIGHT, "steps", "Steps", rows, 3, { at => .Move { at } })
         }
     }

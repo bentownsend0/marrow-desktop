@@ -20,6 +20,7 @@ Someone who only wants to try Marrow should not need its source, build tools or 
 - Load the firewall before the first restart. On a machine built from nothing, `vm/provision.sh` restarts for the new kernel before Marrow's rules are there, so the network is open to it until the second pass.
 - Install the menu bar with everything else. Without it Ctrl+F2 does nothing.
 - List the licences of everything in the image. The changed labwc is GPL-2.0-only, so its source and `vm/labwc.patch` have to be offered with it.
+- Add a font for Chinese, Japanese and Korean, or say on the page that their characters show as boxes.
 - Ask the owner for the licence of Marrow, the place to publish it, and whether the repository becomes public. Search the whole Git history for private data first.
 
 ## Done when

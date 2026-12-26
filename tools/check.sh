@@ -57,6 +57,18 @@ shell_syntax() {
   return "$bad"
 }
 
+# marrow-run gives a program the name of its package. Another name could be that of
+# another app, which it would then be installed over.
+program_names() {
+  local rule pair name bin
+  rule=$(grep '^bin=' "$root/vm/files/marrow-run") || { echo "no line in marrow-run names the program"; return 1; }
+  for pair in files:files marrow_files:marrow_files marrow_terminal:terminal; do
+    name=${pair%:*} bin=
+    eval "$rule"
+    [ "$bin" = "${pair#*:}" ] || { echo "marrow-run calls the program of $name $bin, and not ${pair#*:}"; return 1; }
+  done
+}
+
 # The packages that have no tests yet. In any other, at least one test must pass:
 # a suite that Blood no longer finds looks the same as one that was never there.
 untested=(kernel/hello docs/research/graphics)
@@ -144,12 +156,13 @@ documents() { cd -- "$root/tools/docs" && blood run docs.main -- "$root"; }
 
 # The packages that use Blood's own packages. One that is not named here fails,
 # because Blood cannot find what it depends on.
-in_source=(docs/research/graphics pkg/folders apps/marrow_ui apps/files apps/gallery apps/menu_bar apps/dock apps/wallpaper)
+in_source=(docs/research/graphics pkg/folders apps/marrow_ui apps/files apps/gallery apps/menu_bar apps/dock apps/wallpaper apps/terminal)
 for dir in "${in_source[@]}"; do
   if [ ! -f "$root/$dir/package.blood" ]; then echo "no package in $dir" >&2; exit 1; fi
 done
 
 job "shell syntax" shell_syntax
+job "names of programs" program_names
 job "documents" documents
 while IFS= read -r -d '' manifest; do
   dir=$(dirname -- "$manifest")

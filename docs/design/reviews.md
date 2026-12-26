@@ -5,6 +5,48 @@ Subject: [mockups/index.html](mockups/index.html), light and dark
 
 The first reviews cover drawings of the desktop, not the desktop itself. Each interface ticket gets its own on the running system.
 
+## Terminal
+
+Date: 2026-12-24  
+Subject: `apps/terminal` on the running desktop at 1280x800, light and dark, with a colour test, `vim`, `htop`, 12 tabs, and real keys and pointer
+
+### Design critique
+
+The text fills the window and the controls take one line above it. The current tab is the only thing in that line that stands out.
+
+| Finding | Severity | Result |
+| --- | --- | --- |
+| Blood's question about a paste could not be answered from the keyboard. In Marrow its card covers the text and gets no keys. Blood's own terminal program hands them to it | Critical | Fixed. Terminal asks its own question, and Cancel has the keyboard first |
+| A program's picture could cover the question about a paste | Critical | Fixed, with a test. The question is above everything that a program draws |
+| After a click on a tab, typing went to the row of tabs and not to the shell | Critical | Fixed, with a test |
+| The question ran all lines of the paste together, so nobody could see what would run | Moderate | Fixed. It shows the first four lines as the program will get them, with all spaces, keys by name, such as `[Tab]`, hidden characters by number, and how many more lines there are |
+| With 12 tabs, each showed only dots | Moderate | Fixed. Narrow tabs show their number |
+| In dark, the title bar stays light, as for every app | Moderate | Left to ticket [009](../tickets/009-build-settings.md) |
+| Chinese, Japanese and Korean characters show as boxes | Moderate | Left to ticket [035](../tickets/035-make-marrow-easy-to-install.md), because the machine has no such font |
+| Tabs whose program gives no title are all called "Terminal" | Minor | Kept. The order tells them apart |
+
+What works well: colours that a program chooses stay readable in light and dark, and a shell that does not start says why in its tab.
+
+### Accessibility review
+
+Standard: WCAG 2.1 AA. **Found:** 5, all fixed: no key reached the paste question (2.1.1), a click on a tab lost the keyboard's place (2.4.3), a shell that ended took the keyboard away from the row of tabs (2.4.3), the cursor blinked for a minute (2.2.2), and a narrow tab gave its number without its name (4.1.2).
+
+| Check | Light | Dark | Needed |
+| --- | --- | --- | --- |
+| Text that a program colours itself, at least | 4.5:1 | 4.5:1 | 4.5:1 |
+| Name of the current tab | 13.8:1 | 10.1:1 | 4.5:1 |
+| Second level of text in the paste question | 7.1:1 | 6.7:1 | 4.5:1 |
+| Focus ring on the text | 6.0:1 | 9.2:1 | 3:1 |
+
+| Check | Result |
+| --- | --- |
+| Leaving the text by keyboard | Tab belongs to the shell, so Ctrl+Shift+Up goes to the tabs. The menu names it |
+| Paste question | Enter and Escape cancel. Tab, then Enter, pastes. Until then nothing that is typed reaches the program |
+| Larger text | From 9 to 32 points |
+| Smallest window, 480x300 | The tabs, the text and the paste question fit |
+
+Contrast was worked out from the colours in the code. A program can still make its own text blink. Blood does not connect to screen readers on Linux yet ([ticket 037](../tickets/037-connect-screen-readers.md)). **Not tested:** simulated colour blindness.
+
 ## Files
 
 Date: 2026-12-24  

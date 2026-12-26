@@ -14,8 +14,8 @@ A desktop operating system written in [Blood](https://github.com/anomalyco/blood
 You need a Mac with Apple silicon, Apple's Command Line Tools (for `make` and `python3`) and [Lima](https://lima-vm.io) 2.2 or later. Everything else is installed inside the virtual machine, which shares no folders or keys with the Mac.
 
 ```bash
-make vm        # build and start the virtual machine. It takes about 5 GB of disk, 30 GB at most
-make desktop   # build Files, the wallpaper, the menu bar and the Dock, and start the last three. From then on they start with the desktop
+make vm        # build and start the virtual machine, or bring it up to date. Do that after each update of Marrow, before make desktop. It takes about 5 GB of disk, 30 GB at most
+make desktop   # build Files, Terminal, the wallpaper, the menu bar and the Dock, and start the last three. From then on they start with the desktop
 make run       # build the test program and start it on the desktop as the person, so use it only for code you trust
 make view      # open the desktop in Screen Sharing and use it with the Mac's mouse and keyboard, until Control-C
 make shot      # save a picture of the desktop to build/desktop.png
@@ -24,7 +24,7 @@ make vm-check  # check that the machine and its agent accounts are closed off as
 
 `make run APP=apps/gallery ARGS=light` (or `dark`) shows the gallery: the shared controls in every state. Only the list for thousands of files is missing there, so look at that one in Files. The controls, colours and sizes are in [apps/marrow_ui](apps/marrow_ui). The library that reads folders for Files is in [pkg/folders](pkg/folders). `make run` and `make check` copy both packages beside each program, so a program only names them in its `deps`.
 
-Ctrl+F2 opens the menus of the built-in app in front, and Ctrl+F3 moves the keyboard to the Dock. The Dock shows a built-in app once its program is in `/opt/marrow/bin`. Files is there after `make desktop`. It shows folders as a list or as icons, and previews texts and pictures. It makes folders, renames and moves files, and moves them to the Bin. It never runs one.
+Ctrl+F2 opens the menus of the built-in app in front, and Ctrl+F3 moves the keyboard to the Dock. The Dock shows a built-in app once its program is in `/opt/marrow/bin`. Files and Terminal are there after `make desktop`. Files shows folders as a list or as icons, and previews texts and pictures. It makes folders, renames and moves files, and moves them to the Bin. It never runs one. Terminal runs your shell in tabs. Ctrl+Shift+C copies, Ctrl+Shift+V pastes, and its menus show the other shortcuts.
 
 `make kernel` builds the experimental kernel and boots it in QEMU inside the virtual machine. `make speed` times Files with 10,000 files, and fails when it is too slow. `make isolation` and `make graphics` repeat the [isolation](docs/research/isolation.md) and [graphics](docs/research/graphics.md) tests.
 

@@ -56,7 +56,7 @@ pub fn title<Msg>(mut v: ui.View<Msg>, l: Look, key: str, text: str, w: f32) {
 // Icons
 
 @derive(Copy, Eq)
-pub enum Icon { Close, Down, Back, File, Folder, Tick, Lane, LaneOpen, Marrow, Network, NoNetwork }
+pub enum Icon { Close, Plus, Down, Back, File, Folder, Tick, Lane, LaneOpen, Marrow, Network, NoNetwork }
 
 /// A stroked 16 point icon. It says nothing by itself: name the control it stands in.
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color) { icon_of(mut v, key, icon, ink, 1.0) }
@@ -69,6 +69,10 @@ priv fn icon_of<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, ink: ui.Color, b
             .Close => {
                 c.line(spot(big, 4.0, 4.0), spot(big, 12.0, 12.0), st)
                 c.line(spot(big, 12.0, 4.0), spot(big, 4.0, 12.0), st)
+            }
+            .Plus => {
+                c.line(spot(big, 8.0, 3.0), spot(big, 8.0, 13.0), st)
+                c.line(spot(big, 3.0, 8.0), spot(big, 13.0, 8.0), st)
             }
             .Down => {
                 c.line(spot(big, 4.5, 6.5), spot(big, 8.0, 10.0), st)
@@ -321,7 +325,8 @@ pub fn field<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str
 priv fn kept(at: u64, n: u64) -> u64 { std.num.min(at, n - 1) }
 
 /// The one focus stop of a control with `n` choices of equal size, and its keys. Declared first, so
-/// what the choices look like is painted over it. A press or a drag moves to the choice under it.
+/// what the choices look like is painted over it. A press or a drag moves to the choice under it, and letting
+/// go sends that choice once more.
 priv fn choices<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     l: Look,
@@ -335,24 +340,24 @@ priv fn choices<Msg: std.Clone>(
     let st = v.style(ui.Style { font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(CLEAR) })
     v.button_box("action", label, .Fill, .Fill, st, send(at))
     v.describe(0u8, value)
-    let before = if at > 0 { at - 1 } else { 0 }
-    let after = std.num.min(at + 1, n - 1)
     // Not with `on_key`: it answers for the frame on show, so a second key before the next frame would count from the same
     // choice again. Enter and Space would go back to it. The menus and the Dock do the same.
+    // At an end nothing is sent, so only Enter, Space and the pointer send the choice that is current already.
     v.on_input { move ev =>
         let .Key { key, .. } = ev.kind else { return .Pass }
         if ev.mods != (ui.Mods {}) { return .Pass }
-        match key {
-            .Up | .Left => .Send(send(before))
-            .Down | .Right => .Send(send(after))
-            .Home => .Send(send(0))
-            .End => .Send(send(n - 1))
-            .Enter | .Space => .Send(send(at))
-            _ => .Pass
+        let to = match key {
+            .Up | .Left => if at > 0 { at - 1 } else { at }
+            .Down | .Right => std.num.min(at + 1, n - 1)
+            .Home => 0
+            .End => n - 1
+            .Enter | .Space => return .Send(send(at))
+            _ => return .Pass
         }
+        if to == at { .Take } else { .Send(send(to)) }
     }
     v.on_drag { ev =>
-        if ev.kind is .End | .Cancel { return .None }
+        if ev.kind is .Cancel { return .None }
         let part = if across { (ev.x - ev.rect.x) / ev.rect.w } else { (ev.y - ev.rect.y) / ev.rect.h }
         .Some(send(std.num.min(n - 1, (ui.clamp01(part) * n.to_f32()).to_u64())))
     }
@@ -427,16 +432,20 @@ priv fn row_of<Msg>(mut v: ui.View<Msg>, l: Look, i: u64, row: Row, now: bool, w
 
 pub struct Tab {
     label: str
+    /// What is read out after a label that had to be short.
+    more: str = ""
     /// An agent works in this tab.
     agent: bool = false
 }
 
-pub fn tabs<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, tabs: [Tab], at: u64, send: |u64| -> Msg) {
+/// `w` is the width of all tabs together when a long label must be cut in the middle, or 0.
+pub fn tabs<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, tabs: [Tab], at: u64, w: f32, send: |u64| -> Msg) {
     if tabs.len() == 0 { return }
     let at = kept(at, tabs.len())
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
         let owner = v.scope_id().child("action")
-        let value = if tabs[at].agent { "${tabs[at].label}, an agent works here" } else { tabs[at].label.clone() }
+        let name = if tabs[at].more == "" { tabs[at].label.clone() } else { "${tabs[at].label}, ${tabs[at].more}" }
+        let value = if tabs[at].agent { "${name}, an agent works here" } else { name }
         choices(mut v, l, label, value, at, tabs.len(), true, send)
         v.row("tabs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
@@ -452,7 +461,10 @@ pub fn tabs<Msg: std.Clone>(mut v: ui.View<Msg>, l: Look, key: str, label: str, 
                 v.row_ix(i, ui.Box { w: .Fill, h: .Fill, gap: GAP, align: .Center, justify: .Center, style: st }) { mut v =>
                     if tabs[i].agent { pulse(mut v, "agent", solid(l.agent), true) }
                     let ink = if tabs[i].agent { l.agent_ink } else if now { l.ink } else { l.ink2 }
-                    say(mut v, "label", tabs[i].label, TEXT, if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ink)
+                    let face = if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+                    let room = w / tabs.len().to_f32() - 2.0 * GAP
+                    let shown = if w > 0.0 { cut(mut v, tabs[i].label, ui.Font.sized(TEXT, face), room) } else { tabs[i].label.clone() }
+                    say(mut v, "label", shown, TEXT, face, ink)
                 }
             }
         }
@@ -713,7 +725,7 @@ pub fn lines(titles: [Title], open: Option<Open>) -> u64 {
 
 /// The key of a shortcut, if a key can give it. The other keys have no use in a menu.
 priv fn chord_key(c: ui.KeyChord) -> Option<ui.KeyIn> {
-    for key in [ui.KeyIn.Escape, ui.KeyIn.Enter, ui.KeyIn.Backspace, ui.KeyIn.Delete, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Up, ui.KeyIn.Down] {
+    for key in [ui.KeyIn.Escape, ui.KeyIn.Enter, ui.KeyIn.Backspace, ui.KeyIn.Delete, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.PageUp, ui.KeyIn.PageDown] {
         if ui.keys(key, ui.Mods {}).key_code == c.key_code { return .Some(key) }
     }
     for n in 1u8..13u8 {
@@ -747,6 +759,8 @@ priv fn spell(c: ui.KeyChord) -> str {
         .Right => out.push("Right")
         .Up => out.push("Up")
         .Down => out.push("Down")
+        .PageUp => out.push("Page Up")
+        .PageDown => out.push("Page Down")
         .Delete => out.push("Delete")
         .Backspace => out.push("Backspace")
         .Escape => out.push("Escape")
