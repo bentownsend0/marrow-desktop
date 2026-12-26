@@ -1,0 +1,128 @@
+namespace control.log
+
+// What the control service adds to the activity log (docs/adr/0014). systemd opens the log for it, for adding only. Each line
+// is one JSON object and goes out in one call. JSON has no line breaks inside a text, so an agent's words cannot start a line.
+// Each also begins with a line break. Several programs add to the log, and any of them can have left half a line there.
+
+// What one agent can add: BURST bytes after a quiet time, and from then on RATE bytes a millisecond, or `rate` in a test.
+const RATE: u64 = 4u64
+const BURST: u64 = 0x10_0000u64
+
+// With this many bytes the log needs a new file, which only root can make. The service ends when no agent is connected, or at
+// MOST with agents, and the next one starts with a new file. See vm/files/control/marrow-log.
+const FULL: u64 = 0x100_0000u64
+const MOST: u64 = 0x180_0000u64
+
+pub struct Log {
+    fd: i32
+    rate: u64 = RATE
+    // The number of the last request. Each start of the service counts from 1 again.
+    last: u64 = 0
+    debts: Vec<Debt> = []
+}
+
+// An agent had added `bytes` more at `at` than RATE allowed until then.
+struct Debt { uid: u32, bytes: u64, at: u64 }
+
+// What an agent asks for. `path` and `more` are its own words.
+pub struct Request { what: str, path: str = "", more: str = "", app: str = "", window: u64 = 0 }
+
+pub struct Result { ok: bool, window: u64, why: str }
+
+// Says that nothing from before this line goes on.
+pub fn started(log: Log, boot: str) needs { control.sys.Sys, std.sys.Clock } fails { std.os.Errno } {
+    let w = begin("service", wall_ms())
+    w.field_str("boot", boot)
+    add(log.fd, end(move w))?
+}
+
+// Writes down a request, and returns its number.
+pub fn request(mut log: Log, uid: u32, agent: str, task: str, asked: Request, now: u64) -> u64 needs { control.sys.Sys, std.sys.Clock } fails { std.os.Errno } {
+    log.last += 1
+    let w = begin("request", wall_ms())
+    w.field_u64("n", log.last)
+    w.field_str("agent", agent)
+    if task != "" { w.field_str("task", task) }
+    w.field_str("what", asked.what)
+    if asked.path != "" { w.field_str("path", asked.path) }
+    if asked.more != "" { w.field_str("more", asked.more) }
+    if asked.app != "" { w.field_str("app", asked.app) }
+    if asked.window != 0 { w.field_u64("window", asked.window) }
+    let line = end(move w)
+    charge(mut log, uid, line.len, now)
+    add(log.fd, line)?
+    log.last
+}
+
+pub fn result(mut log: Log, uid: u32, number: u64, result: Result, now: u64) needs { control.sys.Sys, std.sys.Clock } fails { std.os.Errno } {
+    let w = begin("result", wall_ms())
+    w.field_u64("n", number)
+    w.field_bool("ok", result.ok)
+    if result.window != 0 { w.field_u64("window", result.window) }
+    if result.why != "" { w.field_str("why", result.why) }
+    let line = end(move w)
+    charge(mut log, uid, line.len, now)
+    add(log.fd, line)?
+}
+
+// How long this agent's next question has to wait, in milliseconds.
+pub fn wait_ms(log: Log, uid: u32, now: u64) -> u64 {
+    let owed = owed(log, uid, now)
+    if owed <= BURST { 0 } else { (owed - BURST) / log.rate + 1 }
+}
+
+// Forgets the agents that owe nothing.
+pub fn tidy(mut log: Log, now: u64) { log.debts.retain({ d => left(d, log.rate, now) != 0 }) }
+
+// Whether the service has to end, so that the log gets a new file.
+pub fn is_full(log: Log, alone: bool) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let look = std.sys.zero_stat()
+    let _ = std.os.Libc.fstat(log.fd, mut look)?
+    std.sys.stat_meta(look).len >= (if alone { FULL } else { MOST })
+}
+
+// What a files worker is asked, from the hex of the question.
+pub fn files(asked: str) -> Request {
+    let parts = std.text.from_utf8_lossy(std.enc.hex_decode_vec(asked) ?? Vec.new()).split("\u{0}")
+    while parts.len() < 3 { parts.push("") }
+    Request { what: "files.${parts[0]}", path: parts[1].clone(), more: parts[2].clone() }
+}
+
+fn charge(mut log: Log, uid: u32, bytes: u64, now: u64) {
+    for d in mut log.debts {
+        if d.uid != uid { continue }
+        d.bytes = left(d, log.rate, now) + bytes
+        d.at = now
+        return
+    }
+    log.debts.push(Debt { uid, bytes, at: now })
+}
+
+fn owed(log: Log, uid: u32, now: u64) -> u64 {
+    for d in log.debts { if d.uid == uid { return left(d, log.rate, now) } }
+    0
+}
+
+// `now` can be a little before `at`, when the caller looked at the clock first.
+fn left(d: Debt, rate: u64, now: u64) -> u64 { d.bytes - std.num.min(d.bytes, (now - std.num.min(now, d.at)) * rate) }
+
+pub fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000i64).to_u64() }
+
+pub fn begin(kind: str, at: u64) -> std.json.Writer {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("at", at)
+    w.field_str("kind", kind)
+    w
+}
+
+pub fn end(move w: std.json.Writer) -> str {
+    w.end_object()
+    "\n${w.finish()}\n"
+}
+
+pub fn add(fd: i32, text: str) needs { control.sys.Sys } fails { std.os.Errno } {
+    let bytes = std.bytes.of_str(text)
+    // Less than all of it means that the disk is full.
+    if control.sys.Sys.write(fd, bytes)?.to_u64() != bytes.len() { fail std.os.Errno { code: std.os.ENOSPC } }
+}

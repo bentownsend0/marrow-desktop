@@ -1,0 +1,62 @@
+namespace control.journal
+
+fn read(json: str) -> str fails { std.json.Bad } {
+    line(std.json.Value.parse_bytes(std.bytes.of_str("{\"__REALTIME_TIMESTAMP\":\"1798228936538149\",${json}}"))?)
+}
+
+test "the start and the end of an agent's program" {
+    let unit = "\"_PID\":\"1\",\"_SYSTEMD_UNIT\":\"init.scope\",\"INVOCATION_ID\":\"3d1e\""
+    assert read("${unit},\"UNIT\":\"marrow-agent-run-ann.service\",\"MESSAGE_ID\":\"${STARTED}\"")? == "\n{\"at\":1798228936538,\"kind\":\"started\",\"agent\":\"ann\",\"task\":\"3d1e\",\"program\":\"run\"}\n"
+    assert read("${unit},\"UNIT\":\"marrow-agent-tab-ann@pts-1.service\",\"MESSAGE_ID\":\"${ENDED}\"")? == "\n{\"at\":1798228936538,\"kind\":\"ended\",\"agent\":\"ann\",\"task\":\"3d1e\",\"program\":\"tab\",\"ok\":true}\n"
+    assert read("${unit},\"UNIT\":\"marrow-agent-bridge-ann@4.service\",\"MESSAGE_ID\":\"${FAILED}\",\"UNIT_RESULT\":\"oom-kill\"")? == "\n{\"at\":1798228936538,\"kind\":\"ended\",\"agent\":\"ann\",\"task\":\"3d1e\",\"program\":\"bridge\",\"ok\":false,\"why\":\"oom-kill\"}\n"
+    // Other units, and other things that systemd says about this one.
+    assert read("${unit},\"UNIT\":\"marrow-proxy@ann.service\",\"MESSAGE_ID\":\"${STARTED}\"")? == ""
+    assert read("${unit},\"UNIT\":\"marrow-agent-run-ann.service\",\"MESSAGE_ID\":\"7d4958e842da4a758f6c1cdc7b36dcc5\"")? == ""
+    assert read("${unit},\"UNIT\":\"marrow-agent-run-ann.service\"")? == ""
+}
+
+test "a refused address, and what the journal left out" {
+    let proxy = "\"_PID\":\"44\",\"_SYSTEMD_UNIT\":\"marrow-proxy@ann.service\""
+    assert read("${proxy},\"MESSAGE\":\"refused example.org 443\"")? == "\n{\"at\":1798228936538,\"kind\":\"refused\",\"agent\":\"ann\",\"host\":\"example.org\",\"port\":\"443\"}\n"
+    // The agent chooses the name of the host.
+    assert read("${proxy},\"MESSAGE\":\"refused a\\\"}\\nb 443\"")? == "\n{\"at\":1798228936538,\"kind\":\"refused\",\"agent\":\"ann\",\"host\":\"a\\\"}\\nb\",\"port\":\"443\"}\n"
+    assert read("${proxy},\"MESSAGE\":\"Squid is ready\"")? == ""
+    assert read("${proxy},\"MESSAGE\":null")? == ""
+    assert read("${proxy},\"MESSAGE\":[114,101,255]")? == ""
+    let journal = "\"_PID\":\"30\",\"_SYSTEMD_UNIT\":\"systemd-journald.service\",\"MESSAGE_ID\":\"${LEFT_OUT}\",\"N_DROPPED\":\"7\""
+    assert read("${journal},\"OBJECT_SYSTEMD_UNIT\":\"marrow-proxy@ann.service\"")? == "\n{\"at\":1798228936538,\"kind\":\"missed\",\"what\":\"refused\",\"count\":7}\n"
+    assert read("${journal},\"OBJECT_SYSTEMD_UNIT\":\"init.scope\"")? == "\n{\"at\":1798228936538,\"kind\":\"missed\",\"count\":7}\n"
+}
+
+test "a program cannot say these things about an agent" {
+    let what = "\"UNIT\":\"marrow-agent-run-ann.service\",\"MESSAGE_ID\":\"${ENDED}\",\"OBJECT_SYSTEMD_UNIT\":\"marrow-proxy@ann.service\",\"N_DROPPED\":\"7\",\"MESSAGE\":\"refused example.org 443\""
+    assert read("${what},\"_PID\":\"99\",\"_SYSTEMD_UNIT\":\"marrow-agent-run-bob.service\"")? == ""
+    assert read("${what.replace(ENDED, LEFT_OUT)},\"_PID\":\"99\",\"_SYSTEMD_UNIT\":\"marrow-agent-run-bob.service\"")? == ""
+    assert read("${what},\"_PID\":\"99\"")? == ""
+}
+
+fn says(entry: str, last: str) -> bool { is_restart(std.json.Value.parse(entry) ?? .Null, last) }
+
+test "the journal starts again in the middle of a boot" {
+    let entry = "{\"MESSAGE_ID\":\"${JOURNAL_STARTED}\",\"_SYSTEMD_UNIT\":\"systemd-journald.service\",\"_BOOT_ID\":\"b2\"}"
+    assert says(entry, "s=1;i=2f;b=b2;m=1")
+    // The first start of a boot, and the first entry of all.
+    assert !says(entry, "s=1;i=2f;b=b1;m=1") && !says(entry, "")
+    assert !says(entry.replace("systemd-journald", "marrow-agent-run-bob"), "s=1;i=2f;b=b2;m=1")
+    assert !says(entry.replace(JOURNAL_STARTED, STARTED), "s=1;i=2f;b=b2;m=1")
+}
+
+test "the place in the journal is kept, and a file that cannot be written stops nothing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let path = dir.path()
+        keep(path, "s=1;i=2f")
+        keep(path, "")
+        keep(path, "s=1;i=3")
+        let text = std.sys.Fs.read_text("${path}/cursor")?
+        assert text.trim() == "s=1;i=3" && text.len == PLACE
+        keep("${path}/none", "s=1;i=4")
+        assert std.os.list_dir(path)?.len() == 1
+    }
+}

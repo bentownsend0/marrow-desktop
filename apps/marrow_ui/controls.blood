@@ -230,21 +230,8 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, shap
 /// nothing else may look like it.
 pub fn agent_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, busy: bool, open: bool, move msg: Msg) {
     v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
-        let bg = if busy { solid(l.agent) } else { CLEAR }
         let ink = if busy { solid(l.agent_on) } else { solid(l.ink) }
-        let st = v.style(ui.Style {
-            font: ui.Font.sized(TEXT, ui.FACE_MEDIUM)
-            pad: ui.Insets { left: 27.0, right: 33.0, top: 0.0, bottom: 0.0 }
-            corners: .Capsule
-            bg: .Some(bg)
-            hover_bg: .Some(if busy { shade(l, l.agent, 0.06) } else { ui.Color.from_rgb(l.ink, 0.06) })
-            pressed_bg: .Some(if busy { shade(l, l.agent, 0.12) } else { ui.Color.from_rgb(l.ink, 0.12) })
-            color: .Some(ink)
-            // The fill alone is too faint on the glass of a light wallpaper.
-            border: .Some(if busy { solid(l.agent_ink) } else { l.ctl() })
-            border_w: 1.0
-            focus_for: v.scope_id().child("action")
-        })
+        let st = v.style(ui.Style { focus_for: v.scope_id().child("action"), ..agent_style(l, busy, 33.0) })
         v.button_box("action", label, .Hug, .Fill, st, move msg)
         v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
         v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 11.0, right: 9.0, top: 0.0, bottom: 0.0 } }) { mut v =>
@@ -253,6 +240,22 @@ pub fn agent_button<Msg>(mut v: ui.View<Msg>, l: Look, key: str, label: str, bus
             v.space()
             icon(mut v, "lane", if open { .LaneOpen } else { .Lane }, ink)
         }
+    }
+}
+
+/// `right` is the space after the label. The dot stands before it.
+priv fn agent_style(l: Look, busy: bool, right: f32) -> ui.Style {
+    ui.Style {
+        font: ui.Font.sized(TEXT, ui.FACE_MEDIUM)
+        pad: ui.Insets { left: 27.0, right, top: 0.0, bottom: 0.0 }
+        corners: .Capsule
+        bg: .Some(if busy { solid(l.agent) } else { CLEAR })
+        hover_bg: .Some(if busy { shade(l, l.agent, 0.06) } else { ui.Color.from_rgb(l.ink, 0.06) })
+        pressed_bg: .Some(if busy { shade(l, l.agent, 0.12) } else { ui.Color.from_rgb(l.ink, 0.12) })
+        color: .Some(solid(if busy { l.agent_on } else { l.ink }))
+        // The fill alone is too faint on the glass of a light wallpaper.
+        border: .Some(if busy { solid(l.agent_ink) } else { l.ctl() })
+        border_w: 1.0
     }
 }
 
@@ -790,20 +793,24 @@ priv fn shortcuts<Msg>(mut v: ui.View<Msg>, move menu: ui.Menu<Msg>) {
 /// Menu titles without a border in a row. The open one shows its menu, as in `menu_button`: `open` goes
 /// through `settle`, and the id in each message takes the focus. Left and Right move to the menu beside
 /// it, and from the last to the first. So does the pointer on another title while a menu is open.
-pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], open: Option<Open>, send: |Menu, ui.Id| -> Msg) {
+///
+/// With `agents` the last title is about agents that work. It is teal and stands at the right end of the space.
+pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], open: Option<Open>, send: |Menu, ui.Id| -> Msg, agents: bool = false) {
     let _ = (v.width(), v.height())
     let open: Option<Open> = if open is .Some(o) && o.row < lines(titles, open) { open } else { .None }
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
+    v.row(key, ui.Box { w: if agents { .Fill } else { .Hug }, h: .Fixed { pt: ROW } }) { mut v =>
         let bar = v.scope_id()
         if open is .Some(o) && o.place is .Some(_) {
             away(mut v, o, send)
         }
         for i in 0..titles.len() {
             let owner = title_id(bar, i)
+            let teal = agents && i == titles.len() - 1
+            if teal { v.space() }
             v.col_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
                 let shown = open is .Some(o) && o.title == i
                 let to = Menu.At { open: if shown { .None } else { .Some(Open { row: 0, owner, title: i, keys: true }) } }
-                let st = v.style(ui.Style {
+                let plain = ui.Style {
                     font: ui.Font.sized(TEXT, ui.FACE_REGULAR)
                     pad: ui.Insets.xy(8.0, 0.0)
                     radius: 8.0
@@ -811,27 +818,39 @@ pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], op
                     hover_bg: .Some(ui.Color.from_rgb(l.ink, if shown { 0.12 } else { 0.06 }))
                     pressed_bg: .Some(ui.Color.from_rgb(l.ink, 0.12))
                     color: .Some(solid(l.ink))
+                }
+                let st = v.style(ui.Style {
                     focus_for: if shown { ui.NO_KEY } else { owner }
                     // Above what takes the presses outside the menu.
                     overlay: open is .Some(_)
+                    ..if teal { agent_style(l, true, 12.0) } else { plain }
                 })
-                v.button_box("title", titles[i].label, .Hug, .Fixed { pt: ROW }, st, send(to, owner))
-                if open is .Some(o) && shown {
-                    let line = titles[i].lines[o.row]
-                    let end = if line.end == "" { "" } else { ", ${line.end}" }
-                    v.describe(ui.EXPANDED, "${line.label}${if line.off { ", dimmed" } else { "" }}${end}")
-                }
-                v.on_input { move ev =>
-                    if held(ev) { return .Take }
+                v.stack("on", ui.Box { w: .Hug, h: .Fixed { pt: ROW } }) { mut v =>
+                    v.button_box("title", titles[i].label, .Hug, .Fixed { pt: ROW }, st, send(to, owner))
                     if open is .Some(o) && shown {
-                        if title_beside(ev, titles.len(), i) is .Some(to) {
-                            let owner = title_id(bar, to)
-                            return .Send(send(.At { open: .Some(Open { row: 0, owner, title: to, keys: true }) }, owner))
-                        }
-                        return if asked(ev, titles[i].lines, o) is .Some(menu) { .Send(send(menu, owner)) } else { .Pass }
+                        let line = titles[i].lines[o.row]
+                        let end = if line.end == "" { "" } else { ", ${line.end}" }
+                        v.describe(ui.EXPANDED, "${line.label}${if line.off { ", dimmed" } else { "" }}${end}")
                     }
-                    let slides = open is .Some(_) && ev.kind is .Move { .. }
-                    if opens(ev) || slides { .Send(send(to, owner)) } else { .Pass }
+                    v.on_input { move ev =>
+                        if held(ev) { return .Take }
+                        if open is .Some(o) && shown {
+                            if title_beside(ev, titles.len(), i) is .Some(to) {
+                                let owner = title_id(bar, to)
+                                return .Send(send(.At { open: .Some(Open { row: 0, owner, title: to, keys: true }) }, owner))
+                            }
+                            return if asked(ev, titles[i].lines, o) is .Some(menu) { .Send(send(menu, owner)) } else { .Pass }
+                        }
+                        let slides = open is .Some(_) && ev.kind is .Move { .. }
+                        if opens(ev) || slides { .Send(send(to, owner)) } else { .Pass }
+                    }
+                    if teal {
+                        let mark = v.style(ui.Style { overlay: open is .Some(_), blocks_input: false })
+                        v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 11.0, right: 0.0, top: 0.0, bottom: 0.0 }, style: mark }) { mut v =>
+                            v.decorative()
+                            pulse(mut v, "pulse", solid(l.agent_on), true)
+                        }
+                    }
                 }
                 if open is .Some(o) && shown && o.place is .Some(p) {
                     // Keeps the place of the menu the same as under a `menu_button`.
@@ -844,7 +863,7 @@ pub fn menu_bar<Msg>(mut v: ui.View<Msg>, l: Look, key: str, titles: [Title], op
 }
 
 /// The id of a title, to open its menu with `Open`.
-priv fn title_id(bar: ui.Id, i: u64) -> ui.Id { bar.index(i).child("title") }
+priv fn title_id(bar: ui.Id, i: u64) -> ui.Id { bar.index(i).child("on").child("title") }
 
 /// The menu that a pick in `menu_bar` or a new `Open` starts from.
 pub fn first_menu(bar: ui.Id) -> Open { Open { row: 0, owner: title_id(bar, 0) } }

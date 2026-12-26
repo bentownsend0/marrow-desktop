@@ -19,7 +19,12 @@ pub enum Answer {
     Whoami { id: std.json.Value },
     // A question about windows or files, as the control service expects it. The answer goes to `shown`.
     Ask { id: std.json.Value, line: str },
+    // The agent used no tool that exists, or used it wrongly. The control service hears it, for the activity log, before the
+    // agent gets `text`.
+    Refused { line: str, text: str },
 }
+
+pub const NO_TOOL: str = "Marrow has no such tool, or the tool does not take this"
 
 // What the control service answered to such a question.
 @derive(Copy, Eq)
@@ -77,7 +82,10 @@ pub fn answer(line: [u8]) -> Answer {
     let given: std.json.Value = params.get("arguments") ?? .Null
     let name = text(params, "name")
     let line = if params.get_view("arguments") is .Some(_) && !given.is_object() { "" } else { question(name, given) }
-    if line == "" { return .Reply { text: error(.Some(id.to_owned()), PARAMS, "Marrow has no such tool, or the tool does not take this") } }
+    if line == "" {
+        let start = std.bytes.of_str(name)[0..std.num.min(name.len, 100)]
+        return .Refused { line: "refused ${std.enc.hex_str(start)}", text: error(.Some(id.to_owned()), PARAMS, NO_TOOL) }
+    }
     if line == "whoami" { return .Whoami { id: id.to_owned() } }
     .Ask { id: id.to_owned(), line }
 }

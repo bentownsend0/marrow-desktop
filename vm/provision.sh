@@ -119,7 +119,9 @@ install -m 755 "$tmp/marrow/marrow-control" /usr/local/libexec/
 # folders, but not the two that reader-service.conf hides, and without them no reader starts.
 rm -rf /usr/local/lib/marrow-reader; install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
 install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
-install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-door@.{socket,service} $units/
+install -m 755 files/control/marrow-{log,journal} /usr/local/libexec/
+install -d -m 750 -g person /var/lib/marrow/log   # the activity log (docs/adr/0014)
+install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-journal.service files/control/marrow-door@.{socket,service} $units/
 install -D -m 644 files/control/reader-socket.conf $units/marrow-reader-.socket.d/reader.conf
 install -D -m 644 files/control/reader-service.conf $units/marrow-reader-.service.d/reader.conf
 install -D -m 644 files/control/files-socket.conf $units/marrow-files-.socket.d/files.conf
@@ -135,7 +137,8 @@ for reader in $units/marrow-reader-*.socket; do
   echo "# Its settings are in marrow-files-.service.d." > "$units/marrow-files-${name%.socket}@.service"
 done
 # The sockets are not started again, because the agents that run now would lose the way to them.
-systemctl daemon-reload; systemctl enable -q --now marrow-control.socket "${files[@]}"; systemctl try-restart marrow-control.service "marrow-door@*.service"
+systemctl daemon-reload; systemctl enable -q --now marrow-control.socket "${files[@]}"; systemctl enable -q marrow-control.service
+systemctl restart marrow-control.service; systemctl try-restart "marrow-door@*.service"
 # Not before, because it works with all of these.
 install -m 755 files/agents/marrow-agent /usr/local/sbin/
 # `make fuzz` compares this, so that it does not test an older version than the one in the checkout.

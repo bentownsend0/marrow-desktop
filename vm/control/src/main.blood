@@ -1,8 +1,10 @@
 namespace control
 
-// One program with five roles. Without arguments it is the control service, with
+// One program with six roles. Without arguments it is the control service, and a number is then what each agent can add to the
+// activity log in a millisecond, for a test that sends more than people's agents do. With
 // `reader UNIT` the message reader for one connection, with `files` the files worker for one connection,
-// with `door` the door of one agent, and with `bridge` the bridge. `marrow-agent` also asks it two things:
+// with `door` the door of one agent, with `bridge` the bridge, and with `journal FOLDER [PLACE]` what brings the system journal's part
+// into the activity log. `marrow-agent` also asks it two things:
 // with `apps` it names the apps that the person can let agents open, and with `grant FOLDER` it says how
 // to write down that folder, or why nobody can grant it.
 pub fn main() -> u8 {
@@ -26,8 +28,10 @@ pub fn main() -> u8 {
                     return 1u8
                 }
                 std.sys.Stdio.write_out(std.bytes.of_str("${said.text}\n"))?
+            } else if args.len() >= 2 && args[0] == "journal" {
+                control.journal.follow(args[1], if args.len() == 3 { args[2] } else { "" })?
             } else {
-                control.service.serve()?
+                control.service.serve(1i32, if args.len() == 1 { std.num.parse_u64(args[0]) ?? control.log.RATE } else { control.log.RATE })?
             }
             0u8
         } catch {

@@ -10,7 +10,7 @@ ok() { echo "ok: $*"; }
 until_true() { for _ in $(seq 100); do ! "$@" >/dev/null 2>&1 || return 0; sleep .1; done; fail "this did not happen in 10 seconds: $*"; }
 seconds=${1:-6} seed=${2:-$RANDOM}
 [[ $seconds =~ ^[1-9][0-9]{0,4}$ && $seconds -ge 4 && $seed =~ ^(0|[1-9][0-9]{0,8})$ ]] || fail "SECONDS is a number from 4 to 99999, and SEED one of at most 9 digits"
-in=controlin$$ ssh=controlssh$$ tab=controltab$$ gone=controlgone$$ stopped= made=()
+in=controlin$$ ssh=controlssh$$ tab=controltab$$ gone=controlgone$$ stopped= made=() unlimited=/run/systemd/system/marrow-control.service.d
 dropin=/run/systemd/system/marrow-reader-.service.d   # systemd reads zz-check.conf after reader.conf
 sudo test -e /var/lib/marrow/agents/allowed || fail "agents are stopped. Run 'sudo marrow-agent allow' in the machine first"
 # As in check-agents.sh: this test stops all agents, so it needs a machine that is set aside for tests, and one test at a time.
@@ -24,12 +24,16 @@ clean() {
   jobs -p | xargs -r kill 2>/dev/null
   # One that was taken over stays when nobody ends it.
   sudo systemctl kill -sKILL 'marrow-reader-*@*.service'
-  sudo rm -f "$dropin/zz-check.conf"; sudo rmdir "$dropin" 2>/dev/null; sudo systemctl daemon-reload
+  sudo rm -f "$dropin/zz-check.conf" "$unlimited/check.conf"; sudo rmdir "$dropin" "$unlimited" 2>/dev/null; sudo systemctl daemon-reload; sudo systemctl restart marrow-control.service
   [ -z "$stopped" ] || sudo marrow-agent allow
   for name in "${made[@]}"; do sudo marrow-agent remove $name; done
   sudo rm -f "/home/person/.control$$" "/dev/shm/.control$$"; sudo rm -rf "${tmp:?}"
 }
 trap clean EXIT
+# The activity log slows an agent down that asks for this much (check-log.sh), and nobody needs these requests in it.
+sudo mkdir -p $unlimited; printf '[Service]\nStandardOutput=null\nExecStart=\nExecStart=/usr/local/libexec/marrow-control 1000000\n' | sudo tee $unlimited/check.conf >/dev/null
+sudo systemctl daemon-reload; sudo systemctl restart marrow-control.service
+
 readers() { systemctl list-units --all --plain --no-legend 'marrow-reader-*@*.service' | awk '{ print $1 }'; }
 no_readers() { [ -z "$(readers)" ]; }
 
@@ -621,8 +625,13 @@ ok(f"random requests from a reader that was taken over for {seconds // 2} second
 P
 sudo python3 -I "$tmp/check.py" "$tmp" "$whoami" $in $ssh $gone $dropin/zz-check.conf "/home/person/.control$$" "$seconds" "$seed"
 
-[ "$(ps -o user= -C marrow-control | sort -u)" = person ] && ! grep -h '^Cap.*:.*[1-9a-f]' "/proc/$(systemctl show -P MainPID marrow-control)/status" || fail "the control service has more rights than the person"
-ok "the control service has no administrator rights"
+rights() {   # SERVICE PATTERN, which the name or the number of its account has to match
+  local pid; pid=$(systemctl show -P MainPID "$1")
+  [[ $(ps -o user= -p "$pid") == $2 ]] && [ "$(grep -c '^Cap.*:[[:space:]]*0*$' "/proc/$pid/status")" = 5 ]
+}
+rights marrow-control person || fail "the control service has more rights than the person"
+rights marrow-journal '6[1-5][0-9][0-9][0-9]' || fail "the journal service has administrator rights, or no account of its own"   # what systemd gives out
+ok "the control service and the journal service have no administrator rights"
 number() { sed -n "s/^$1[[:space:]]*//p" /etc/login.defs; }
 least=$(number SYS_UID_MIN) most=$(number SYS_UID_MAX) files=$(sed -n 's/^Max open files *\([0-9]*\).*/\1/p' "/proc/$(systemctl show -P MainPID marrow-control)/limits")
 [ "$files" -gt $(((${most:-999} - ${least:-100} + 2) * 8 * 3)) ] || fail "the control service can open $files files, which is too few for 8 connections of every account"

@@ -68,26 +68,39 @@ struct Connection {
     due: u64 = 0
     said: std.bytes.Bytes = std.bytes.Bytes.new()
     grants: str = ""
+    // Which start of which of the agent's units called: the number that systemd gave it.
+    task: str = ""
+    // The request that has no result in the log yet, or 0. Then what `say` said of it, and the result once there is one.
+    entry: u64 = 0
+    why: str = ""
+    result: Option<control.log.Result> = .None
 }
 
 // The highest number that a window of this agent had.
 struct Last { uid: u32, id: u64 }
 
-enum Heard { Part, Wrong, Whoami, Windows, Open { app: str }, Read { id: u64 }, Shot { id: u64 }, Close { id: u64 }, Files { asked: str } }
+enum Heard { Part, Wrong, Whoami, Windows, Open { app: str }, Read { id: u64 }, Shot { id: u64 }, Close { id: u64 }, Files { asked: str }, Refused { name: str } }
 
-pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
+// Without anything to do the service looks this often whether the log needs a new file.
+const IDLE_MS: u64 = 600_000u64
+
+// It ends without an error when the log needs a new file, and systemd starts it again. `log` is the activity log, to which each agent
+// can add `rate` bytes a millisecond.
+pub fn serve(log: i32, rate: u64) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
     std.os.fcntl_nonblocking(0i32, true)?
     let all: Vec<Connection> = Vec.new()
     let windows: Vec<control.windows.Window> = Vec.new()
     let fds: Vec<std.os.PollFd> = Vec.new()
     let lasts: Vec<Last> = Vec.new()
     let serial = 0u64
+    let log = control.log.Log { fd: log, rate }
+    control.log.started(log, (std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? "").trim())?
     while true {
         let now = control.sys.now_ms()
         fds.clear()
         fds.push(std.os.PollFd { fd: 0i32, events: std.os.POLLIN, revents: 0i16 })
         // When the first of them has taken too long.
-        let first = 0xffff_ffff_ffff_ffffu64
+        let first = now + IDLE_MS
         for c in mut all {
             if c.channel != NONE && c.kill == NONE && now >= c.opened + START_MS { end(mut c, "its reader did not start") }
             if c.channel != NONE && c.kill == NONE { first = std.num.min(first, c.opened + START_MS) }
@@ -98,7 +111,9 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
             }
             if c.due != 0 { first = std.num.min(first, c.due) }
             // poll skips a descriptor below zero, and reports a hang-up even when asked for nothing.
-            let events = if c.out.is_empty() { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+            let wait = held_ms(c, log, now)
+            if wait != 0 { first = std.num.min(first, now + wait) }
+            let events = (if c.out.is_empty() { 0i16 } else { std.os.POLLOUT }) | (if wait == 0 { std.os.POLLIN } else { 0i16 })
             fds.push(std.os.PollFd { fd: c.channel, events, revents: 0i16 })
             fds.push(std.os.PollFd { fd: c.agent, events: 0i16, revents: 0i16 })
             fds.push(std.os.PollFd { fd: c.worker, events: if c.due == 0 { 0i16 } else { std.os.POLLIN }, revents: 0i16 })
@@ -107,7 +122,7 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
             if w.more { first = now } else if control.windows.deadline(w) is .Some(at) { first = std.num.min(first, at) }
             fds.push(std.os.PollFd { fd: w.fd, events: std.os.POLLIN, revents: 0i16 })
         }
-        let timeout = if first == 0xffff_ffff_ffff_ffffu64 { -1i32 } else if first <= now { 0i32 } else { (first - now).to_i32() }
+        let timeout = if first <= now { 0i32 } else { (first - now).to_i32() }
         control.sys.wait(mut fds.items.slice_mut(0, fds.len()), timeout)?
         // Stop has ended the agents by now, or is about to. Nothing of theirs goes on here.
         if is_stopped(ALLOWED, STOPS) {
@@ -144,16 +159,37 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
             let events = fds[3 * i + 1].revents
             if is_stuck(all[i], events, now) { end(mut all[i], "its reader does not read") }
             if (events & std.os.POLLOUT) != 0i16 { pass_on(mut all[i], windows, control.sys.now_ms(), { w => sees(w) }) }
-            if (events & ~std.os.POLLOUT) != 0i16 { hear(mut all, i, mut windows, mut lasts) }
+            // Another connection of this agent may have used up what it can add to the log.
+            if (events & ~std.os.POLLOUT) != 0i16 && held_ms(all[i], log, control.sys.now_ms()) == 0 { hear(mut all, i, mut windows, mut lasts, mut log)? }
         }
         let after = control.sys.now_ms()
         tidy(mut all, mut windows, after)
+        for c in mut all { settle(mut c, mut log)? }
+        control.log.tidy(mut log, after)
         all.retain({ c => c.channel != NONE || after < c.opened + HOLD_MS })
         lasts.retain({ last => count(all, last.uid) != 0 })
+        // One that closed early is still in `all` for a moment, and nothing wakes this loop when that is over.
+        if control.log.is_full(log, !all.any({ c => c.channel != NONE }))? { return }
         if fds[0].revents != 0i16 {
             serial += 1
             take(mut all, serial)
         }
+    }
+}
+
+// How long this connection's next question stays unread, because its agent has added too much to the log.
+fn held_ms(c: Connection, log: control.log.Log, now: u64) -> u64 { if c.channel == NONE || c.kill == NONE { 0 } else { control.log.wait_ms(log, c.uid, now) } }
+
+// Writes down the result of this connection's request, if there is one. `marrow-agent` takes `kill` as the sign that something of the agent
+// is still to come, so a closed connection lets go of it after that.
+fn settle(mut c: Connection, mut log: control.log.Log) needs { std.sys.Clock, control.sys.Sys } fails { std.os.Errno } {
+    if std.mem.replace(mut c.result, .None) is .Some(result) {
+        control.log.result(mut log, c.uid, c.entry, result, control.sys.now_ms())?
+        c.entry = 0
+    }
+    if c.channel == NONE && c.kill != NONE {
+        let _ = control.sys.Sys.close(c.kill)
+        c.kill = NONE
     }
 }
 
@@ -313,14 +349,16 @@ fn no_window(id: u64) -> str { "You have no window ${id}." }
 
 fn take(mut all: Vec<Connection>, serial: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
     let caller = try { std.os.from_raw(control.sys.Sys.recv_fd(0i32)?) } catch { std.os.Errno { .. } => return }
-    let uid: Option<u32> = try { .Some(std.os.unix_peer(caller)?.uid()) } catch { std.os.Errno { .. } => .None }
+    let peer: Option<std.os.UnixPeer> = try { .Some(std.os.unix_peer(caller)?) } catch { std.os.Errno { .. } => .None }
     let agent = std.os.into_raw(move caller)
     // From before the last look, so that the place is free again a second after the caller went, however long this waits in
     // between. `marrow-agent remove` relies on it.
     let opened = control.sys.now_ms()
     // The last look comes after the account's name. If the caller is still there, the name is its own, and not that of a
-    // later agent with the same number. One that has gone takes no place.
-    if uid is .Some(uid) && has_room(all, uid) && agent_name(accounts(), uid) is .Some(name) && !hung_up(agent) {
+    // later agent with the same number. One that has gone takes no place. The process that connected has to be there too, because
+    // another one can have its number by now, and `task_of` would have looked at that one.
+    if peer is .Some(peer) && has_room(all, peer.uid()) && agent_name(accounts(), peer.uid()) is .Some(name) && task_of(name, peer.pid() ?? 0i32) is .Some(task) && !hung_up(agent) && control.sys.Sys.peer_lives(agent) == 1i32 {
+        let uid = peer.uid()
         let channel = try { std.os.into_raw(move std.os.unix_connect_nonblocking("${READERS}/${name}.sock")?) } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("Cannot start a message reader for ${name}: error ${code}")
@@ -329,13 +367,13 @@ fn take(mut all: Vec<Connection>, serial: u64) needs { std.sys.Fs, std.sys.Stdio
         }
         // A failed one keeps its place too, so that an agent cannot repeat it without a pause and fill the journal.
         let kept = if channel == NONE { NONE } else { agent }
-        all.push(Connection { serial, uid, name: name.clone(), opened, agent: kept, channel, heard: std.bytes.Bytes.new() })
+        all.push(Connection { serial, uid, name: name.clone(), opened, agent: kept, channel, heard: std.bytes.Bytes.new(), task: task.clone() })
         if channel != NONE { return }
     }
     let _ = control.sys.Sys.close(agent)
 }
 
-fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, mut lasts: Vec<Last>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
+fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, mut lasts: Vec<Last>, mut log: control.log.Log) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
     let chunk: [u8; 4096] = [0u8; 4096]
     let got = try { control.sys.receive(all[i].channel, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
     let .Some(got) = got else { return }
@@ -362,8 +400,13 @@ fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Windo
         end(mut all[i], "this agent was removed")
         return
     }
+    settle(mut all[i], mut log)?
+    // Before anything is done about it. When this fails, the service ends.
+    all[i].entry = control.log.request(mut log, uid, all[i].name, all[i].task, logged(asked), control.sys.now_ms())?
+    all[i].why = ""
     match asked {
         .Part | .Wrong => ()
+        .Refused { .. } => say(mut all[i], "no", std.bytes.of_str(control.message.NO_TOOL))
         .Whoami => {
             let name = "${all[i].name}\n"
             queue(mut all[i], std.bytes.of_str(name))
@@ -380,6 +423,21 @@ fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Windo
             } else { say(mut all[i], "no", std.bytes.of_str(no_window(id))) }
         }
         .Files { asked } => ask_files(mut all[i], WORKERS, asked)
+    }
+}
+
+// The words for it in the activity log: the tool that the agent used.
+fn logged(asked: Heard) -> control.log.Request {
+    match asked {
+        .Part | .Wrong => control.log.Request { what: "" }
+        .Whoami => control.log.Request { what: "whoami" }
+        .Windows => control.log.Request { what: "screen.read" }
+        .Open { app } => control.log.Request { what: "screen.open", app: app.clone() }
+        .Read { id } => control.log.Request { what: "screen.read", window: id }
+        .Shot { id } => control.log.Request { what: "screen.shot", window: id }
+        .Close { id } => control.log.Request { what: "screen.close", window: id }
+        .Files { asked } => control.log.files(asked)
+        .Refused { name } => control.log.Request { what: "unknown", more: name.clone() }
     }
 }
 
@@ -512,6 +570,7 @@ fn find(windows: Vec<control.windows.Window>, uid: u32, id: u64) -> Option<u64> 
 // Answers a question about windows: what kind of answer it is, its length, and the answer.
 fn say(mut c: Connection, kind: str, bytes: [u8]) needs { std.sys.Stdio, control.sys.Sys } {
     c.opening = false
+    c.why = if kind != "no" { "" } else if bytes.is_empty() { "it gave no reason" } else { std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), 200)]) }
     let head = std.bytes.of_str("${kind} ${bytes.len()}\n")
     c.out.push_bytes(head)
     queue(mut c, bytes)
@@ -536,6 +595,8 @@ fn flush(mut c: Connection) needs { std.sys.Stdio, control.sys.Sys } {
     c.out.consume(sent)
     if sent != 0 { c.begun = true }
     if c.out.is_empty() {
+        let why = c.why.clone()
+        finish(mut c, why)
         c.out = std.bytes.Bytes.new()
         c.content = false
         c.list = ""
@@ -543,6 +604,11 @@ fn flush(mut c: Connection) needs { std.sys.Stdio, control.sys.Sys } {
         c.begun = false
         c.window = 0
     }
+}
+
+// The open request has its result: it worked, or `why` says why not.
+fn finish(mut c: Connection, why: str) {
+    if c.entry != 0 && c.result is .None { c.result = .Some(control.log.Result { ok: why == "", window: c.window, why: why.clone() }) }
 }
 
 // The reader's first line says which of the agent's units it is. It has read nothing from the agent yet.
@@ -565,22 +631,21 @@ fn hand_over(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.S
     }
 }
 
-// Closes the connection and ends its reader together.
+// Closes the connection and ends its reader together. `settle` closes `kill`.
 fn end(mut c: Connection, why: str) needs { std.sys.Stdio, control.sys.Sys } {
     if c.channel == NONE { return }
     if why != "" { std.sys.Stdio.eprintln("Closed a connection from ${c.name}: ${why}") }
+    finish(mut c, if why == "" { "the connection closed" } else { why })
     let _ = control.sys.Sys.shutdown(c.agent, 2i32)
     if c.kill != NONE {
         // This fails only when the reader's group is already gone.
         let _ = control.sys.Sys.write(c.kill, "1") ?? 0i64
-        let _ = control.sys.Sys.close(c.kill)
     }
     let _ = control.sys.Sys.close(c.agent)
     let _ = control.sys.Sys.close(c.channel)
     drop_worker(mut c)
     c.agent = NONE
     c.channel = NONE
-    c.kill = NONE
     c.out = std.bytes.Bytes.new()
     c.content = false
     c.list = ""
@@ -624,6 +689,23 @@ fn agent_name(passwd: str, uid: u32) -> Option<str> {
     .None
 }
 
+// The start of the agent's unit that this process belongs to, as systemd numbers them, or "" when root started the process
+// outside the agent's units. When the process has gone there is nothing: nobody could say later which task this was.
+fn task_of(agent: str, pid: i32) -> Option<str> needs { std.sys.Fs } {
+    let group = std.sys.Fs.read_text("/proc/${pid}/cgroup") ?? return .None
+    let .Some(unit) = unit_in(agent, group) else { return .Some("") }
+    .Some(std.sys.Fs.read_link("/run/systemd/units/invocation:${unit}") ?? return .None)
+}
+
+fn unit_in(agent: str, group: str) -> Option<str> {
+    let own = "0::/agents.slice/agents-${agent}.slice/"
+    if !group.starts_with(own) { return .None }
+    let line: str = group.split("\n")[0].clone()
+    let below: str = line[own.len..].clone()
+    let rest: str = below.split("/")[0].clone()
+    if rest.ends_with(".service") { .Some(rest) } else { .None }
+}
+
 fn kill_path(agent: str, heard: [u8]) -> Option<str> {
     if heard.len() < 2 || heard[heard.len() - 1] != 10u8 { return .None }
     let name = heard[0..heard.len() - 1]
@@ -636,7 +718,7 @@ fn kill_path(agent: str, heard: [u8]) -> Option<str> {
 
 // One question, up to the end of its line. Anything after that is wrong, because a reader waits for its answer.
 fn request(heard: [u8]) -> Heard {
-    for verb in ["whoami", "windows", "open ", "read ", "shot ", "close ", "files "] {
+    for verb in ["whoami", "windows", "open ", "read ", "shot ", "close ", "files ", "refused "] {
         let word = std.bytes.of_str(verb)
         if heard.len() <= word.len() {
             if std.bytes.eq(heard, word[0..heard.len()]) { return .Part }
@@ -650,12 +732,14 @@ fn request(heard: [u8]) -> Heard {
             if !whole || given.len() != 0 { return .Wrong }
             return if verb == "whoami" { .Whoami } else { .Windows }
         }
-        // What it asks is for the files worker to read, not for this service.
-        if verb == "files " {
-            if given.len() > 9000 { return .Wrong }
+        // What it asks is for the files worker to read, not for this service. The other is a tool that the reader refused.
+        if verb == "files " || verb == "refused " {
+            if given.len() > (if verb == "files " { 9000 } else { 200 }) { return .Wrong }
             for b in given { if (b < '0' || b > '9') && (b < 'a' || b > 'f') { return .Wrong } }
             if !whole { return .Part }
-            return if given.len() == 0 { .Wrong } else { .Files { asked: std.text.from_utf8_slice(given) ?? "" } }
+            let asked = std.text.from_utf8_slice(given) ?? ""
+            if verb == "files " { return if asked == "" { .Wrong } else { .Files { asked } } }
+            return .Refused { name: std.text.from_utf8_lossy(std.enc.hex_decode_vec(asked) ?? return .Wrong) }
         }
         let number = verb != "open "
         if given.len() > (if number { 9 } else { 32 }) { return .Wrong }

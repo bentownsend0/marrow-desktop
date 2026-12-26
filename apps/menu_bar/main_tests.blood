@@ -199,6 +199,12 @@ test "the key for the menus waits for the app that is coming to the front" {
         std.sys.Clock.Test.advance(std.time.nanos(2 * PAUSE))
         let _ = look_round(mut s, mut d)
         assert s.app.name == "" && s.menu is .None && d.asked == 0
+        // An agent has one all the same.
+        s.agents = agents(["claude"])
+        s.looked = d.now
+        d.asked = d.now
+        std.sys.Clock.Test.advance(std.time.nanos(SETTLE))
+        assert look_round(mut s, mut d) && s.menu is .Some(_)
     } catch { std.sys.IoError { .. } => assert false }
 }
 
@@ -206,4 +212,50 @@ test "the bar starts again when the screen gets another width" {
     let d = bar()
     d.s.made = 1000.0
     assert !turn(mut d)
+}
+
+priv fn agents(names: [str]) -> Vec<Agent> { at_work(names, [], 0) }
+
+test "the agents are the last menu, also when no app has one, and its lines do nothing" {
+    let b = bar()
+    b.s.agents = agents(["codex", "claude"])
+    b.s.menu = .Some(marrow_ui.first_menu(titles_id()))
+    assert !turn(mut b)
+    let d = open(State { over: true, ..b.s.clone() })
+    assert turn(mut d)
+    tap(mut d, .Left)
+    assert shown(d) == "2:0" && turn(mut d)
+    assert d.scene.a11y.speak(d.scene.focused()) == "2 agents are working, button, codex is working, expanded"
+    tap(mut d, .Down)
+    assert d.scene.a11y.speak(d.scene.focused()) == "2 agents are working, button, claude is working, expanded"
+    let (menu, title) = (place(d, "claude is working"), place(d, "2 agents are working"))
+    assert title.x > 640.0 && menu.y >= TOP + HIGH && menu.x + menu.w <= 1280.0
+    tap(mut d, .Enter)
+    assert shown(d) == "shut" && d.s.picked is .None && !turn(mut d)
+
+    let e = bar()
+    e.s.app = App {}
+    e.s.agents = agents(["claude"])
+    assert turn(mut e)
+    let all: str = ""
+    for part in read(e) { all.push("${part}; ") }
+    assert all.starts_with("claude is working, button; group, Not connected")
+    e.s.menu = .Some(marrow_ui.first_menu(titles_id()))
+    assert !turn(mut e)
+    let f = open(State { over: true, ..e.s.clone() })
+    assert turn(mut f)
+    assert shown(f) == "0:0"
+    // It shuts when the last agent has gone.
+    f.s.agents = []
+    let _ = turn(mut f)
+    assert shown(f) == "shut" && !turn(mut f)
+}
+
+test "a press on the agents opens their menu, and the dot before the words is part of the button" {
+    let b = bar()
+    b.s.agents = agents(["claude"])
+    assert turn(mut b)
+    let at = place(b, "claude is working, button")
+    send(mut b, .Down { x: at.x + 15.0, y: at.y + 13.0 })
+    assert shown(b) == "2:0" && !turn(mut b)
 }

@@ -26,6 +26,11 @@ pub fn read(unit: str) needs { control.sys.Sys } fails { std.os.Errno } {
                 .Silent => ()
                 .Reply { text } => write(agent, "${text}\n")?
                 .Whoami { id } => write(agent, "${control.message.whoami(id, ask()?)}\n")?
+                .Refused { line, text } => {
+                    write(SERVICE, "${line}\n")?
+                    let _ = heard()?
+                    write(agent, "${text}\n")?
+                }
                 .Ask { id, line } => {
                     write(SERVICE, "${line}\n")?
                     let (kind, bytes) = heard()?

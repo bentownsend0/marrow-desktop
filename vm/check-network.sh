@@ -303,7 +303,8 @@ record() { sudo journalctl -q -b -o cat "_SYSTEMD_UNIT=marrow-proxy@$1.service";
 until_true bash -c "sudo journalctl -q -b -o cat _SYSTEMD_UNIT=marrow-proxy@$in.service | grep -qx 'refused other.api.anthropic.com 443'"
 for name in $tab $ssh; do ! record $name | grep other.api.anthropic.com || fail "a refusal is in the record of another agent"; done
 [ -z "$(for name in $in $tab $ssh; do record $name; done | grep -vE '^refused [^ ]+ [0-9]+$')" ] || fail "there is more in the record: $(record $in)"
-seq 600 | sed 's/.*/proxy flood&.marrow-check.test:8443/' | inside $tab | sort | uniq -c | grep -qx ' *600 403'; count=$(record $tab | grep -c flood || true)
+seq 600 | sed 's/.*/proxy flood&.marrow-check.test:8443/' | inside $tab | sort | uniq -c > "$tmp/flood"; grep -qx ' *600 403' "$tmp/flood" || fail "600 refusals came as: $(cat "$tmp/flood")"
+count=$(record $tab | grep -c flood || true)
 [ "$count" -gt 0 ] && [ "$count" -le 240 ] || fail "$count of 600 refusals are in the record"; ok "refused addresses are in the record of the agent, which cannot flood it"
 [ "$(as_agent $tab crowd; sudo cat /var/lib/agents/$tab/home/answers)" = 600 ]; count=$(sudo journalctl -q -b -o cat "_SYSTEMD_UNIT=marrow-relay@$tab.service" | grep -c "connection limit" || true)
 [ "$count" -gt 0 ] && [ "$count" -le 120 ] || fail "$count of about 340 connections that the relay refused are in the record"; ok "nor with more connections than its relay passes on"

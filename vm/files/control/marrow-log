@@ -1,0 +1,35 @@
+#!/bin/bash
+# Gives the activity log a file that nobody can change what is in, and a new one when it is long (docs/adr/0014).
+# systemd runs it as root before each start of the control service.
+set -Eeuo pipefail
+export LC_ALL=C
+exec 1>&2   # systemd has the log open as the output of this too, and made it if it was not there
+# An agent that waits at the door makes systemd try again at once, and not after RestartSec.
+trap '[ $? = 0 ] || sleep 1' EXIT
+cd /var/lib/marrow/log
+exec 9< .; flock 9   # marrow-agent adds lines too
+
+# The room is set aside first, because the kernel refuses that for a file that can only be added to.
+numbered() { shopt -s nullglob; printf '%s\n' activity.* | sort -t. -k2n; }
+prepare() { chown root:person "$1"; chmod 640 "$1"; fallocate -n -l 32M "$1"; }
+
+if [ "$(stat -c %s activity)" -ge 16777216 ]; then
+  # It still has the log open. systemd ends it with the control service, and tries this again when it has not yet.
+  [ "$(systemctl show -P MainPID marrow-journal.service)" = 0 ] || { echo "marrow-log: marrow-journal still runs" >&2; exit 1; }
+  old=($(numbered)); last=${old[*]: -1}
+  # When the disk is full this fails, and no agent can ask for anything. A start that was cut off can have left this file with
+  # its room, and then it needs no more. `>` would give that room back.
+  : >> new; prepare new
+  chattr -a activity
+  truncate -s "$(stat -c %s activity)" activity   # gives back the room that it did not use
+  chmod 440 activity
+  # The log has a file at every moment, because systemd opens it before this runs, and a full disk may have no room to make one.
+  # When this was cut off between the two steps, the old file has its second name already.
+  [ activity -ef "$last" ] || ln activity "activity.$(printf %06d $((10#0${last##*.} + 1)))"
+  mv -f new activity
+fi
+rm -f new
+# Each time, because an earlier start can have been cut off before this.
+old=($(numbered)); for ((i = 0; i < ${#old[@]} - 16; i++)); do rm -f "${old[i]}"; done
+read -r flags _ < <(lsattr activity)
+[[ $flags == *a* ]] || { prepare activity; chattr +a activity; }

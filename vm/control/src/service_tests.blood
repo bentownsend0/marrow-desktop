@@ -18,6 +18,62 @@ test "a reader can only name a reader's unit" {
     }
 }
 
+test "a task belongs to a unit of that agent" {
+    let own = "0::/agents.slice/agents-one.slice/marrow-agent"
+    assert unit_in("one", "${own}-run-one.service\n") == .Some("marrow-agent-run-one.service")
+    // An agent can make groups of its own below its unit.
+    assert unit_in("one", "${own}-tab-one@3.service/a/marrow-agent-run-two.service\n") == .Some("marrow-agent-tab-one@3.service")
+    for other in ["", "0::/", "0::/agents.slice/agents-two.slice/marrow-agent-run-two.service\n", "0::/agents.slice/agents-one.slice/marrow-agent-ssh-one.44.scope\n", "0::/user.slice/agents.slice/agents-one.slice/x.service\n"] {
+        assert unit_in("one", other) == .None
+    }
+}
+
+test "a reader can say which tool it refused" {
+    assert request(std.bytes.of_str("refused 6162\n")) is .Refused { name } && name == "ab"
+    assert request(std.bytes.of_str("refused \n")) is .Refused { name } && name == ""
+    assert request(std.bytes.of_str("refused ${"61".repeat(100)}\n")) is .Refused { .. }
+    for part in ["r", "refused ", "refused 61"] { assert request(std.bytes.of_str(part)) is .Part }
+    for bad in ["refused 616\n", "refused a b\n", "refused ${"61".repeat(101)}\n"] { assert request(std.bytes.of_str(bad)) is .Wrong }
+}
+
+test "a request has its result once the answer has left" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let (channel, reader) = pair()?
+        let c = connection(channel)
+        c.entry = 4
+        c.window = 2
+        // More than the reader takes at once.
+        say(mut c, "ok", std.bytes.of_str("x".repeat(4_000_000)))
+        assert c.result is .None && c.entry == 4
+        while !c.out.is_empty() {
+            let _ = taken(reader)?
+            flush(mut c)
+        }
+        assert c.result is .Some(result) && result.ok && result.window == 2 && result.why == ""
+        c.result = .None
+        say(mut c, "no", std.bytes.of_str(no_window(9)))
+        assert c.result is .Some(result) && !result.ok && result.why == no_window(9)
+        c.result = .None
+        say(mut c, "no", std.bytes.of_str(""))
+        assert c.result is .Some(result) && !result.ok && result.why != ""
+        // Nothing is open, so there is no result.
+        c.result = .None
+        c.entry = 0
+        say(mut c, "ok", std.bytes.of_str("x"))
+        assert c.result is .None
+        // The connection ends before the answer is out. The first result stays.
+        c.entry = 5
+        end(mut c, "agents are stopped")
+        end(mut c, "")
+        assert c.result is .Some(result) && !result.ok && result.why == "agents are stopped"
+        let _ = control.sys.Sys.close(reader)
+        let full = std.os.into_raw(move std.os.open("/dev/full", std.os.O_WRONLY, 0u32)?)
+        let log = control.log.Log { fd: full }
+        assert (try settle(mut c, mut log)) is .Err(_)
+        let _ = control.sys.Sys.close(full)
+    }
+}
+
 test "a reader can ask for one thing" {
     assert request(std.bytes.of_str("whoami\n")) is .Whoami
     assert request(std.bytes.of_str("who")) is .Part

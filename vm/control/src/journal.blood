@@ -1,0 +1,143 @@
+namespace control.journal
+
+// Brings into the activity log what only the system journal knows: when an agent's programs start and end, and which addresses
+// its proxy refused. It gets the entries from journalctl, one JSON object on each line. The fields used here come from the
+// journal itself or from systemd. No program can write them for another.
+
+const STARTED: str = "39f53479d3a045ac8e11786248231fbf"
+const ENDED: str = "7ad2d189f7e94e70a38c781354912448"
+const FAILED: str = "d9b373ed55a64feb8242e02dbe79a49c"
+const LEFT_OUT: str = "a596d6fe7bfa4994828e72309e95d61e"
+const JOURNAL_STARTED: str = "f77379a8490b408bbe5f6940505a777b"
+
+// journalctl's name for a place in the journal is shorter than this. Spaces fill the rest.
+const PLACE: u64 = 256
+
+// The entry at the old place comes at once when the journal has it.
+const FIRST_MS: u64 = 10_000u64
+
+// `folder` keeps the place of the last entry that it is done with, for the next start. The entries begin with that one, at `place`. When
+// the first is another one or does not come, or `place` is "", some can be missing. The same is true when the journal starts in the middle
+// of a boot, because it forgets then how much it had left out.
+pub fn follow(folder: str, place: str) needs { std.sys.Fs, std.sys.Clock, control.sys.Sys, std.os.Libc } fails { std.os.Errno } {
+    if place == "" { missed(control.log.wall_ms())? }
+    let first = place.clone()
+    let last = place.clone()
+    let until = control.sys.now_ms() + FIRST_MS
+    let pending = std.bytes.Bytes.new()
+    let chunk: [u8; 65536] = [0u8; 65536]
+    while true {
+        let end = std.bytes.find_byte(pending, 0, pending.len(), '\n')
+        if end < pending.len() {
+            let entry: std.json.Value = std.json.Value.parse_bytes(pending.view_of()[0..end]) ?? .Null
+            pending.consume(end + 1)
+            if first != "" {
+                first = ""
+                if field(entry, "__CURSOR") == place { continue }
+                missed(control.log.wall_ms())?
+            }
+            if is_restart(entry, last) { missed(time(entry))? }
+            last = field(entry, "__CURSOR")
+            let line = line(entry)
+            if line != "" { control.log.add(1i32, line)? }
+            // Second, so a crash in between writes the line twice and does not lose it.
+            keep(folder, last)
+            continue
+        }
+        if first != "" {
+            let now = control.sys.now_ms()
+            let look = [std.os.PollFd { fd: 0i32, events: std.os.POLLIN, revents: 0i16 }]
+            if now < until { control.sys.wait(mut look, (until - now).to_i32())? }
+            if look[0].revents == 0i16 {
+                if control.sys.now_ms() >= until {
+                    first = ""
+                    missed(control.log.wall_ms())?
+                }
+                continue
+            }
+        }
+        let got = control.sys.Sys.read(0i32, mut chunk)?.to_u64()
+        // journalctl never ends by itself.
+        if got == 0 { fail std.os.Errno { code: std.os.EPIPE } }
+        pending.push_bytes(chunk[0..got])
+    }
+}
+
+// Whether the journal says here that it has started, and `last`, the place of the entry before, is in the same boot.
+fn is_restart(entry: std.json.Value, last: str) -> bool {
+    field(entry, "MESSAGE_ID") == JOURNAL_STARTED && field(entry, "_SYSTEMD_UNIT") == "systemd-journald.service" && last.contains(";b=${field(entry, "_BOOT_ID")};")
+}
+
+fn missed(at: u64) needs { std.sys.Clock, control.sys.Sys } fails { std.os.Errno } {
+    control.log.add(1i32, control.log.end(control.log.begin("missed", at)))?
+}
+
+// It writes over the old place, which needs no room on a full disk. When it cannot, the log still gets every entry, and the next start
+// adds some of them again.
+fn keep(folder: str, cursor: str) needs { std.sys.Fs, std.os.Libc } {
+    if cursor == "" { return }
+    let text = cursor.clone()
+    while text.len < PLACE { text.push(" ") }
+    try {
+        let fd = std.os.open("${folder}/cursor", std.os.O_WRONLY | std.os.O_CREAT, 0o600u32)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str(text))?
+    } catch { std.os.Errno { .. } => return, std.sys.IoError { .. } => return }
+}
+
+// The line for one entry of the journal, or "" when it is about something else.
+fn line(entry: std.json.Value) -> str {
+    let id = field(entry, "MESSAGE_ID")
+    let from = field(entry, "_SYSTEMD_UNIT")
+    let at = time(entry)
+    if field(entry, "_PID") == "1" {
+        let .Some((agent, program)) = program(field(entry, "UNIT")) else { return "" }
+        if id != STARTED && id != ENDED && id != FAILED { return "" }
+        let w = control.log.begin(if id == STARTED { "started" } else { "ended" }, at)
+        w.field_str("agent", agent)
+        w.field_str("task", field(entry, "INVOCATION_ID"))
+        w.field_str("program", program)
+        if id != STARTED { w.field_bool("ok", id == ENDED) }
+        // systemd's own word, such as "signal" or "oom-kill".
+        if id == FAILED { w.field_str("why", field(entry, "UNIT_RESULT")) }
+        return control.log.end(move w)
+    }
+    // The journal says how much it left out of what one unit wrote too fast. It counts by the name of the unit, so some of it can be from
+    // an earlier agent with the same name. That is why the line does not say whose it is.
+    if id == LEFT_OUT && from == "systemd-journald.service" {
+        let w = control.log.begin("missed", at)
+        if between(field(entry, "OBJECT_SYSTEMD_UNIT"), "marrow-proxy@", ".service") is .Some(_) { w.field_str("what", "refused") }
+        w.field_u64("count", std.num.parse_u64(field(entry, "N_DROPPED")) ?? 0)
+        return control.log.end(move w)
+    }
+    let .Some(agent) = between(from, "marrow-proxy@", ".service") else { return "" }
+    let said = field(entry, "MESSAGE").split(" ")
+    if said.len() != 3 || said[0] != "refused" { return "" }
+    let w = control.log.begin("refused", at)
+    w.field_str("agent", agent)
+    w.field_str("host", said[1])
+    w.field_str("port", said[2])
+    control.log.end(move w)
+}
+
+fn time(entry: std.json.Value) -> u64 { (std.num.parse_u64(field(entry, "__REALTIME_TIMESTAMP")) ?? 0) / 1000 }
+
+// The agent that this unit belongs to, and whether it is its run, a tab or a bridge.
+fn program(unit: str) -> Option<(str, str)> {
+    for kind in ["run", "tab", "bridge"] {
+        if between(unit, "marrow-agent-${kind}-", ".service") is .Some(rest) { return .Some((rest.split("@")[0].clone(), kind.clone())) }
+    }
+    .None
+}
+
+fn between(text: str, start: str, end: str) -> Option<str> {
+    if text.len > start.len + end.len && text.starts_with(start) && text.ends_with(end) { .Some(text[start.len..text.len - end.len].clone()) } else { .None }
+}
+
+// journalctl gives text that is not UTF-8 as a list of numbers, and a field over 4 KiB as null.
+fn field(entry: std.json.Value, key: str) -> str {
+    match entry.get_view(key) {
+        .Some(.Str { value }) => value.clone()
+        _ => ""
+    }
+}

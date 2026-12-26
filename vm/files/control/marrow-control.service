@@ -2,20 +2,29 @@
 Description=Marrow control service
 Requires=marrow-control.socket
 After=marrow-control.socket
-# If it ever crashes several times, the next connection still starts it again.
+Wants=marrow-journal.service
+# However often it crashes, systemd starts it again.
 StartLimitIntervalSec=0
 
 [Service]
 Type=exec
 User=person
 StandardInput=socket
-StandardOutput=journal
+# The activity log. It has to be open for adding only, and this service could not open it itself (docs/adr/0014).
+StandardOutput=append:/var/lib/marrow/log/activity
 StandardError=journal
 # Room for 8 connections of every account that can be an agent's: 900 accounts, and 4 descriptors for each connection.
 LimitNOFILE=32768
+ExecStartPre=+/usr/local/libexec/marrow-log
 ExecStart=/usr/local/libexec/marrow-control
+# It ends by itself when the log needs a new file.
+Restart=always
+RestartSec=1
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

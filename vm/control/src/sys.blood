@@ -6,6 +6,8 @@ pub extern service Sys {
     fn send_fd(channel: i32, fd: i32) -> i32 fails { std.os.Errno } = "marrow_send_fd"
     fn recv_fd(channel: i32) -> i32 fails { std.os.Errno } = "marrow_recv_fd"
     fn hand_over(fd: i32) -> i32 fails { std.os.Errno } = "marrow_hand_over"
+    // 1 when the process that made this connection still runs.
+    fn peer_lives(fd: i32) -> i32 = "marrow_peer_lives"
     fn poll(mut fds: [std.os.PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
     fn send(fd: i32, buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"

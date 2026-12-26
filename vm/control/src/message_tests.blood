@@ -8,6 +8,7 @@ fn reply(line: str) -> str {
         .Reply { text } => text
         .Whoami { id } => "whoami ${id.encode()}"
         .Ask { id, line } => "${line} ${id.encode()}"
+        .Refused { text, .. } => text
     }
 }
 

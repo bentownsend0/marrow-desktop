@@ -1,0 +1,64 @@
+namespace control.log
+
+test "a request and its result are lines of their own, whatever is in them" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        let path = "${dir.path()}/activity"
+        let fd = std.os.into_raw(move std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_APPEND, 0o600u32)?)
+        let log = Log { fd }
+        started(log, "b1")?
+        let words = "a\n{\"at\":1,\"kind\":\"service\"}\u{2028}\u{0}"
+        assert request(mut log, 990u32, "ann", "t1", Request { what: "files.search", path: words.clone(), more: "\"" }, 5)? == 1
+        result(mut log, 990u32, 1, Result { ok: false, window: 0, why: words.clone() }, 6)?
+        assert request(mut log, 990u32, "ann", "", Request { what: "screen.open", app: "files" }, 7)? == 2
+        result(mut log, 990u32, 2, Result { ok: true, window: 3, why: "" }, 8)?
+        let _ = control.sys.Sys.close(fd)
+        let text = std.sys.Fs.read_text(path)?
+        let said: Vec<std.json.Value> = []
+        for line in text.lines() { if line != "" { said.push(std.json.Value.parse_bytes(std.bytes.of_str(line))?) } }
+        assert said.len() == 5
+        assert said[0].get("boot")?.encode() == "\"b1\""
+        assert said[1].get("path")? is .Str { value } && value == words
+        assert said[2].get("why")? is .Str { value } && value == words
+        assert text.split("\n")[7].ends_with("\"kind\":\"request\",\"n\":2,\"agent\":\"ann\",\"what\":\"screen.open\",\"app\":\"files\"}")
+        assert text.split("\n")[9].ends_with("\"kind\":\"result\",\"n\":2,\"ok\":true,\"window\":3}")
+    }
+}
+
+test "a line that does not fit is an error" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let full = std.os.into_raw(move std.os.open("/dev/full", std.os.O_WRONLY, 0u32)?)
+        assert (try started(Log { fd: full }, "b1")) is .Err(_)
+        let log = Log { fd: full }
+        assert (try request(mut log, 990u32, "ann", "", Request { what: "whoami" }, 1)) is .Err(_)
+        assert (try result(mut log, 990u32, 1, Result { ok: true, window: 0, why: "" }, 1)) is .Err(_)
+        let _ = control.sys.Sys.close(full)
+    }
+}
+
+test "an agent that adds too much waits, and others do not" {
+    let log = Log { fd: -1i32 }
+    charge(mut log, 990u32, BURST, 1000)
+    assert wait_ms(log, 990u32, 1000) == 0
+    charge(mut log, 990u32, 4000, 1000)
+    assert wait_ms(log, 990u32, 1000) == 1001
+    assert wait_ms(log, 990u32, 1999) == 2
+    assert wait_ms(log, 990u32, 2001) == 0
+    assert wait_ms(log, 991u32, 1000) == 0
+    // It is forgotten only when it owes nothing.
+    tidy(mut log, 2001)
+    assert log.debts.len() == 1
+    // The service looks at the clock before it adds the results, and tidies after that.
+    tidy(mut log, 999)
+    assert log.debts.len() == 1
+    tidy(mut log, 1000 + (BURST + 4000) / RATE)
+    assert log.debts.len() == 0
+}
+
+test "a files question in the log" {
+    let asked = files(std.enc.hex_str(std.bytes.of_str("search\u{0}/home/person/a\u{0}b")))
+    assert asked.what == "files.search" && asked.path == "/home/person/a" && asked.more == "b"
+    let short = files("6c")
+    assert short.what == "files.l" && short.path == "" && short.more == ""
+}

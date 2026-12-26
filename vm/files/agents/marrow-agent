@@ -51,6 +51,8 @@ save_addresses() {
   } | install -m 640 -g marrow-proxy /dev/stdin "$addresses.new"
   mv "$addresses.new" "$addresses"
 }
+# Adds a line about the agent to the activity log. The lock is there because marrow-log can be putting its file away.
+record() { { flock 8; printf '\n{"at":%s,"kind":"%s","agent":"%s"}\n' "$(date +%s%3N)" "$1" "$name" >> /var/lib/marrow/log/activity; } 8< /var/lib/marrow/log; }
 # Whether SSH connections that have not signed in yet still hold the account number, or nobody can tell.
 unfinished() { pgrep -U 0 -f "^sshd-session: $account( |\$)" >/dev/null || [ $? != 1 ]; }
 unit() { install -m 644 /dev/stdin "/etc/systemd/system/$1"; }
@@ -79,6 +81,14 @@ remove() {
   systemctl daemon-reload
   [ ! -d "/var/lib/agents/$name" ] || rmdir "/var/lib/agents/$name"
   wait $counted
+  # It also has a file of each reader's group open until it lets go of the connection. A question that it has not looked at yet would
+  # otherwise count as the next agent's, which can have the same name and number.
+  local control; control=$(systemctl show -P MainPID marrow-control.service)
+  for _ in $(seq 100); do [[ $(ls -l "/proc/$control/fd" 2>/dev/null) == *"/agents-$name.slice/"* ]] || break; sleep .1; done
+  [[ $(ls -l "/proc/$control/fd" 2>/dev/null) != *"/agents-$name.slice/"* ]] || fail "the control service still holds a connection of $name. Run this again"
+  # After its last program and its proxy have ended, so that the time says which of two agents with this name an entry is about. And
+  # before the account goes, so that this can be run again when the line cannot be written.
+  record removed
   if id "$account" >/dev/null 2>&1; then userdel "$account"; fi
   # Connections that have not signed in yet. They still hold the old account number, which the next agent can get. SSH calls
   # later ones "unknown", so nobody can keep this busy.
@@ -136,6 +146,7 @@ WantedBy=sockets.target"
     unit "marrow-files-$name.socket" <<< "# Its settings are in marrow-files-.socket.d.
 [Install]
 WantedBy=sockets.target"
+    record added   # before the agent can do anything
     systemctl daemon-reload; systemctl start "var-lib-agents-$name.mount"; systemctl enable -q --now "marrow-reader-$name.socket" "marrow-files-$name.socket" "marrow-door@$name.socket"
     chmod 700 "/var/lib/agents/$name"; install -d -m 700 -o "$account" -g agents "/var/lib/agents/$name/"{home,tmp}
     if [ -n "$key" ]; then

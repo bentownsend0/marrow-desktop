@@ -13,6 +13,8 @@ priv const HIGH: f32 = 34.0
 priv const STRIP: i32 = 50
 /// The shadow ends here.
 priv const DEEP: f32 = 84.0
+/// What a line that does nothing gives. The numbers of an app's menus are smaller.
+priv const NO_PICK: u64 = 0x1_0000_0000
 
 @derive(Eq)
 pub enum Msg {
@@ -39,7 +41,11 @@ pub struct State {
     picked: Option<Pick> = .None
     clock: str = ""
     online: bool = false
-    /// When the clock and the network were last looked at.
+    agents: Vec<Agent> = []
+    /// What the activity log said when it had this size.
+    asked: Vec<Asked> = []
+    log: u64 = 0
+    /// When the clock, the network and the agents were last looked at.
     looked: u64 = 0
 }
 
@@ -51,8 +57,15 @@ pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
     if s.over && !s.begun && s.menu is .Some(o) && o.place is .Some(p) {
         s.menu = .Some(marrow_ui.Open { place: .Some(marrow_ui.Place { w: scene.draft.vw, h: scene.draft.vh, ..p }), keys: false, ..o })
     }
-    let lines = marrow_ui.lines(s.app.titles, s.menu)
+    let lines = marrow_ui.lines(titles(s), s.menu)
     marrow_ui.settle(mut s.menu, lines, scene)
+}
+
+/// The menus of the app, and the one with the agents if there are any.
+priv fn titles(s: State) -> Vec<marrow_ui.Title> {
+    let all = s.app.titles.clone()
+    if agents_title(s.agents) is .Some(t) { all.push(t) }
+    all
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
@@ -62,12 +75,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         // The bar below this one has the shadow already.
         marrow_ui.glass(mut v, l, "bar", size, HIGH * 0.5, s.behind, !s.over, 16.0, marrow_ui.PAD) { mut v =>
             marrow_ui.icon(mut v, "logo", .Marrow, marrow_ui.solid(l.ink))
-            v.row("app", ui.Box { w: .Hug, h: .Hug, gap: marrow_ui.GAP, align: .Center }) { mut v =>
+            v.row("app", ui.Box { w: .Fill, h: .Hug, gap: marrow_ui.GAP, align: .Center }) { mut v =>
                 if s.app.name != "" { marrow_ui.strong(mut v, l, "name", s.app.name) }
-                marrow_ui.menu_bar(mut v, l, "menus", s.app.titles, if s.over { s.menu } else { .None }, { menu, back => .Menu { menu, back } })
+                marrow_ui.menu_bar(mut v, l, "menus", titles(s), if s.over { s.menu } else { .None }, { menu, back => .Menu { menu, back } }, s.agents.len() > 0)
             }
-            // Tickets 014 and 026 put the agent indicator and Stop here, before the network.
-            v.space()
+            // Ticket 026 puts Stop here, between the agents and the network.
             marrow_ui.network(mut v, l, "network", s.online)
             marrow_ui.label(mut v, l, "clock", s.clock)
         }
@@ -85,7 +97,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
                 .At { open } => s.menu = open
                 .Pick { row } => {
                     s.menu = .None
-                    s.picked = .Some(Pick { peer: s.app.peer, serial: s.app.serial, id: row })
+                    if row != NO_PICK { s.picked = .Some(Pick { peer: s.app.peer, serial: s.app.serial, id: row }) }
                 }
             }
         }
@@ -133,7 +145,7 @@ priv fn look_round(mut s: State, mut d: Door) -> bool needs { std.sys.Fs, std.sy
     if s.menu is .Some(_) { d.asked = 0 }
     if d.asked != 0 && now - d.asked >= SETTLE && (d.front || d.shown == 0) {
         d.asked = 0
-        if s.app.titles.len() > 0 {
+        if titles(s).len() > 0 {
             s.menu = .Some(marrow_ui.first_menu(titles_id()))
             fresh = true
         }
@@ -144,6 +156,7 @@ priv fn look_round(mut s: State, mut d: Door) -> bool needs { std.sys.Fs, std.sy
         if clock != s.clock || online != s.online { fresh = true }
         s.clock = clock
         s.online = online
+        if agents_now(mut s, PLACE, LOG) { fresh = true }
     }
     fresh
 }

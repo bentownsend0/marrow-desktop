@@ -89,6 +89,11 @@ fn check(line: [u8]) needs { std.test.Asserts } fails { std.json.Bad, NotFound }
             assert !(heard is .Wrong) && !(heard is .Part)
             reply_fits(shown(asked, line, .Text, std.bytes.of_str("Button \"\\u{202e}\"\n\"id\":2")), good)?
         }
+        .Refused { line, text } => {
+            assert good is .Some(_)
+            assert control.service.request(std.bytes.of_str("${line}\n")) is .Refused { .. }
+            reply_fits(text, good)?
+        }
     }
 }
 

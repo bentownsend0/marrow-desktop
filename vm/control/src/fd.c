@@ -2,6 +2,7 @@
 // call for this, and Blood cannot write the pointers that msghdr needs.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -66,4 +67,15 @@ int marrow_recv_fd(int channel) {
     }
     errno = EPROTO;
     return -1;
+}
+
+// Whether the process that made this connection still runs. The kernel remembers the process itself, and not only its number.
+int marrow_peer_lives(int fd) {
+    int peer;
+    socklen_t size = sizeof peer;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &peer, &size)) return 0;
+    struct pollfd look = {.fd = peer, .events = POLLIN};
+    int ended = poll(&look, 1, 0);
+    close(peer);
+    return ended == 0;
 }

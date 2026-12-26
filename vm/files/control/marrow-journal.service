@@ -1,0 +1,24 @@
+[Unit]
+Description=Brings the system journal's part into the activity log
+# It ends with the control service, because the log can get a new file then.
+BindsTo=marrow-control.service
+After=marrow-control.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+# Keeps the place in the journal.
+StateDirectory=marrow-journal
+StandardOutput=append:/var/lib/marrow/log/activity
+StandardError=journal
+ExecStart=/usr/local/libexec/marrow-journal
+Restart=always
+RestartSec=1
+CapabilityBoundingSet=
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+RestrictAddressFamilies=none
+SystemCallArchitectures=native

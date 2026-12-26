@@ -1,0 +1,15 @@
+#!/bin/bash
+# Follows the entries of the system journal that belong in the activity log. The control service's program picks out those about
+# agents and adds them (docs/adr/0014).
+set -euo pipefail
+# From where it was, if the journal still has exactly that place. journalctl would also take one that is damaged and lies in the future,
+# and then wait for it. Otherwise it is this boot from its start, and the log says that something can be missing. The entry can still go
+# after this look, so the program gets it again as the first one and says the same when it does not come.
+cursor= from=(-b) place=(); [ ! -e "$STATE_DIRECTORY/cursor" ] || read -r cursor < "$STATE_DIRECTORY/cursor" || true
+found=$(journalctl -q --cursor="$cursor" -n +1 -o json --output-fields=_PID | sed -n 's/.*"__CURSOR":"\([^"]*\)".*/\1/p') || true
+if [ -n "$cursor" ] && [ "$found" = "$cursor" ]; then from=(--cursor="$cursor") place=("$cursor"); fi
+# What systemd says about the start and the end of units, what Squid says, how much the journal left out, and when it started.
+exec /usr/local/libexec/marrow-control journal "$STATE_DIRECTORY" "${place[@]}" < <(exec journalctl -f -n all -o json "${from[@]}" \
+  --output-fields=_PID,_SYSTEMD_UNIT,UNIT,INVOCATION_ID,MESSAGE_ID,MESSAGE,UNIT_RESULT,OBJECT_SYSTEMD_UNIT,N_DROPPED \
+  _PID=1 MESSAGE_ID={39f53479d3a045ac8e11786248231fbf,7ad2d189f7e94e70a38c781354912448,d9b373ed55a64feb8242e02dbe79a49c} \
+  + SYSLOG_IDENTIFIER=squid + MESSAGE_ID={a596d6fe7bfa4994828e72309e95d61e,f77379a8490b408bbe5f6940505a777b})
