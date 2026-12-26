@@ -651,6 +651,31 @@ test "programs hear when their tab comes and goes" {
         assert d.s.at == 1 && sent(d.s, 0) == "\u{1b}[O" && sent(d.s, 1) == ""
         give(mut d, .Here)
         assert sent(d.s, 1) == "\u{1b}[I"
+        // While another window has it no program has it either, and the cursor is hollow.
+        for i in 0..2u64 { d.s.tabs[i].out.clear() }
+        in_front(mut d.s, false)
+        assert sent(d.s, 1) == "\u{1b}[O" && !d.s.tabs[1].pane.focused && d.s.tabs[1].pane.dirty
+        ctrl(mut d, .PageUp)
+        assert d.s.at == 0 && sent(d.s, 0) == "" && !d.s.tabs[0].pane.focused
+        in_front(mut d.s, true)
+        assert sent(d.s, 0) == "\u{1b}[I" && sent(d.s, 1) == "\u{1b}[O" && d.s.tabs[0].pane.focused
+        end_all(move runs)
+    }
+}
+
+test "every tab follows the look of the desktop, and a program that asked hears of it" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.ProcSys, Handles, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, pty.PtySys, ui.WindowHost } {
+        let runs = Vec.new_linear<Run>()
+        let d = desk(mut runs)
+        both(mut d, "t")
+        prints(mut d.s, "\u{1b}[?2031hstays")
+        for (dark, says) in [(true, "\u{1b}[?997;1n"), (false, "\u{1b}[?997;2n")] {
+            d.s.tabs[1].out.clear()
+            wear(mut d.s, dark)
+            for t in d.s.tabs { assert (t.pane.theme_kind() is .Dark) == dark && t.pane.theme.bg == ground(look(d.s)) }
+            assert sent(d.s, 1) == says
+        }
+        assert shows(d.s, "stays") && look(d.s) == marrow_ui.LIGHT
         end_all(move runs)
     }
 }

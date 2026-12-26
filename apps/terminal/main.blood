@@ -1,5 +1,5 @@
 /// Terminal runs the person's shell, one in each tab. Blood's `ui.terminal` reads what programs print and
-/// draws it. `terminal [dark]` starts it.
+/// draws it. `terminal [light | dark]` starts it.
 ///
 /// What a program prints is hostile: it changes what the tab shows and answers the program itself, and nothing
 /// else. Only the person's own keys, pointer and menus reach the clipboard.
@@ -112,8 +112,10 @@ pub struct State {
     /// Parts of a line that the wheel has turned.
     wheel: f32 = 0.0
     held: Option<Held> = .None
-    /// The text of the current tab has the keyboard.
+    /// The text of the current tab has the keyboard, when the window has it.
     typing: bool = false
+    /// The window has the keyboard.
+    front: bool = true
     /// The current tab has closed by itself.
     ended: bool = false
     /// What tabs that have closed showed. `tend` gives back the room that their images take.
@@ -146,11 +148,8 @@ priv fn strip() -> ui.Id { ui.key("window").child("body").child("main").child("h
 pub fn open(mut s: State) {
     if s.tabs.len() >= MOST_TABS { return }
     s.last_id += 1
-    let l = look(s)
-    let kind = if s.dark { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light }
-    let pane = ui.terminal.PaneState.new(24, 80, kind)
-    let back = ui.terminal.Srgb { r: (l.term >> 16u32).to_u8(), g: ((l.term >> 8u32) & 255u32).to_u8(), b: (l.term & 255u32).to_u8() }
-    pane.set_custom_theme(ui.terminal.Theme { bg: back, cursor_text: back, ..ui.terminal.Theme.for_kind(kind) }, kind)
+    let pane = ui.terminal.PaneState.new(24, 80, .Light)
+    dye(look(s), mut pane)
     // The window paints the ground, with round corners.
     pane.bg_alpha = 0.0
     // Programs choose colours without knowing the ground.
@@ -161,6 +160,29 @@ pub fn open(mut s: State) {
     s.tabs.insert(at, Tab { id: s.last_id, pane: move pane }) ?? return
     dress(s.metrics, s.faces, s.text, mut s.tabs[at].pane)
     s.at = at
+}
+
+/// Gives every tab this look. A program that asked for it hears of the change.
+pub fn wear(mut s: State, dark: bool) {
+    s.dark = dark
+    let l = look(s)
+    for t in mut s.tabs {
+        dye(l, mut t.pane)
+        // Blood keeps the report until the program prints, so this prints nothing.
+        let acts: Vec<ui.terminal.PaneAction> = []
+        t.pane.feed([], s.now, mut acts)
+        program(mut t, acts)
+    }
+}
+
+priv fn ground(l: marrow_ui.Look) -> ui.terminal.Srgb {
+    ui.terminal.Srgb { r: (l.term >> 16u32).to_u8(), g: ((l.term >> 8u32) & 255u32).to_u8(), b: (l.term & 255u32).to_u8() }
+}
+
+priv fn dye(l: marrow_ui.Look, mut pane: ui.terminal.PaneState) {
+    let kind = if l.dark { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light }
+    let back = ground(l)
+    pane.set_custom_theme(ui.terminal.Theme { bg: back, cursor_text: back, ..ui.terminal.Theme.for_kind(kind) }, kind)
 }
 
 /// Gives the pane the current size of text.
@@ -234,7 +256,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
         release(mut s, vt.KeyMods.none())
         s.wheel = 0.0
         // The keyboard stays in the same place of the window, so nothing else tells the two programs.
-        if s.typing {
+        if s.typing && s.front {
             if place_of(s, was) is .Some(i) { person_at(mut s, i, .Focus(false)) }
             person(mut s, .Focus(true))
         }
@@ -455,8 +477,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys, Handles, std.os.Libc, pty.PtySys, ui.WindowHost, ui.WaylandHost } {
         // A program that ends while its tab still writes to it must not end the window.
         std.sys.Process.ignore_sigpipe()
-        let s = State {}
-        for a in std.os.args() { if a == "dark" { s.dark = true } }
+        let args = std.os.args()
+        let c = marrow_ui.choice(if args.len() > 0 { args[0] } else { "" })
+        let s = State { dark: c.look.dark }
         let .Some(opener) = marrow_ui.meet() else { return 2u8 }
         // In a shell Ctrl+Q goes on after Ctrl+S, so here it is a key and does not quit.
         let sh = ui.Window.open(W, H, "Terminal", look(s).theme(), .Standard { ctrl_q: true })
@@ -468,10 +491,16 @@ pub fn main() -> u8 {
         let l = look(s)
         // Private to agents, because a shell can show anything.
         let shows = marrow_ui.Shows { title: "Terminal", paths: .None }
-        let code = marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { s => "${if s.tabs.len() > 0 { s.tabs[s.at].id } else { 0 }}" }, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s =>
+        let code = marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { s => "${if s.tabs.len() > 0 { s.tabs[s.at].id } else { 0 }}" }, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s, front =>
+            in_front(mut s, front)
             if first {
                 first = false
                 return .Some(.Here)
+            }
+            // Not for a new wallpaper alone: it would take away the colours that programs have set.
+            if c.renew() && c.look.dark != s.dark {
+                wear(mut s, c.look.dark)
+                return .Some(.Drawn)
             }
             tend(mut sh, mut s, mut runs)
         }

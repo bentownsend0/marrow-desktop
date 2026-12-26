@@ -1,0 +1,115 @@
+/// The part of Settings that needs the system: it reads pictures, and saves what the person chose.
+namespace settings
+
+/// So many entries of the Pictures folder are looked at. It happens once a second while the page is open.
+priv const MOST: u64 = 2000
+/// The largest file that can be a wallpaper, as in Files.
+priv const PICTURE: u64 = 16777216
+/// The longer side of the copy that every app reads, in pixels.
+priv const SHARP: u32 = 2560u32
+
+/// Does what the person asked for, and looks at what has changed outside.
+/// shortcut: the window stands still while a large picture is read, for some hundred milliseconds. A thread would end that.
+pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
+    let news = false
+    if std.mem.replace(mut s.wish, .None) is .Some(w) {
+        s.problem = obey(s, w)
+        news = true
+    }
+    // The choice also changes in another window of Settings.
+    if s.choice.renew() || !s.begun {
+        sh.release_image(s.view)
+        s.view = marrow_ui.hang(mut sh, small(s.choice.picture))
+        news = true
+    }
+    let now = std.sys.Clock.now()
+    if !s.begun || s.page == 1 && now >= s.next_look || news {
+        s.next_look = now + 1000000000
+        let all = pictures(mut s)
+        if all != s.pictures {
+            // The person stays at the picture where they are.
+            let at = std.num.min(s.spot.at, s.pictures.len() - 1)
+            let was = if s.begun { s.pictures[at].clone() } else { s.choice.from.clone() }
+            s.spot.at = 0
+            for i in 0..all.len() { if all[i] == was { s.spot.at = i } }
+            s.spot.find = true
+            s.pictures = move all
+            news = true
+        }
+    }
+    // The keyboard starts in the list of pages.
+    if !s.begun {
+        s.begun = true
+        return .Some(.Page { at: s.page, lead: true })
+    }
+    if news { .Some(.Came) } else { .None }
+}
+
+/// The wallpapers to choose from. The current one is always among them, also when its file has gone: the apps have a copy.
+priv fn pictures(mut s: State) -> Vec<Vec<u8>> needs { std.os.Libc } {
+    let out: Vec<Vec<u8>> = []
+    out.push([])
+    let there = s.choice.from.len() == 0
+    let rest: Vec<Vec<u8>> = []
+    // Without a Pictures folder there is only what Marrow brings and the current one.
+    s.more = false
+    if (try found(s.folder)) is .Ok(all) {
+        s.more = all.1
+        for path in all.0 {
+            if path == s.choice.from { there = true }
+            rest.push(path.clone())
+        }
+    }
+    if !there { out.push(s.choice.from.clone()) }
+    for p in rest { out.push(p.clone()) }
+    out
+}
+
+/// The paths of the pictures directly in this folder, and whether it has more files than are looked at.
+priv fn found(folder: [u8]) -> (Vec<Vec<u8>>, bool) needs { std.os.Libc } fails { std.os.Errno } {
+    let f = folders.open(folders.follow(folder)?.path)?
+    defer f.close()
+    let out: Vec<Vec<u8>> = []
+    let all = f.list(MOST)?
+    for e in all.entries {
+        if !e.hidden() && e.kind == .File && marrow_ui.is_picture(e.text()) { out.push(folders.join(folder, e.name)) }
+    }
+    (out, all.more)
+}
+
+/// Saves what the person asked for. The answer says what went wrong, or is "".
+priv fn obey(s: State, w: Wish) -> str needs { std.os.Libc, std.sys.Fs } {
+    let from: Vec<u8> = if w.from is .Some(f) { f.clone() } else { [] }
+    // Short enough for the whole sentence to stand in two lines of the smallest window.
+    let name = marrow_ui.words(called(from), 30)
+    let picture: Option<image.Image> = .None
+    if from.len() > 0 {
+        try {
+            let dir = folders.open(folders.follow(folders.parent(from))?.path)?
+            defer dir.close()
+            let c = dir.read(folders.leaf(from), PICTURE)?
+            if c.size > PICTURE { return "“${name}” is too large for a wallpaper." }
+            picture = .Some(marrow_ui.at_most(image.decode(c.bytes, image.Caps.default())?, SHARP)?)
+        } catch {
+            std.os.Errno { code } => return if code == std.os.ENOENT { "“${name}” is no longer there." } else { "“${name}” cannot be opened." }
+            image.Error.PixelLimit { .. } => return "“${name}” is too large for a wallpaper."
+            image.Error.Malformed | image.Error.Unsupported => return "“${name}” cannot be shown."
+        }
+    }
+    try {
+        s.choice.save(w.dark, if w.from is .Some(_) { .Some(marrow_ui.Wall { from, picture }) } else { .None })?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "Your choice could not be saved."
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => "Your choice could not be saved."
+    }
+}
+
+/// The wallpaper as the page shows it, sharp on a screen with two pixels to a point.
+priv fn small(path: str) -> Option<image.Image> needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(wall) = marrow_ui.picture(path) else { return .None }
+    let part = marrow_ui.under(wall, VIEW, ui.Rect { x: 0.0, y: 0.0, w: VIEW.w, h: VIEW.h })
+    try { .Some(marrow_ui.at_most(move part, 2u32 * VIEW.w.to_u32())?) } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+    }
+}

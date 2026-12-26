@@ -1,0 +1,182 @@
+/// Settings changes how the desktop looks: light or dark, and the wallpaper. Every open app follows at once.
+namespace settings
+
+pub const W: f32 = 640.0
+pub const H: f32 = 440.0
+priv const SIDE: f32 = 128.0
+priv const HEADER: f32 = 44.0
+/// The current wallpaper on its page: a screen of 1280 by 800, made small.
+priv const VIEW: ui.Size = ui.Size { w: 208.0, h: 130.0 }
+/// One line of the sentence at the bottom of a page.
+priv const FOOT: f32 = 18.0
+
+@derive(Eq)
+pub enum Msg {
+    /// With `lead` the keyboard goes to the list of pages. The part that had it can go with the old page.
+    Page { at: u64, lead: bool = false }
+    /// Which one of "Light" and "Dark".
+    Look { at: u64 }
+    Pictures { does: marrow_ui.Many }
+    /// `tend` has done something.
+    Came
+}
+
+/// What the person has just picked, the look or the wallpaper. `tend` does it.
+@derive(Eq)
+pub struct Wish { dark: Option<bool> = .None, from: Option<Vec<u8>> = .None }
+
+pub struct State {
+    choice: marrow_ui.Choice
+    page: u64 = 0
+    /// The folder with the person's pictures.
+    folder: Vec<u8>
+    /// The wallpapers to choose from, by path. The first is the one that comes with Marrow, and has none.
+    pictures: Vec<Vec<u8>>
+    /// The folder has more files than Settings looks at.
+    more: bool = false
+    spot: marrow_ui.Spot = marrow_ui.Spot {}
+    /// The current wallpaper, or a part of it.
+    view: ui.ImageId = ui.ImageId.none()
+    wish: Option<Wish> = .None
+    /// Why the last wish did not come true, or "".
+    problem: str = ""
+    begun: bool = false
+    next_look: u64 = 0
+    /// The size of the window.
+    size: ui.Size = ui.Size { w: 640.0, h: 440.0 }
+}
+
+pub fn look(s: State) -> marrow_ui.Look { s.choice.look }
+
+/// The name of a wallpaper.
+priv fn called(path: [u8]) -> str { if path.len() == 0 { "Marrow" } else { std.text.from_utf8_lossy(folders.leaf(path)) } }
+
+/// The place of the current wallpaper in the list. It is always there.
+priv fn chosen(s: State) -> u64 {
+    for i in 0..s.pictures.len() { if s.pictures[i] == s.choice.from { return i } }
+    0
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Look, ui.Cmds<Msg>) {
+    match msg {
+        .Page { at, lead } => {
+            if at != s.page {
+                s.page = at
+                s.problem = ""
+                s.next_look = 0
+                s.spot = marrow_ui.Spot { at: chosen(s), find: true }
+            }
+            if lead { cmds.focus(ui.key("window").child("body").child("side").child("pages").child("action")) }
+        }
+        // It comes again while the pointer is held down.
+        .Look { at } => if (wish(s).dark ?? s.choice.look.dark) != (at == 1) { s.wish = .Some(Wish { dark: .Some(at == 1), ..wish(s) }) }
+        .Pictures { does } => match does {
+            // Also when only the view moves.
+            .To { spot } => {
+                let new = spot.at != s.spot.at
+                s.spot = spot
+                if new { pick(mut s, spot.at) }
+            }
+            .Open { at } => pick(mut s, at)
+        }
+        .Came => ()
+    }
+    (look(s), move cmds)
+}
+
+/// What the person has asked for so far.
+priv fn wish(s: State) -> Wish { if s.wish is .Some(w) { w.clone() } else { Wish {} } }
+
+priv fn pick(mut s: State, at: u64) {
+    if at < s.pictures.len() { s.wish = .Some(Wish { from: .Some(s.pictures[at].clone()), ..wish(s) }) }
+}
+
+pub fn menus(s: State) -> ui.Menu<Msg> {
+    let m = ui.Menu.new<Msg>()
+    m.menu("View") { mut m =>
+        m.item("Appearance", .Page { at: 0, lead: true })
+        m.key(ui.cmd("1"))
+        m.checked(s.page == 0)
+        m.item("Wallpaper", .Page { at: 1, lead: true })
+        m.key(ui.cmd("2"))
+        m.checked(s.page == 1)
+    }
+    m
+}
+
+pub fn settle(mut s: State, scene: ui.Scene<Msg>) { s.size = scene.draft.vp() }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = look(s)
+    // Asking for the size makes a new one draw again.
+    let _ = v.width() + v.height()
+    marrow_ui.window(mut v, l) { mut v =>
+        let side = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.side)) })
+        v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, pad: ui.Insets.all(marrow_ui.GAP), style: side }) { mut v =>
+            marrow_ui.list(mut v, l, "pages", "Pages", [marrow_ui.Row { label: "Appearance" }, marrow_ui.Row { label: "Wallpaper" }], s.page, { at => .Page { at } })
+        }
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line()) }) })
+        v.col("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: marrow_ui.PAD, right: 0.0, top: 0.0, bottom: marrow_ui.GAP } }) { mut v =>
+            v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, align: .Center }) { mut v =>
+                marrow_ui.heading(mut v, l, "name", if s.page == 1 { "Wallpaper" } else { "Appearance" })
+            }
+            if s.page == 1 { wallpaper(mut v, s, l) } else { appearance(mut v, s, l) }
+            v.space()
+            if foot(s) != "" { marrow_ui.label(mut v, l, "problem", foot(s)) }
+        }
+    }
+}
+
+/// The sentence at the bottom of a page, or "".
+priv fn foot(s: State) -> str {
+    if s.problem != "" { s.problem.clone() } else if s.page == 1 && s.more { "Your Pictures folder has too many files to show all of them here." } else { "" }
+}
+
+priv fn appearance(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    v.row("look", ui.Box { w: .Fill, h: .Hug, gap: marrow_ui.PAD, align: .Center }) { mut v =>
+        marrow_ui.label(mut v, l, "name", "Look")
+        v.col("choice", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v =>
+            marrow_ui.tabs(mut v, l, "tabs", "Look", [marrow_ui.Tab { label: "Light" }, marrow_ui.Tab { label: "Dark" }], if l.dark { 1 } else { 0 }, 0.0, { at => .Look { at } })
+        }
+    }
+}
+
+priv fn wallpaper(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
+    let now = chosen(s)
+    v.row("now", ui.Box { w: .Fill, h: .Fixed { pt: VIEW.h }, gap: marrow_ui.PAD, align: .Center }) { mut v =>
+        // Blood keeps a picture itself out of the tree that screen readers get.
+        v.stack("picture", ui.Box { w: .Fixed { pt: VIEW.w }, h: .Fixed { pt: VIEW.h }, style: v.style(ui.Style { bg: .Some(marrow_ui.solid(l.side)), radius: marrow_ui.RADIUS_FIELD, clip_children: true }) }) { mut v =>
+            if s.view != ui.ImageId.none() { v.image("image", VIEW, s.view) }
+        }
+        v.describe(0u8, "The current wallpaper, ${marrow_ui.words(called(s.choice.from), 255)}")
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            marrow_ui.title(mut v, l, "name", called(s.choice.from), std.f32.max(s.size.w - SIDE - VIEW.w - 3.0 * marrow_ui.PAD - 1.0, 40.0))
+            marrow_ui.small(mut v, l, "about", if now == 0 { "Comes in light and dark" } else { "From your Pictures folder" })
+        }
+    }
+    v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: marrow_ui.PAD } })
+    v.decorative()
+    let room = ui.Size { w: std.f32.max(s.size.w - SIDE - 1.0 - marrow_ui.PAD, 40.0), h: std.f32.max(s.size.h - 1.0 - HEADER - VIEW.h - marrow_ui.PAD - marrow_ui.GAP - if foot(s) == "" { FOOT } else { 2.0 * FOOT }, 40.0) }
+    marrow_ui.many(mut v, l, "pictures", "Wallpapers", .List, s.pictures.len(), room, s.spot
+        { i => marrow_ui.Row { label: called(s.pictures[i]), end: if i == now { "In use" } else { "" } } }
+        { does => .Pictures { does } })
+}
+
+/// Settings as it opens, for the person whose home folder is `home`.
+pub fn open(home: str) -> State needs { std.sys.Env, std.sys.Fs } {
+    State { choice: marrow_ui.choice(""), folder: std.bytes.of_str("${home}/Pictures"), pictures: [[]] }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+        let s = open(std.sys.home_dir() ?? "")
+        let .Some(opener) = marrow_ui.meet() else { return 2u8 }
+        let l = look(s)
+        let sh = ui.Window.open(W, H, "Settings", l.theme(), .Standard {})
+        defer sh.close()
+        sh.set_min_size(480.0, 300.0)
+        // Private to agents, because it shows the names of the person's pictures.
+        let shows = marrow_ui.Shows { title: "Settings", paths: .None }
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { _ => "" }, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s, _ => tend(mut sh, mut s) }
+    }
+}

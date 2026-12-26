@@ -1,0 +1,95 @@
+/// The person's choice of a look and a wallpaper, on real files.
+namespace marrow_ui
+
+priv const PLAIN: str = "/usr/local/share/marrow/wallpaper-light.jpg"
+
+priv fn grey(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for _ in 0..w * h * 4 { pixels.push(200u8) }
+    image.Image { w, h, pixels }
+}
+
+test "every app sees a new choice, and one that starts later has it too" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "${dir.path()}/new/config")
+        let (a, b, fixed) = (choice(""), choice(""), choice("light"))
+        assert a.look == LIGHT && a.picture == PLAIN && a.from.len() == 0 && !a.renew()
+
+        a.save(.Some(true), .None)?
+        assert a.renew() && !a.renew() && b.renew() && a.look == DARK && b.look == DARK && b.picture == "/usr/local/share/marrow/wallpaper-dark.jpg"
+        assert !fixed.renew() && fixed.look == LIGHT && choice("light").look == LIGHT && choice("dark").look == DARK && choice("").look == DARK
+
+        // A name in Linux can hold a line break, and need not be text.
+        let name = b"/home/a\nb\xff.png"
+        a.save(.None, .Some(Wall { from: name.to_vec(), picture: .Some(grey(4u32, 2u32)) }))?
+        assert b.renew() && b.look == DARK && b.from == name && b.picture == "${dir.path()}/new/config/marrow/wallpaper-1.jpg"
+        assert std.sys.Fs.read(b.picture)?.view_of().starts_with([0xff, 0xd8])
+        // The picture stays when only the look changes.
+        b.save(.Some(false), .None)?
+        assert a.renew() && b.renew() && a.look == LIGHT && b.look == LIGHT && a.from == name && a.picture == b.picture
+        // `b` does not look before it saves, and keeps what it does not change. The copy in use is not written over, because the disk
+        // can be full before the choice itself is written.
+        let old = std.sys.Fs.read(a.picture)?
+        a.save(.Some(true), .None)?
+        b.save(.None, .Some(Wall { from: b"/b.png".to_vec(), picture: .Some(grey(8u32, 8u32)) }))?
+        assert std.sys.Fs.read(a.picture)? == old
+        assert a.renew() && a.look == DARK && a.from == b"/b.png" && a.picture.ends_with("/wallpaper-2.jpg") && std.sys.Fs.read(a.picture)? != old
+        a.save(.None, .Some(Wall { from: name.to_vec(), picture: .Some(grey(4u32, 2u32)) }))?
+        assert a.renew() && a.look == DARK && a.picture.ends_with("/wallpaper-1.jpg")
+        a.save(.None, .Some(Wall {}))?
+        assert a.renew() && a.look == DARK && a.from.len() == 0 && a.picture == "/usr/local/share/marrow/wallpaper-dark.jpg"
+    }
+}
+
+test "a choice that cannot be read is the light look with its own wallpaper" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer { dir.close_quiet() }
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", dir.path())
+        let c = choice("")
+        c.save(.Some(true), .Some(Wall { from: b"/a.png".to_vec() }))?
+        // Without the copy there is nothing to show of it.
+        assert c.renew() && c.look == DARK && c.from.len() == 0 && c.picture == "/usr/local/share/marrow/wallpaper-dark.jpg"
+        let file = "${dir.path()}/marrow/look"
+        for bad in ["", "darker", "\n\n\n", "light\n1\n", "light\n3\n/a", "light\n/a", "x".repeat(9000)] {
+            std.sys.Fs.write_atomic(file, std.bytes.of_str(bad))?
+            assert c.renew() && c.look == LIGHT && c.picture == PLAIN && c.from.len() == 0
+        }
+        std.sys.Fs.write_atomic(file, b"dark")?
+        assert c.renew() && c.look == DARK
+        std.sys.Fs.remove(file)?
+        assert c.renew() && c.look == LIGHT && !c.renew()
+
+        // The person can keep the file elsewhere, and a change there counts too.
+        let there = "${dir.path()}/there"
+        std.sys.Fs.write_atomic(there, b"dark")?
+        std.sys.Fs.symlink(there, file)?
+        assert c.renew() && c.look == DARK && !c.renew()
+        std.sys.Fs.write_atomic(there, b"light\n1\n/a.png")?
+        std.sys.Fs.symlink("/none", "${dir.path()}/marrow/wallpaper-1.jpg")?
+        assert c.renew() && c.look == LIGHT && c.picture == PLAIN && c.from.len() == 0
+    }
+}
+
+test "the folder that the environment names counts only as a whole path" {
+    provide { std.sys.Env.Test } {
+        assert settings_folder() is .None
+        std.sys.Env.Test.set("HOME", "/home/person")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "here")
+        assert settings_folder() == .Some("/home/person/.config")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/there")
+        assert settings_folder() == .Some("/there")
+    }
+}
+
+test "a large picture is made smaller in the same shape, and pictures are known by their names" {
+    let small = at_most(grey(40u32, 10u32), 20u32)?
+    assert small.w == 20u32 && small.h == 5u32 && small.pixels.len() == 400
+    let thin = at_most(grey(40u32, 1u32), 20u32)?
+    assert thin.w == 20u32 && thin.h == 1u32
+    let same = at_most(grey(20u32, 8u32), 20u32)?
+    assert same.w == 20u32 && same.h == 8u32
+    assert is_picture("a/Holiday.JPEG") && is_picture("x.png") && !is_picture("png") && !is_picture("notes.txt")
+}

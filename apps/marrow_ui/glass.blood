@@ -43,6 +43,22 @@ pub fn picture(path: str) -> Option<image.Image> needs { std.sys.Fs, std.sys.Std
     .None
 }
 
+/// Whether a file with this name or path is a picture that Marrow can show.
+pub fn is_picture(name: str) -> bool {
+    let low = std.text.lower(name)
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".qoi", ".ppm"] { if low.ends_with(end) { return true } }
+    false
+}
+
+/// `img`, made smaller when its longer side has more than `most` pixels.
+pub fn at_most(move img: image.Image, most: u32) -> image.Image fails { image.Error } {
+    let long = std.num.max(img.w, img.h)
+    if long <= most { return img }
+    let w = std.num.max(img.w.to_u64() * most.to_u64() / long.to_u64(), 1).to_u32()
+    let h = std.num.max(img.h.to_u64() * most.to_u64() / long.to_u64(), 1).to_u32()
+    image.resample(img, w, h, .Box)?
+}
+
 /// The part of the wallpaper in the JPEG file `path` that lies under `panel`, blurred and richer in
 /// colour, when the wallpaper covers a screen of size `screen`. It fails
 /// as `wallpaper` does. Call it again when the wallpaper or the screen changes, never while drawing.

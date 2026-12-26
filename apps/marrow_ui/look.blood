@@ -79,7 +79,7 @@ pub const DARK: Look = Look {
     focus: 0x9db8ff
     term: 0x15161a
     glass: 0x1a1b22
-    glass_a: 0.62
+    glass_a: 0.66
     lane: 0x181920
     lane_a: 0.8
     edge_a: 0.13

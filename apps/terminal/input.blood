@@ -31,7 +31,8 @@ priv fn input(mut s: State, e: ui.InputEvent) {
         .Composing { text, caret } => person(mut s, .Preedit { text: text.clone(), cursor: caret })
         .Focus | .Blur => {
             s.typing = e.kind is .Focus
-            person(mut s, .Focus(s.typing))
+            let on = s.typing
+            if s.front { person(mut s, .Focus(on)) }
         }
         .Move => {
             if s.held is .Some(h) { s.held = .Some(Held { id: h.id, button: h.button, x: e.x, y: e.y }) }
@@ -95,6 +96,13 @@ priv fn release(mut s: State, mods: vt.KeyMods) {
     let i = place_of(s, h.id) ?? return
     let (col, row) = s.metrics.hit_cell(h.x, h.y, s.tabs[i].pane.term.size())
     person_at(mut s, i, .PointerUp { button: button_of(h.button), col, row, x_pt: h.x, y_pt: h.y, mods })
+}
+
+/// Says whether the window has the keyboard.
+pub fn in_front(mut s: State, on: bool) {
+    if s.front == on || s.tabs.len() == 0 { return }
+    s.front = on
+    if s.typing { person(mut s, .Focus(on)) }
 }
 
 /// Asks for the clipboard, for this tab or for the Find in it.

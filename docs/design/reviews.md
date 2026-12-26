@@ -5,6 +5,49 @@ Subject: [mockups/index.html](mockups/index.html), light and dark
 
 The first reviews cover drawings of the desktop, not the desktop itself. Each interface ticket gets its own on the running system.
 
+## Settings
+
+Date: 2026-12-25  
+Subject: `apps/settings` on the running desktop at 1280x800, light and dark, next to Files and Terminal, with five wallpapers and real keys
+
+### Design critique
+
+Two pages, and each choice shows on the whole desktop at once. That is the preview, so nothing has to be confirmed. The eye goes to the current wallpaper, then to its name, then to the list.
+
+| Finding | Severity | Result |
+| --- | --- | --- |
+| The keyboard was nowhere when the window opened, and again after Ctrl+1 or Ctrl+2 | Critical | Fixed, with a test. It goes to the list of pages |
+| Every window kept its focus ring while another had the keyboard, and Terminal its solid cursor. With three windows there were three rings | Moderate | Fixed for all apps. Only the window with the keyboard shows one, and the cursor of Terminal is hollow in the others |
+| The list of wallpapers has names without small pictures | Minor | Kept. Moving through the list puts each picture on the desktop |
+| An open menu, and the Dock while the keyboard is in it, keep the old look | Minor | Kept. They are right the next time they open |
+| A large photo holds the window still for some hundred milliseconds | Minor | Kept, and noted in the code |
+| In the smallest window, a long sentence about a picture that cannot be used was cut off at the bottom | Moderate | Fixed, with a test |
+
+What works well: title bars, menu bar, Dock and open windows change together, a long name keeps its ending, and a picture that cannot be used says why and leaves the old one in place.
+
+### Accessibility review
+
+Standard: WCAG 2.1 AA. **Found:** 3, all fixed: the keyboard lost its place when the page changed (2.4.3), the rings in other windows hid where the keyboard was (2.4.7), and over a white wallpaper the words in the dark menu bar were at 4.2:1 (1.4.3). The dark glass is now a little less clear, 66% instead of 62%.
+
+| Check | Light | Dark | Needed |
+| --- | --- | --- | --- |
+| Text on the window | 16.8:1 | 14.1:1 | 4.5:1 |
+| Second level of text on the window | 6.8:1 | 7.7:1 | 4.5:1 |
+| "In use" on the current row, the lowest text pair | 5.5:1 | 5.5:1 | 4.5:1 |
+| Words in the menu bar and the Dock, over a black and a white wallpaper | 6.4:1 or better | 4.8:1 or better | 4.5:1 |
+| Focus ring on the window, the sidebar and the current row | 5.2:1 or better | 5.9:1 or better | 3:1 |
+
+| Check | Result |
+| --- | --- |
+| Tab through everything | Pages, then Light and Dark or the wallpapers, each with a name and a visible ring |
+| In a list | The arrows move and choose. A wallpaper that cannot be shown is skipped by the next arrow |
+| What each part says about itself | "Wallpapers, button, Hills by day.jpg, In use, 2 of 5". The picture has a name too |
+| The current choice | Marked with a bar as well as a colour, and with "In use" in the list of wallpapers |
+| Hidden characters in a name | Taken out, as in Files |
+| Smallest window, 480x300 | The list of wallpapers scrolls. Everything else fits |
+
+Contrast was worked out from the colours in the code. Blood does not connect to screen readers on Linux yet ([ticket 037](../tickets/037-connect-screen-readers.md)). **Not tested:** larger text sizes and simulated colour blindness.
+
 ## Terminal
 
 Date: 2026-12-24  
@@ -21,7 +64,7 @@ The text fills the window and the controls take one line above it. The current t
 | After a click on a tab, typing went to the row of tabs and not to the shell | Critical | Fixed, with a test |
 | The question ran all lines of the paste together, so nobody could see what would run | Moderate | Fixed. It shows the first four lines as the program will get them, with all spaces, keys by name, such as `[Tab]`, hidden characters by number, and how many more lines there are |
 | With 12 tabs, each showed only dots | Moderate | Fixed. Narrow tabs show their number |
-| In dark, the title bar stays light, as for every app | Moderate | Left to ticket [009](../tickets/009-build-settings.md) |
+| In dark, the title bar stays light, as for every app | Moderate | Fixed with [Settings](#settings) |
 | Chinese, Japanese and Korean characters show as boxes | Moderate | Left to ticket [035](../tickets/035-make-marrow-easy-to-install.md), because the machine has no such font |
 | Tabs whose program gives no title are all called "Terminal" | Minor | Kept. The order tells them apart |
 
@@ -63,7 +106,7 @@ The window is quiet: names in the strongest ink, sizes and the count in the seco
 | The start of a long text looked like the whole file | Moderate | Fixed. The header says "the start of 1.2 MB" |
 | The first letter of each line in a text stood under the focus ring | Moderate | Fixed. Texts have a margin |
 | Texts broke in the middle of a word | Moderate | Fixed. A line breaks after a space, unless one word is longer than the line |
-| In dark, the title bar stays light. The compositor draws it, so this is so for every app | Moderate | Left to ticket [009](../tickets/009-build-settings.md), which sets the look of the whole desktop |
+| In dark, the title bar stays light. The compositor draws it, so this is so for every app | Moderate | Fixed with [Settings](#settings) |
 | Icons give no hint of what kind of file it is | Minor | Kept. The name says so, and nothing opens these files yet |
 | A large picture holds the window still for some hundred milliseconds | Minor | Kept, and noted in the code |
 

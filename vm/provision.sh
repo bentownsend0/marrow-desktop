@@ -143,7 +143,7 @@ if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$labwc" ]; then
   echo "$labwc" > /usr/local/lib/labwc.snapshot
 fi
 install -m 755 files/marrow-run files/on-desktop /usr/local/bin/
-install -D -m 755 files/marrow-desktop /usr/local/libexec/marrow-desktop
+install -D -m 755 -t /usr/local/libexec files/marrow-desktop files/marrow-title-bars
 install -D -m 644 -t /etc/marrow/labwc files/labwc/*
 install -m 644 files/session/* /etc/systemd/user/
 on-desktop systemctl --user daemon-reload 2>/dev/null || true   # the person may not be there yet

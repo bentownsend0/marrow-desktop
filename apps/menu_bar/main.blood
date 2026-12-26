@@ -1,4 +1,4 @@
-/// The floating menu bar at the top of the screen. `menu_bar dark` is dark, and `menu_bar open` opens
+/// The floating menu bar at the top of the screen. `menu_bar dark` is always dark, and `menu_bar open` opens
 /// the menus of the bar that runs, for the key in vm/files/labwc/rc.xml.
 ///
 /// The bar must not take the keyboard from the app in front, and an open menu needs it. A panel cannot
@@ -31,7 +31,7 @@ pub struct State {
     /// Its menu has the focus.
     begun: bool = false
     behind: ui.ImageId = ui.ImageId.none()
-    /// The width of the screen, and the one that `behind` was made for.
+    /// The width of the screen, and the one that `behind` was made for, or 0 when that must be made again.
     wide: f32 = 0.0
     made: f32 = 0.0
     app: App = App {}
@@ -149,38 +149,41 @@ priv fn look_round(mut s: State, mut d: Door) -> bool needs { std.sys.Fs, std.sy
 }
 
 /// One of the two panels, until it is the turn of the other. `false` when it has gone.
-priv fn panel(mut sh: ui.Window, mut s: State, mut d: Door, h: f32) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost } {
+priv fn panel(mut sh: ui.Window, mut s: State, mut d: Door, mut c: marrow_ui.Choice, h: f32) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost } {
     let (wide, look) = (s.wide, s.look)
     marrow_ui.run_with(mut sh, wide, h, mut s, look, menus, settle, draw, on) { mut _sh, mut s, mut _scene, _, _, _ =>
+        // An open menu keeps the look it has. The bar changes when that has shut.
+        if !s.over && c.renew() { s.made = 0.0 }
         let fresh = look_round(mut s, mut d)
         (0u32, next(mut s, fresh))
     }
 }
 
-priv fn show(mut d: Door, l: marrow_ui.Look) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost, ui.WaylandHost } {
+priv fn show(mut d: Door, move c: marrow_ui.Choice) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, ui.WindowHost, ui.WaylandHost } {
     let strip = ui.WaylandOptions { top: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: STRIP, only_zone: true, keyboard: .None }
-    let bar = ui.Window.open_layer(1280.0, DEEP, "Menu bar", l.theme(), .FloatingPanel {}, strip)
+    let bar = ui.Window.open_layer(1280.0, DEEP, "Menu bar", c.look.theme(), .FloatingPanel {}, strip)
     defer bar.close()
     let whole = ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(0), right: .Some(0), bottom: .Some(0), left: .Some(0), exclusive_zone: -1, keyboard: .Exclusive }
-    let s = State { look: l }
+    let s = State { look: c.look }
     loop {
+        s.look = c.look
         let all = marrow_ui.screen(bar, s.wide)
         s.wide = all.w
         s.made = all.w
         let at = ui.Rect { x: LEFT, y: TOP, w: all.w - 2.0 * LEFT, h: HIGH }
-        let under = marrow_ui.blurred("/usr/local/share/marrow/wallpaper-${if l.dark { "dark" } else { "light" }}.jpg", all, at)
+        let under = marrow_ui.blurred(c.picture, all, at)
         let old = s.behind
         s.behind = marrow_ui.hang(mut bar, under)
         bar.release_image(old)
         while s.wide == s.made {
-            if !panel(mut bar, mut s, mut d, DEEP) { return 1u8 }
+            if !panel(mut bar, mut s, mut d, mut c, DEEP) { return 1u8 }
             if s.menu is .Some(_) {
-                let over = ui.Window.open_layer(all.w, all.h, "Menus", l.theme(), .FloatingPanel {}, whole)
+                let over = ui.Window.open_layer(all.w, all.h, "Menus", s.look.theme(), .FloatingPanel {}, whole)
                 let own = s.behind
                 s.behind = marrow_ui.hang(mut over, under)
                 s.over = true
                 s.begun = false
-                let _ = panel(mut over, mut s, mut d, all.h)
+                let _ = panel(mut over, mut s, mut d, mut c, all.h)
                 over.close()
                 s.over = false
                 s.menu = .None
@@ -208,7 +211,7 @@ priv fn ask() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
         let args = std.os.args()
-        let mode = if args.len() > 0 { args[0] } else { "light" }
+        let mode = if args.len() > 0 { args[0] } else { "" }
         if mode == "open" {
             // The bar can be busy for a moment.
             for _ in 0..5u64 {
@@ -225,7 +228,7 @@ pub fn main() -> u8 {
         try {
             let d = open_door(path, std.sys.Fs.read_link("/proc/self/exe")?)?
             defer { d.shut() }
-            show(mut d, if mode == "dark" { marrow_ui.DARK } else { marrow_ui.LIGHT })
+            show(mut d, marrow_ui.choice(mode))
         } catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Stdio.eprintln(if kind is .Exists { "a menu bar runs already" } else { "cannot listen at ${path}" })

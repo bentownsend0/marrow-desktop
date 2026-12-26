@@ -1,5 +1,5 @@
 /// Files shows a folder as a list or as icons, previews texts and pictures, and changes what is in folders. It never runs a file.
-/// `files [dark] [bin | PATH]` starts it, with the Bin or that folder open.
+/// `files [light | dark] [bin | PATH]` starts it, with the Bin or that folder open.
 namespace files
 
 pub const W: f32 = 760.0
@@ -578,9 +578,12 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let s = State { places: places(std.bytes.of_str(std.sys.home_dir() ?? "/"), std.bytes.of_str(std.sys.Env.var("XDG_DATA_HOME") ?? "")) }
         let to = s.places[0].path.clone()
+        let mode = ""
         for a in args {
-            if a == "dark" { s.dark = true } else if a == "bin" { to = bin(s) } else { to = std.bytes.of_str(a) }
+            if a == "dark" || a == "light" { mode = a.clone() } else if a == "bin" { to = bin(s) } else { to = std.bytes.of_str(a) }
         }
+        let c = marrow_ui.choice(mode)
+        s.dark = c.look.dark
         s.wish = .Go { to: Was { path: to }, keep: false, focus: true }
         let .Some(opener) = marrow_ui.meet() else { return 2u8 }
         let sh = ui.Window.open(W, H, "Files", look(s).theme(), .Standard {})
@@ -591,9 +594,13 @@ pub fn main() -> u8 {
         let l = look(s)
         // Private to agents until Files can say every path on show (docs/tickets/020-add-grants-and-file-actions.md).
         let shows = marrow_ui.Shows { title: "Files", paths: .None }
-        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, about, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s =>
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, about, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s, _ =>
             let first = std.mem.replace(mut came, .None)
             if move first is .Some(m) { return .Some(m) }
+            if c.renew() {
+                s.dark = c.look.dark
+                return .Some(.Came { focus: false })
+            }
             tend(mut sh, mut s)
         }
     }

@@ -1,0 +1,16 @@
+#!/bin/bash
+# Gives the title bars the look that the person chose in Settings. The compositor draws them, and a link says with which colours.
+# The wallpaper program runs this when it starts and after each change. Without a choice they are light, as the apps are. A theme
+# of the person's own stays.
+set -euo pipefail
+look=${XDG_CONFIG_HOME:-$HOME/.config}/marrow/look
+link=${XDG_DATA_HOME:-$HOME/.local/share}/themes/Marrow dark=/usr/local/share/themes/Marrow-dark
+if [ "$(head -c 5 -- "$look" 2>/dev/null)" = dark ]; then
+  if [ -e "$link" ] || [ -L "$link" ]; then exit 0; fi
+  mkdir -p "${link%/*}"; ln -s "$dark" "$link"
+else
+  [ "$(readlink -- "$link")" = "$dark" ] || exit 0
+  rm -- "$link"
+fi
+# The compositor reads its files again when it gets this signal. An old number can belong to another program by now.
+if [ "$(cat "/proc/${LABWC_PID:-none}/comm" 2>/dev/null)" = labwc ]; then kill -HUP "$LABWC_PID"; fi

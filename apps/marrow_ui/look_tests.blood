@@ -1,5 +1,5 @@
 /// WCAG 2.1 AA for the look: 4.5:1 for words, 3:1 for the outlines of controls and the focus ring.
-/// Words on glass depend on the wallpaper, so apps/gallery/pictures.sh measures them on the screen.
+/// Words on glass depend on the wallpaper. Black and white are the hardest ones, and apps/gallery/pictures.sh measures the real one.
 namespace marrow_ui
 
 /// `ink` at `alpha` over `bg`, mixed as the screen mixes it.
@@ -33,6 +33,8 @@ test "words stand out from what is behind them" {
             ("ink on sel", l.ink, l.sel)
             ("ink on agent_tint", l.ink, l.agent_tint)
             ("ink on term", l.ink, l.term)
+            ("ink on glass over black", l.ink, over(l.glass, l.glass_a, 0x000000))
+            ("ink on glass over white", l.ink, over(l.glass, l.glass_a, 0xffffff))
             ("ink on sel, under the pointer", l.ink, over(l.ink, 0.06, l.sel))
             ("ink on sel, pressed", l.ink, over(l.ink, 0.12, l.sel))
             ("ink2 on win", l.ink2, l.win)

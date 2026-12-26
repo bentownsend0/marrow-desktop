@@ -348,6 +348,6 @@ pub fn main() -> u8 {
             if args.len() > 3 { let _ = sh.post_event(ui.engine.EV_DOWN, 0u32, at.0, at.1) }
         }
         let l = look(s)
-        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { _ => "" }, shows, settle, draw, on, { _, _ => .None })
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, { _ => "" }, shows, settle, draw, on, { _, _, _ => .None })
     }
 }

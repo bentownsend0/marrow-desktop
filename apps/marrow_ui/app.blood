@@ -14,7 +14,7 @@ namespace marrow_ui
 /// for one must not count for the other.
 ///
 /// `tend` runs about 60 times a second, for work that needs the system, such as reading a folder. `on` can only note a wish for it.
-/// The message that it gives goes to `on`.
+/// The message that it gives goes to `on`. It is told whether the window has the keyboard.
 ///
 /// `shows` gives the title and names every file and folder that `draw` puts in the window. When an agent opened it, that decides
 /// what the agent may see (docs/adr/0011), so a path that is left out is a path that leaks.
@@ -31,7 +31,7 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
     settle: |mut S, ui.Scene<Msg>| -> () from { settle },
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> (Look, ui.Cmds<Msg>) from { on },
-    tend: |mut ui.Window, mut S| -> Option<Msg>,
+    tend: |mut ui.Window, mut S, bool| -> Option<Msg>,
 ) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
     if !sh.is_open() { return 2u8 }
     let link = Link {}
@@ -49,7 +49,7 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
             if !answer(mut caller, sh, mut scene, shows(s)) { scene.quit = true }
             let line = share(mut link, menu, turn, front, about(s))
             // `tend` can change what the line works on, so the line that was picked goes first.
-            (line, if line == 0u32 { tend(mut sh, mut s) } else { .None })
+            (line, if line == 0u32 { tend(mut sh, mut s, front) } else { .None })
         }
     )
     0u8
@@ -88,6 +88,8 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
     wear(mut sh, mut scene, look)
     let events = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let front = false
+    // Whether the pointer was in use when the window lost the keyboard, so that there was no focus ring.
+    let ringless = false
     let menu = menus(state)
     let turn: u64 = 1
     let built: u64 = 1
@@ -130,8 +132,18 @@ pub fn run_with<S: std.Storable, Msg: std.Clone + std.Storable>(
         }
         for i in 0..n {
             let ev = events.get(i)
-            if ev.kind == ui.engine.EV_FOCUS { front = true }
-            if ev.kind == ui.engine.EV_BLUR { front = false }
+            // Only the window with the keyboard shows a focus ring.
+            if ev.kind == ui.engine.EV_FOCUS && !front {
+                front = true
+                if !ringless { scene.eph.pointer_focus = false }
+                scene.invalidate()
+            }
+            if ev.kind == ui.engine.EV_BLUR && front {
+                front = false
+                ringless = scene.eph.pointer_focus
+                scene.eph.pointer_focus = true
+                scene.invalidate()
+            }
             let (route, pump) = ui.engine.RouteDriver.begin_step(mut sh, ev, mut scene)
             loop {
                 match move pump {

@@ -14,7 +14,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [006: Build the Dock and wallpaper](completed/006-build-the-dock-and-wallpaper.md) | finished |
 | [007: Build the Files browser](completed/007-build-the-files-browser.md) | finished |
 | [008: Build Terminal](completed/008-build-terminal.md) | finished |
-| [009: Build Settings](009-build-settings.md) | 024 |
+| [009: Build Settings](completed/009-build-settings.md) | finished |
 | [010: Start the control service](completed/010-start-the-control-service.md) | finished |
 | [011: Add actions for the built-in apps](011-add-actions-for-the-built-in-apps.md) | 008, 022, 025 |
 | [012: Isolate agent accounts](completed/012-isolate-agent-accounts.md) | finished |

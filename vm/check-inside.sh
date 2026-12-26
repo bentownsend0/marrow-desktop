@@ -72,6 +72,23 @@ ok "the person can take a picture of the desktop, and a second account cannot"
 ok "the compositor has no right of the administrator"
 on-desktop grim - >/dev/null; left=$(sudo find / /home /run /run/user/* /tmp /dev/shm -xdev -newer "$tmp/before" -type f \( -name '*.png' -o -name '*grim*' \) -not -path '/proc/*' 2>/dev/null)
 [ -z "$left" ] || fail "a picture was left behind: $left"; ok "taking one leaves no file in the machine"
+# The title bars follow the look that the person chose. "labwc" is a stand-in here, which ends at the signal that the real one reads its files at.
+home=$tmp/home; look=$home/.config/marrow/look; link=$home/.local/share/themes/Marrow; dark=/usr/local/share/themes/Marrow-dark
+mkdir -p "${look%/*}"; cp /usr/bin/sleep "$tmp/labwc"; [ -d "$dark" ]
+bars() { # LOOK SIGNALLED PROGRAM
+  [ -z "$1" ] || printf %s "$1" > "$look"
+  "$3" 60 & local pid=$! got=no; until [ "$(cat /proc/$pid/comm)" = "${3##*/}" ]; do sleep .01; done
+  env -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$home" LABWC_PID=$pid /usr/local/libexec/marrow-title-bars
+  sleep .1; kill -0 $pid 2>/dev/null || got=yes; kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
+  [ $got = "$2" ] || fail "title bars, look '$1': the signal came: $got"
+}
+bars "" no "$tmp/labwc"; [ ! -L "$link" ]
+bars $'dark\n1\n/a.png' yes "$tmp/labwc"; [ "$(readlink "$link")" = "$dark" ]; bars dark no "$tmp/labwc"
+bars light yes "$tmp/labwc"; [ ! -L "$link" ]; bars light no "$tmp/labwc"; bars darker no "$tmp/labwc"; [ ! -L "$link" ]
+bars dark no /usr/bin/sleep; [ -L "$link" ]; rm "$look"; bars "" yes "$tmp/labwc"; [ ! -L "$link" ]
+ln -s /none "$link"; for l in dark light; do bars $l no "$tmp/labwc"; [ "$(readlink "$link")" = /none ]; done
+rm "$link"; mkdir "$link"; for l in dark light; do bars $l no "$tmp/labwc"; [ -d "$link" ]; done
+ok "the title bars follow the person's choice, and a theme of their own stays"
 sockets=$(ss -lxH); [[ $sockets == *wayland-0* ]]; x11=$(grep -i x11 <<< "$sockets" || true); [ -z "$x11" ] || fail "X11 is on: $x11"; ok "X11 is off"
 sudo -u "$second" test -d /home/person; sudo -u "$second" test -d ~dev
 for look in "ls /home/person" "sudo -u $second ls /home/person" "sudo -u $second ls $HOME"; do

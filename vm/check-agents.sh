@@ -165,7 +165,8 @@ sudo pkill -u root -f "^sleep 987\\.$$\$" || fail "nothing stays behind outside 
 # Outside the sandbox an agent account gets nothing from the system either. An agent has no way to get there, so this is a second layer.
 sudo -u person busctl --system list >/dev/null
 refused "the system message bus, to an agent account outside the sandbox" "not connected" sudo -u agent-$in busctl --system list
-sudo systemd-run -q --collect --unit=$outside --uid=agent-$in --slice=system.slice sleep 982
+# "exec" waits until the program has the agent's account. Before that it is still the administrator's.
+sudo systemd-run -q --collect -p Type=exec --unit=$outside --uid=agent-$in --slice=system.slice sleep 982
 linger=(sudo pkcheck -a org.freedesktop.login1.set-self-linger --process)
 "${linger[@]}" "$(pgrep -u person -o labwc)"
 refused "background services of its own, by the system's rule" "^Not authorized" "${linger[@]}" "$(systemctl show -P MainPID $outside)"
@@ -266,8 +267,9 @@ slow=(); for i in $(seq 8); do sign_in_slowly "$i"; slow+=($!); done
 [ "$(ssh "${key[@]}" 127.0.0.1 </dev/null 2>/dev/null)" = hello ] || fail "sign-ins without a key keep an agent out"; ok "sign-ins without a key do not count"
 kill "${slow[@]}"; until_true sign_ins 0
 bridge 'sleep 980'
-for _ in $(seq 8); do ssh "${key[@]}" 127.0.0.1 </dev/null >/dev/null 2>&1 & done
-connected() { [ "$(pgrep -c -u agent-$ssh -f '^sleep 980$')" = 8 ]; }; until_true connected
+# One after the other, because one that is just starting counts twice for a moment.
+connected() { [ "$(pgrep -c -u agent-$ssh -f '^sleep 980$')" = "$1" ]; }
+for i in $(seq 8); do ssh "${key[@]}" 127.0.0.1 </dev/null >/dev/null 2>&1 & until_true connected "$i"; done
 refused_at_sign_in "a ninth connection of one agent"
 bridges() { systemctl show -P "$1" "marrow-agent-bridge-$ssh.socket"; }; before=$(bridges NRefused)
 timeout -k 5 5 sudo -u "agent-$ssh" socat -u "UNIX-CONNECT:/run/marrow-agents/$ssh.sock" - >/dev/null 2>&1 || true

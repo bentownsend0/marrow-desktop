@@ -1,6 +1,6 @@
 #!/bin/bash
 # Writes labwc's window frames in light and dark. The colours are the ones in apps/marrow_ui/look.blood.
-# "Marrow" is the light one. For dark, link ~/.local/share/themes/Marrow to Marrow-dark and run labwc --reconfigure.
+# "Marrow" is the light one. For dark, files/marrow-title-bars links ~/.local/share/themes/Marrow to Marrow-dark.
 # usage: window-theme FOLDER
 set -euo pipefail
 theme() { # NAME INK SECOND_INK WINDOW CURRENT_ROW OUTLINE_ALPHA LINE_ALPHA SHADOW

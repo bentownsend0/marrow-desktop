@@ -1,0 +1,107 @@
+/// What the person chose in Settings: light or dark, and the wallpaper. Every app reads it from one file, and follows it
+/// when it changes.
+namespace marrow_ui
+
+pub struct Choice {
+    look: Look
+    /// The JPEG file of the wallpaper.
+    picture: str
+    /// The file that the person picked, of which `picture` is a copy, or nothing for the wallpaper that comes with Marrow.
+    from: Vec<u8> = []
+    /// The folder of the choice, or "" when nothing changes this one.
+    priv folder: str = ""
+    /// The file with the choice, as it was when it was last read.
+    priv seen: Option<std.sys.Stat> = .None
+}
+
+/// The person's choice. With "light" or "dark", the first argument of a program, it is that look with its own wallpaper and
+/// never changes.
+pub fn choice(mode: str) -> Choice needs { std.sys.Env, std.sys.Fs } {
+    if mode == "dark" { return plain(DARK) }
+    let c = plain(LIGHT)
+    if mode != "light" && settings_folder() is .Some(dir) {
+        c.folder = "${dir}/marrow"
+        let _ = c.renew()
+    }
+    c
+}
+
+priv fn plain(l: Look) -> Choice { Choice { look: l, picture: "/usr/local/share/marrow/wallpaper-${if l.dark { "dark" } else { "light" }}.jpg" } }
+
+/// The person's folder for settings.
+priv fn settings_folder() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") { return .Some(dir.clone()) }
+    if std.sys.home_dir() is .Some(home) && home.starts_with("/") { .Some("${home}/.config") } else { .None }
+}
+
+/// The file at the end of any links, so that the person can keep it somewhere else.
+priv fn found(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) { .Some(st) } else { .None }
+}
+
+/// Reads the choice again if it has changed, and says whether it has. Fast enough for every turn of a window.
+pub fn Choice.renew(mut c: Choice) -> bool needs { std.sys.Fs } {
+    if c.folder == "" { return false }
+    // Before the reading, so that a change meanwhile is seen the next time.
+    let now = found("${c.folder}/look")
+    if now == c.seen { return false }
+    c = saved(c.folder)
+    c.seen = now
+    true
+}
+
+/// The file `look` has "light" or "dark", and for a wallpaper of the person's own two more lines: which copy it is, and the
+/// path of the picture. That path is the rest of the file, because it can have a line break.
+priv fn saved(folder: str) -> Choice needs { std.sys.Fs } {
+    let text: Vec<u8> = if (try std.sys.Fs.read_regular_bounded("${folder}/look", 8192)) is .Ok(b) { b.view_of().to_vec() } else { [] }
+    let end = text.len()
+    for i in 0..text.len() {
+        if text[i] == '\n' {
+            end = i
+            break
+        }
+    }
+    let c = plain(if text[0..end] == b"dark" { DARK } else { LIGHT })
+    c.folder = folder.clone()
+    if end + 3 < text.len() && (text[end + 1] == '1' || text[end + 1] == '2') && text[end + 2] == '\n' {
+        let copy = "${folder}/wallpaper-${text[end + 1] - '0'}.jpg"
+        if found(copy) is .Some(_) {
+            c.picture = copy
+            c.from = text[end + 3..].to_vec()
+        }
+    }
+    c
+}
+
+/// A wallpaper that the person picked: its file, and the picture in it. Without them it is the one that comes with Marrow.
+pub struct Wall { from: Vec<u8> = [], picture: Option<image.Image> = .None }
+
+/// Makes this the choice of every app. What is `.None` stays as it is now, also when another window has just changed it.
+/// `renew` then sees the choice here too.
+pub fn Choice.save(c: Choice, dark: Option<bool>, wall: Option<Wall>) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    if c.folder == "" { fail std.sys.IoError { kind: .NotFound, path: "" } }
+    let picture: Option<Vec<u8>> = .None
+    if wall is .Some(w) && w.picture is .Some(p) { picture = .Some(image.jpeg_encode(p, 90)?) }
+    std.sys.Fs.make_dir_all(c.folder)?
+    let lock = std.sys.Fs.open("${c.folder}/look.lock", .ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let now = saved(c.folder)
+    let text = std.bytes.of_str(if dark ?? now.look.dark { "dark\n" } else { "light\n" })
+    let first = "${c.folder}/wallpaper-1.jpg"
+    let copy: u64 = if now.picture == first { 1 } else { 2 }
+    let from = now.from.clone()
+    if wall is .Some(w) {
+        from = w.from.clone()
+        // The copy in use stays until `look` names the other one, so a full disk cannot take the wallpaper away.
+        if picture is .Some(p) {
+            copy = 3 - copy
+            std.sys.Fs.write_atomic("${c.folder}/wallpaper-${copy}.jpg", p)?
+        }
+    }
+    if from.len() > 0 {
+        text.push_str("${copy}\n")
+        for b in from { text.push(b) }
+    }
+    std.sys.Fs.write_atomic("${c.folder}/look", text)?
+}

@@ -1,3 +1,3 @@
 wlr-randr --output HEADLESS-1 --custom-mode 1280x800 2>/dev/null
-systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+systemctl --user import-environment LABWC_PID WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 systemctl --user restart marrow-session.target

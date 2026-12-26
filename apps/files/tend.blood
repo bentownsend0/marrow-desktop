@@ -229,7 +229,7 @@ priv fn shut(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
 
 priv fn preview(mut sh: ui.Window, p: folders.Place) -> Preview needs { std.os.Libc, ui.WindowHost } {
     if p.kind != .File { return Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: "This is not a file. It can be a device, or something that two programs talk through." } } }
-    let picture = is_picture(p.path)
+    let picture = marrow_ui.is_picture(std.text.from_utf8_lossy(p.path))
     try {
         let f = folders.open(folders.parent(p.path))?
         defer f.close()
@@ -241,23 +241,11 @@ priv fn preview(mut sh: ui.Window, p: folders.Place) -> Preview needs { std.os.L
     } catch { std.os.Errno { code } => Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: why(code, "file") } } }
 }
 
-priv fn is_picture(path: [u8]) -> bool {
-    let name = std.text.lower(std.text.from_utf8_lossy(path))
-    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".qoi", ".ppm"] { if name.ends_with(end) { return true } }
-    false
-}
-
 /// shortcut: the window stands still while a large picture is read, for some hundred milliseconds. A thread would end that.
 priv fn look_at(mut sh: ui.Window, c: folders.Contents) -> Inside needs { ui.WindowHost } {
     if c.size > PICTURE { return .Nothing { why: "This picture is too large to show." } }
     try {
-        let img = image.decode(c.bytes, image.Caps.default())?
-        let long = std.num.max(img.w, img.h)
-        if long > SHARP {
-            let w = std.num.max(img.w.to_u64() * SHARP.to_u64() / long.to_u64(), 1).to_u32()
-            let h = std.num.max(img.h.to_u64() * SHARP.to_u64() / long.to_u64(), 1).to_u32()
-            img = image.resample(img, w, h, .Box)?
-        }
+        let img = marrow_ui.at_most(image.decode(c.bytes, image.Caps.default())?, SHARP)?
         .Picture { id: sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64()), size: ui.Size { w: img.w.to_f32(), h: img.h.to_f32() } }
     } catch {
         image.Error.PixelLimit { .. } => .Nothing { why: "This picture is too large to show." }
