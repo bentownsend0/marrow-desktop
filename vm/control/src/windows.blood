@@ -5,7 +5,7 @@ namespace control.windows
 
 // The apps that the person can let an agent open. The agent lane, the approval prompt, the activity view and old versions
 // of a folder must never be here.
-pub const APPS: [str; 1] = ["gallery"]
+pub const APPS: [str; 2] = ["files", "gallery"]
 const EACH: u64 = 4u64
 const ALL: u64 = 12u64
 const START_MS: u64 = 10_000u64

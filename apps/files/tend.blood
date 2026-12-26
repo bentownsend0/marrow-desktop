@@ -43,19 +43,40 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
             let now = std.sys.Clock.now()
             if now < s.next_look { return .None }
             s.next_look = now + 1000000000
-            if s.preview is .Some(p) {
-                let lost = why(std.os.ENOENT, "file")
-                if p.inside is .Nothing { why: now } && now == lost || !gone(p.path) { return .None }
-                let path = p.path.clone()
-                shut(mut sh, mut s)
-                s.preview = .Some(Preview { path, size: 0, inside: .Nothing { why: lost } })
+            let grants = grants_in(s.grants_at)
+            // They are in the sidebar, and another way can lead to what is on show now, or none.
+            let anew = grants != s.grants
+            s.grants = grants
+            if s.path.len() == 0 && granted(s).len() > 0 {
+                arrive(mut s, Was { path: [] }, false)
                 return .Some(.Came { focus: true })
             }
-            if changed(s.path) == s.changed { return .None }
-            let was = here(s)
-            read(mut s)
-            fill(mut s, was)
-            .Some(.Came { focus: false })
+            let focus = false
+            let (from, at) = changed(s)
+            if anew || from != s.from || at != s.changed {
+                anew = true
+                let was = here(s)
+                let old = s.from.clone()
+                read(mut s)
+                fill(mut s, was)
+                // The strip has a name from the folder that was here before.
+                if s.from != old && !(s.strip is .Nothing) {
+                    s.strip = .Nothing
+                    focus = true
+                }
+            }
+            if s.preview is .Some(p) && !same(s, p) {
+                let path = p.path.clone()
+                let spot = p.spot
+                let empty = p.inside is .Nothing { .. }
+                shut(mut sh, mut s)
+                let now = preview(mut sh, s, path)
+                now.spot = spot
+                if (now.inside is .Nothing { .. }) != empty { focus = true }
+                s.preview = .Some(move now)
+                anew = true
+            }
+            if anew { .Some(.Came { focus }) } else { .None }
         }
         .Go { to, keep, focus } => {
             shut(mut sh, mut s)
@@ -70,15 +91,12 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
         .Open { entry: e } => {
             s.strip = .Nothing
             let path = folders.join(s.path, e.name)
-            let found = try folders.follow(path)
-            let p = match found {
-                .Ok(p) => p.clone()
-                .Err(std.os.Errno { code }) => {
-                    s.preview = .Some(Preview { path, size: 0, inside: .Nothing { why: if e.kind == .Link { "This link leads nowhere." } else { why(code, "file") } } })
-                    return .Some(.Came { focus: true })
-                }
+            let kind = e.kind
+            if (try folders.follow(path)) is .Ok(p) {
+                path = p.path.clone()
+                kind = p.kind
             }
-            if p.kind == .Folder { arrive(mut s, Was { path: p.path.clone() }, true) } else { s.preview = .Some(preview(mut sh, p)) }
+            if kind == .Folder { arrive(mut s, Was { path }, true) } else { s.preview = .Some(preview(mut sh, s, path)) }
             .Some(.Came { focus: true })
         }
         change => {
@@ -137,10 +155,12 @@ priv fn alter(mut s: State, change: Wish) needs { std.os.Libc, folders.Rename, s
 /// Reads the folder again after a change, with `new` as the current entry, or the one after `old` if that is empty.
 priv fn changed_to(mut s: State, old: [u8], new: [u8]) needs { std.os.Libc, std.sys.Clock, folders.Identity } {
     s.strip = .Nothing
-    if s.carry.len() > 0 && old.len() > 0 && s.carry == folders.join(s.path, old) { s.carry = if new.len() > 0 { folders.join(s.path, new) } else { [] } }
+    let carried = s.carry.len() > 0 && old.len() > 0 && s.carry == folders.join(s.path, old)
+    if carried { s.carry = if new.len() > 0 { folders.join(s.path, new) } else { [] } }
     // A folder in the sidebar can have come or gone, and so can the Bin.
     s.places = places(s.places[0].path, folders.parent(folders.parent(bin(s))))
     read(mut s)
+    if carried { s.carry_from = s.from.clone() }
     fill(mut s, Was { path: s.path.clone(), name: new.to_vec(), top: s.spot.top })
     s.spot.find = true
 }
@@ -169,10 +189,10 @@ priv fn failed(change: Wish, code: i32) -> str {
     if code == std.os.ENOENT { "This is no longer there." } else if code == std.os.EXDEV { "This is on another disk, and Files cannot move things between disks yet." } else { "That did not work. Nothing has changed." }
 }
 
-/// Opens the folder `to.path`.
+/// Opens the folder `to.path`, or one that was granted if that is empty.
 priv fn arrive(mut s: State, to: Was, keep: bool) needs { std.os.Libc, std.sys.Clock, folders.Identity } {
     if keep { s.back.push(here(s)) }
-    s.path = real(to.path)
+    s.path = if to.path.len() == 0 { granted(s) } else { real(to.path) }
     read(mut s)
     s.spot = marrow_ui.Spot {}
     fill(mut s, to)
@@ -183,16 +203,22 @@ priv fn arrive(mut s: State, to: Was, keep: bool) needs { std.os.Libc, std.sys.C
 /// Reads the folder at `s.path`.
 priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock, folders.Identity } {
     // Before the reading, so that what changes meanwhile is seen the next time.
-    s.changed = changed(s.path)
-    // The system stamps folders only every few milliseconds, so a file that comes now can leave the stamp as it is. Then read once more.
-    if s.changed is .Some(at) && std.sys.Clock.wall().ns - at.ns < 20000000 { s.changed = .Some(std.time.Timestamp { ns: 0 }) }
+    let (_, at) = changed(s)
+    s.changed = if at is .Some(it) && is_new(it) { .Some(std.time.Timestamp { ns: 0 }) } else { at }
     s.entries = []
     s.origins = []
     s.more = false
     s.problem = ""
+    s.from = ""
+    if s.path.len() == 0 {
+        let agent = std.text.from_utf8_lossy(folders.leaf(s.grants_at))
+        s.problem = if s.grants.len() == 0 { "No folder is granted to ${agent}" } else { "The folders granted to ${agent} are no longer there" }
+        return
+    }
     try {
-        let f = folders.open(s.path)?
+        let f = open(s, s.path)?
         defer f.close()
+        s.from = f.from()
         let all = f.list(MOST)?
         s.more = all.more
         s.entries = all.entries.clone()
@@ -202,20 +228,76 @@ priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock, folders.Identity 
             if from is .Ok(path) { s.origins.push(path.clone()) } else { s.origins.push([]) }
         } }
     } catch {
-        // Nothing was ever put in the Bin.
-        std.os.Errno { code } => if code != std.os.ENOENT || s.path != bin(s) { s.problem = why(code, "folder") }
+        std.os.Errno { code } => {
+            // Nothing was ever put in the Bin.
+            if code != std.os.ENOENT || s.path != bin(s) { s.problem = why(code, "folder") }
+            // It can be back already, just as it was.
+            if code == folders.STALE { s.changed = .Some(std.time.Timestamp { ns: 0 }) }
+        }
     }
 }
 
-priv fn changed(path: [u8]) -> Option<std.time.Timestamp> needs { std.os.Libc } {
-    try {
-        let f = folders.open(path)?
+/// What the person granted the agent of this window now.
+priv fn grants_in(path: [u8]) -> Vec<folders.Grant> needs { std.os.Libc, folders.Identity } {
+    if path.len() == 0 { return [] }
+    let text = try {
+        let f = folders.open(folders.parent(path))?
         defer f.close()
-        .Some(f.changed()?)
-    } catch { std.os.Errno { .. } => .None }
+        std.text.from_utf8_slice(f.read(folders.leaf(path), 65536)?.bytes)?.clone()
+    } catch { std.os.Errno { .. } | std.Malformed { .. } => return [] }
+    folders.grants(text)
 }
 
-priv fn gone(path: [u8]) -> bool needs { std.os.Libc } { (try folders.follow(path)) is .Err(std.os.Errno { code }) && (code == std.os.ENOENT || code == std.os.ENOTDIR) }
+/// The first granted folder that is still there, or nothing.
+priv fn granted(s: State) -> Vec<u8> needs { std.os.Libc, folders.Identity } {
+    for g in s.grants {
+        if (try folders.open_kept(g)) is .Ok(f) {
+            f.close()
+            return std.bytes.of_str(g.path)[0..].to_vec()
+        }
+    }
+    []
+}
+
+/// Opens a folder. In an agent's window it goes in from a granted folder if one leads there, as `folders.reach` does for the
+/// agent itself. Only then can what is on show count as granted.
+priv fn open(s: State, path: [u8]) -> folders.Folder needs { std.os.Libc, folders.Identity } fails { std.os.Errno } {
+    if s.grants.len() > 0 && folders.parts(exact(path)) is .Some(way) {
+        return try { folders.reach(s.grants, way)? } catch { _ => folders.open(path)? }
+    }
+    folders.open(path)?
+}
+
+/// What `from` and `changed` in `State` are for the folder now.
+priv fn changed(s: State) -> (str, Option<std.time.Timestamp>) needs { std.os.Libc, folders.Identity } {
+    try {
+        let f = open(s, s.path)?
+        defer f.close()
+        (f.from(), .Some(f.changed()?))
+    } catch { std.os.Errno { .. } => ("", .None) }
+}
+
+/// Whether something changed so short a time ago that it can change again and keep this time. The system's clock for files
+/// moves on only every few milliseconds.
+priv fn is_new(at: std.time.Timestamp) -> bool needs { std.sys.Clock } {
+    let age = std.sys.Clock.wall().ns - at.ns
+    age >= 0 && age < 20000000
+}
+
+/// What `from` and `file` in a `Preview` are for this name in the folder now. Where a link leads is nothing for an agent to know.
+priv fn there_now(f: folders.Folder, name: [u8]) -> (str, Option<folders.Entry>) needs { std.os.Libc, folders.Identity } {
+    if (try f.entry(name)) is .Ok(e) { (if e.kind == .Link { "" } else { f.from() }, .Some(e.clone())) } else { (f.from(), .None) }
+}
+
+/// Whether what the preview was made from is still there.
+priv fn same(s: State, p: Preview) -> bool needs { std.os.Libc, folders.Identity } {
+    try {
+        let f = open(s, folders.parent(p.path))?
+        defer f.close()
+        let (from, file) = there_now(f, folders.leaf(p.path))
+        from == p.from && file == p.file
+    } catch { std.os.Errno { .. } => p.from == "" && p.file is .None }
+}
 
 priv fn why(code: i32, what: str) -> str {
     if code == std.os.EACCES || code == std.os.EPERM { "You are not allowed to open this ${what}." } else if code == std.os.ENOENT { "This ${what} is no longer there." } else { "This ${what} cannot be opened." }
@@ -227,18 +309,34 @@ priv fn shut(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
     s.preview = .None
 }
 
-priv fn preview(mut sh: ui.Window, p: folders.Place) -> Preview needs { std.os.Libc, ui.WindowHost, folders.Identity } {
-    if p.kind != .File { return Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: "This is not a file. It can be a device, or something that two programs talk through." } } }
-    let picture = marrow_ui.is_picture(std.text.from_utf8_lossy(p.path))
+/// Reads the file at `path`, which should have no link in it.
+priv fn preview(mut sh: ui.Window, s: State, path: [u8]) -> Preview needs { std.os.Libc, std.sys.Clock, ui.WindowHost, folders.Identity } {
+    let picture = marrow_ui.is_picture(std.text.from_utf8_lossy(path))
+    let from = ""
+    let file: Option<folders.Entry> = .None
     try {
-        let f = folders.open(folders.parent(p.path))?
+        let f = open(s, folders.parent(path))?
         defer f.close()
-        let c = f.read(folders.leaf(p.path), if picture { PICTURE } else { TEXT })?
+        let (way, now) = there_now(f, folders.leaf(path))
+        from = way
+        if now is .Some(e) {
+            let known = e.clone()
+            // With another time, the file is read once more.
+            if is_new(e.modified) { known.modified = std.time.Timestamp { ns: 0 } }
+            file = .Some(move known)
+            let problem = match e.kind {
+                .File => ""
+                .Link => if (try folders.follow(path)) is .Ok(_) { "A link has taken the place of this file. Go back and open it again." } else { "This link leads nowhere." }
+                _ => "This is not a file. It can be a device, or something that two programs talk through."
+            }
+            if problem != "" { return Preview { path: path.to_vec(), from, file, size: 0, inside: .Nothing { why: problem } } }
+        }
+        let c = f.read(folders.leaf(path), if picture { PICTURE } else { TEXT })?
         let inside = if picture { look_at(mut sh, c) } else if c.bytes.len() == 0 { Inside.Nothing { why: "This file is empty" } } else if c.bytes.contains(0u8) {
             Inside.Nothing { why: "No app opens this kind of file yet." }
         } else { Inside.Text { raw: std.text.from_utf8_lossy(c.bytes), lines: [], across: 0 } }
-        Preview { path: p.path.clone(), size: c.size, inside }
-    } catch { std.os.Errno { code } => Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: why(code, "file") } } }
+        Preview { path: path.to_vec(), from, file, size: c.size, inside }
+    } catch { std.os.Errno { code } => Preview { path: path.to_vec(), from, file, size: 0, inside: .Nothing { why: why(code, "file") } } }
 }
 
 /// shortcut: the window stands still while a large picture is read, for some hundred milliseconds. A thread would end that.

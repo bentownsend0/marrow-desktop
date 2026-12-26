@@ -13,6 +13,7 @@ This is how agents do work.
 - Offer actions for windows, Terminal and Settings. File changes come from ticket 039.
 - List every action in one table with the check that decides its effect.
 - Offer only appearance and wallpaper in Settings, plus a way to ask for a grant or an address.
+- Show agents the picture that Files previews. It is missing in what `screen.shot` returns today ([ADR 0011](../adr/0011-agents-see-windows-through-the-control-service.md)).
 
 ## Done when
 

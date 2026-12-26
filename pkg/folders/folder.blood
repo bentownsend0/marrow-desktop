@@ -64,7 +64,7 @@ pub fn Folder.enter(f: Folder, name: [u8]) -> Folder needs { std.os.Libc, Identi
     let it = hold(f, name)?
     defer std.os.DirFd.close_quiet(move it)
     let inner = Folder { dir: std.os.DirFd.open_dir(held(it.raw_fd()))? }
-    if f.bounds is .Some(b) { inner.bounds = .Some(Bounds { volume: b.volume, path: join(b.path, name) }) }
+    if f.bounds is .Some(b) { inner.bounds = .Some(Bounds { volume: b.volume, path: join(b.path, name), grant: b.grant.clone() }) }
     inner
 }
 

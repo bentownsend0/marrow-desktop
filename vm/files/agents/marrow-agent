@@ -8,7 +8,7 @@
 # SIZE limits the workspace, for example 2G. A PUBLIC-KEY such as "ssh-ed25519 AAAA..." lets an outside agent sign in.
 # claude-code or codex lets an installed agent reach its model provider. Without that, an agent reaches nothing on the internet.
 # An ADDRESS is a name and a port such as github.com:443, a ready-made list (coding, claude-code or codex), or any-website.
-# An APP is one of Marrow's own that agents can open, such as gallery. The agent can open windows of it for itself, and of no
+# An APP is one of Marrow's own that agents can open, such as files. The agent can open windows of it for itself, and of no
 # other app. Only an administrator can change this.
 # A FOLDER is the whole path of one in the person's home folder. The agent can read what is in it.
 # `remove` deletes the workspace and everything in it. With a TERMINAL, the number of one in /dev/pts, the agent runs in a tab.
@@ -174,7 +174,7 @@ WantedBy=sockets.target"
     [ ! -e "$apps" ] || now=$(< "$apps")
     [ $# = 4 ] || { [ -z "$now" ] || echo "$now"; exit 0; }
     [[ $3 = add || $3 = remove ]] || fail "usage: marrow-agent apps NAME [add APP | remove APP]"
-    [[ $app =~ ^[a-z_]{1,32}$ ]] || fail "an app is a name in small letters, for example gallery"
+    [[ $app =~ ^[a-z_]{1,32}$ ]] || fail "an app is a name in small letters, for example files"
     if grep -qxFe "$app" <<< "$now"; then has=yes; else has=; fi
     if [ $3 = add ]; then
       can=$(/usr/local/libexec/marrow-control apps); grep -qxFe "$app" <<< "$can" || fail "agents cannot open $app, only: "$can

@@ -14,10 +14,6 @@ const ENTRIES: u64 = 10000
 const FOUND: u64 = 200
 const SEEN: u64 = 50000
 
-// A folder that the person gave to the agent: where it was, and what the system calls the folder itself.
-@derive(Eq)
-pub struct Grant { identity: str, path: str }
-
 @derive(Eq)
 pub struct Answer { ok: bool, text: str }
 
@@ -41,37 +37,25 @@ pub fn serve(channel: i32) needs { std.os.Libc, folders.Identity, control.sys.Sy
 }
 
 // The grants, each on a line, and then the question on a line of its own. Nothing comes after it before it has its answer.
-fn question(heard: [u8]) -> Option<(Vec<Grant>, str)> {
+fn question(heard: [u8]) -> Option<(Vec<folders.Grant>, str)> {
     if heard.len() == 0 || heard[heard.len() - 1] != '\n' { return .None }
     let all = std.text.from_utf8_slice(heard) ?? return .None
-    let grants: Vec<Grant> = []
     for line in all.lines() {
-        let (first, rest) = cut(line)
-        if first != "?" {
-            grants.push(Grant { identity: first, path: rest })
-            continue
-        }
+        if !line.starts_with("? ") { continue }
         let body = [0u8; 8192]
-        let n = std.enc.hex_decode(rest, mut body) ?? 0
-        return .Some((grants, std.text.from_utf8_slice(body[0..n]) ?? ""))
+        let n = std.enc.hex_decode(line[2..], mut body) ?? 0
+        return .Some((folders.grants(all), std.text.from_utf8_slice(body[0..n]) ?? ""))
     }
     .None
 }
 
-// What is before the first space, and what is after it.
-fn cut(line: str) -> (str, str) {
-    let bytes = std.bytes.of_str(line)
-    let at = std.bytes.find_byte(bytes, 0, bytes.len(), ' ')
-    if at == bytes.len() { (line.clone(), "") } else { (line[0..at].clone(), line[at + 1..].clone()) }
-}
-
 // What the agent gets for `asked`: what to do, a path, and a number or a text, with a 0 between them.
-pub fn answer(grants: Vec<Grant>, asked: str) -> Answer needs { std.os.Libc, folders.Identity } {
+pub fn answer(grants: Vec<folders.Grant>, asked: str) -> Answer needs { std.os.Libc, folders.Identity } {
     let parts = asked.split("\u{0}")
     if parts.len() != 3 { return no("Marrow has no such question.") }
     let from = std.num.parse_u64(parts[2]) ?? 0
     if parts[0] == "list" && parts[1] == "" { return granted(grants) }
-    let way = parts_of(parts[1]) ?? return no("Give the whole path, such as one from files.list, without . or .. in it.")
+    let way = folders.parts(parts[1]) ?? return no("Give the whole path, such as one from files.list, without . or .. in it.")
     try {
         match parts[0] {
             "list" => list(grants, way, from)?
@@ -81,14 +65,11 @@ pub fn answer(grants: Vec<Grant>, asked: str) -> Answer needs { std.os.Libc, fol
         }
     } catch {
         // The same words whether anything is there or not.
-        NotGranted { .. } => no("You have not been granted this path.")
-        Gone { .. } => no("The folder that you were granted is not at its path now. The person can put it back, or grant the one that is there.")
+        folders.NotGranted { .. } => no("You have not been granted this path.")
+        folders.Gone { .. } => no("The folder that you were granted is not at its path now. The person can put it back, or grant the one that is there.")
         std.os.Errno { code } => no(why(code))
     }
 }
-
-struct NotGranted {}
-struct Gone {}
 
 fn no(why: str) -> Answer { Answer { ok: false, text: why.clone() } }
 
@@ -102,59 +83,15 @@ fn why(code: i32) -> str {
     "This cannot be read: error ${code}."
 }
 
-// The names on the way from "/" to `path`.
-fn parts_of(path: str) -> Option<Vec<str>> {
-    if !path.starts_with("/") { return .None }
-    let out: Vec<str> = []
-    let whole = if path.len > 1 && path.ends_with("/") { path[1..path.len - 1].clone() } else { path[1..].clone() }
-    for part in whole.split("/") {
-        if part == "" || part == "." || part == ".." { return .None }
-        out.push(part.clone())
-    }
-    .Some(out)
-}
-
-fn path_of(way: Vec<str>) -> str {
-    let out = ""
-    for part in way { out.push("/${part}") }
-    out
-}
-
-// Opens the folder that `way` leads to, from the granted folder that is nearest to it. The caller closes it.
-fn reach(grants: Vec<Grant>, way: Vec<str>) -> folders.Folder needs { std.os.Libc, folders.Identity } fails { NotGranted, Gone, std.os.Errno } {
-    let covered = false
-    for n in 0..way.len() {
-        let nearest = way.len() - n
-        let start = path_of(way[0..nearest].to_vec())
-        for g in grants {
-            if g.path != start { continue }
-            covered = true
-            if (try folders.open_kept(std.bytes.of_str(start), g.identity)) is .Ok(f) { return enter(move f, way[nearest..].to_vec())? }
-        }
-    }
-    if covered { fail Gone {} }
-    fail NotGranted {}
-}
-
-fn enter(move f: folders.Folder, way: Vec<str>) -> folders.Folder needs { std.os.Libc, folders.Identity } fails { std.os.Errno } {
-    if way.len() == 0 { return f }
-    let inner = try f.enter(std.bytes.of_str(way[0]))
-    f.close()
-    match inner {
-        .Ok(it) => enter(move it, way[1..].to_vec())?
-        .Err(e) => fail e
-    }
-}
-
-fn granted(grants: Vec<Grant>) -> Answer {
+fn granted(grants: Vec<folders.Grant>) -> Answer {
     if grants.len() == 0 { return Answer { ok: true, text: "The person has not granted you any folder.\n" } }
     let out = "The person has granted you these folders, with everything in them.\n"
     for g in grants { out.push("{\"path\":${control.windows.quoted(g.path)}}\n") }
     Answer { ok: true, text: out }
 }
 
-fn list(grants: Vec<Grant>, way: Vec<str>, from: u64) -> Answer needs { std.os.Libc, folders.Identity } fails { NotGranted, Gone, std.os.Errno } {
-    let f = reach(grants, way)?
+fn list(grants: Vec<folders.Grant>, way: Vec<str>, from: u64) -> Answer needs { std.os.Libc, folders.Identity } fails { folders.NotGranted, folders.Gone, std.os.Errno } {
+    let f = folders.reach(grants, way)?
     defer f.close()
     let listing = f.list(ENTRIES)?
     let all = listing.entries
@@ -165,17 +102,17 @@ fn list(grants: Vec<Grant>, way: Vec<str>, from: u64) -> Answer needs { std.os.L
         out.push(line("name", all[at].name, all[at]))
         at += 1
     }
-    let head = "Entries ${first} to ${at} of ${all.len()} in ${control.windows.quoted(path_of(way))}."
+    let head = "Entries ${first} to ${at} of ${all.len()} in ${control.windows.quoted(folders.whole(way))}."
     if at < all.len() { head.push(" Go on with from ${at}.") }
     if listing.more { head.push(" The folder has more, but Marrow lists only ${ENTRIES}. Search in it instead.") }
     Answer { ok: true, text: "${head}\n${out}" }
 }
 
-fn search(grants: Vec<Grant>, way: Vec<str>, text: str) -> Answer needs { std.os.Libc, folders.Identity } fails { NotGranted, Gone, std.os.Errno } {
-    let f = reach(grants, way)?
+fn search(grants: Vec<folders.Grant>, way: Vec<str>, text: str) -> Answer needs { std.os.Libc, folders.Identity } fails { folders.NotGranted, folders.Gone, std.os.Errno } {
+    let f = folders.reach(grants, way)?
     defer f.close()
     let result = f.search(text, folders.Limits { found: FOUND, seen: SEEN })?
-    let top = path_of(way)
+    let top = folders.whole(way)
     let out = ""
     let shown: u64 = 0
     for hit in result.found {
@@ -208,12 +145,12 @@ fn line(key: str, name: [u8], e: folders.Entry) -> str {
     out
 }
 
-fn read(grants: Vec<Grant>, way: Vec<str>, from: u64) -> Answer needs { std.os.Libc, folders.Identity } fails { NotGranted, Gone, std.os.Errno } {
+fn read(grants: Vec<folders.Grant>, way: Vec<str>, from: u64) -> Answer needs { std.os.Libc, folders.Identity } fails { folders.NotGranted, folders.Gone, std.os.Errno } {
     let own = false
-    for g in grants { if g.path == path_of(way) { own = true } }
-    let f = try { reach(grants, way[0..way.len() - 1].to_vec())? } catch {
+    for g in grants { if g.path == folders.whole(way) { own = true } }
+    let f = try { folders.reach(grants, way[0..way.len() - 1].to_vec())? } catch {
         // Only the path itself was granted, and a grant is a folder.
-        NotGranted { .. } if own => fail std.os.Errno { code: std.os.EINVAL }
+        folders.NotGranted { .. } if own => fail std.os.Errno { code: std.os.EINVAL }
         _ => ?
     }
     defer f.close()
@@ -221,7 +158,7 @@ fn read(grants: Vec<Grant>, way: Vec<str>, from: u64) -> Answer needs { std.os.L
     let (start, end) = whole(part.bytes, from > 0, from + part.bytes.len() < part.size)
     let text = std.text.from_utf8_slice(part.bytes[start..end]) ?? "\u{0}"
     if text.contains("\u{0}") { return no("This file is not text.") }
-    let head = "Bytes ${from + start} to ${from + end} of ${part.size} in ${control.windows.quoted(path_of(way))}."
+    let head = "Bytes ${from + start} to ${from + end} of ${part.size} in ${control.windows.quoted(folders.whole(way))}."
     if from + end < part.size { head.push(" Go on with from ${from + end}.") }
     Answer { ok: true, text: "${head}\n${text}" }
 }

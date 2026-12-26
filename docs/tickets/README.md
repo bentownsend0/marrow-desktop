@@ -45,7 +45,7 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [037: Connect screen readers](037-connect-screen-readers.md) | 007 |
 | [039: Let agents change files in granted folders](039-let-agents-change-granted-folders.md) | 020 |
 | [040: Cross into volumes that Marrow made](040-cross-into-volumes-that-marrow-made.md) | 039 |
-| [041: Let agents see their windows of Files](041-let-agents-see-their-windows-of-files.md) | 020 |
+| [041: Let agents see their windows of Files](completed/041-let-agents-see-their-windows-of-files.md) | finished |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 

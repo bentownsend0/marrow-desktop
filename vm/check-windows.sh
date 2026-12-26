@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs inside the virtual machine as the development account. check.sh sends it.
 # It opens windows for agents (docs/adr/0011). The test takes the place of the app, so that it decides what a window says
-# and when. An agent opens, reads and photographs the real gallery too.
+# and when. An agent opens, reads and photographs the real gallery and the real Files too.
 set -Eeuo pipefail
 trap 'echo "FAILED: line $LINENO: $BASH_COMMAND" >&2' ERR
 fail() { echo "FAILED: $*" >&2; exit 1; }
@@ -11,8 +11,8 @@ tests=/etc/marrow/only-for-tests
 { exec 5< $tests; } 2>/dev/null || fail "this test makes and removes agents. In a machine that you use only for tests, run 'sudo touch $tests' first"
 flock -n 5 || fail "another test runs in this machine"
 [ -z "$(getent passwd | grep ^agent-)" ] || fail "this machine has agents. Run this test in a machine that has none"
-[ -x /opt/marrow/bin/gallery ] || fail "the gallery is not installed. Run 'make run APP=apps/gallery ARGS=install' first"
-tmp=$(mktemp -d); chmod 755 "$tmp"; made=()
+for app in gallery files; do [ -x /opt/marrow/bin/$app ] || fail "$app is not installed. Run 'make run APP=apps/$app ARGS=install' first"; done
+tmp=$(mktemp -d); chmod 755 "$tmp"; made=() home=/home/person/windows$$
 names=(windowa$$ windowb$$ windowc$$ windowd$$)
 person=/run/user/$(id -u person) unit=marrow-window-gallery
 dropin=$person/systemd/user/$unit@.service.d
@@ -22,16 +22,16 @@ clean() {
   on-desktop systemctl --user stop check-own.service 2>/dev/null
   if [ -e "$tmp/stopped" ]; then sudo marrow-agent allow; fi
   for name in "${made[@]}"; do sudo marrow-agent remove $name; done
-  sudo rm -rf "${tmp:?}"
+  sudo rm -rf "${tmp:?}" "$home"
 }
 trap clean EXIT
 for name in "${names[@]}"; do sudo marrow-agent add $name 64M; made+=($name); done
 for name in "${names[@]:0:3}"; do sudo marrow-agent apps $name add gallery; done   # the last one gets it later
-[ "$(on-desktop systemctl --user is-active $unit.socket)" = active ] || fail "the desktop has no socket for windows of the gallery"
+for app in gallery files; do [ "$(on-desktop systemctl --user is-active marrow-window-$app.socket)" = active ] || fail "the desktop has no socket for windows of $app"; done
 
-for app in files terminal lane; do
+for app in terminal settings lane; do
   if said=$(sudo marrow-agent apps ${names[3]} add $app 2>&1); then fail "an agent got $app"; fi
-  [[ $said == *"agents cannot open $app, only: gallery" ]] || fail "$app was refused for another reason: $said"
+  [[ $said == *"agents cannot open $app, only: files gallery" ]] || fail "$app was refused for another reason: $said"
 done
 [ -z "$(sudo marrow-agent apps ${names[3]})" ] || fail "an app that no agent can open is in the list of one"; echo "ok: refused: to give an agent an app that no agent can open"
 
@@ -48,14 +48,14 @@ sed -i "s|TMP|$tmp|" "$tmp/stand-in"; chmod 755 "$tmp/stand-in"
 
 cat > "$tmp/check.py" <<'P'
 import base64, collections, json, os, pwd, queue, random, re, select, shutil, signal, socket, struct, subprocess, sys, threading, time, zlib
-tmp, dropin, a, b, c, d = sys.argv[1:]
+tmp, dropin, home, a, b, c, d = sys.argv[1:]
 person = pwd.getpwnam("person"); SOCKET = f"/run/user/{person.pw_uid}/marrow-window-gallery.sock"
 def ok(what): print("ok:", what, flush=True)
 def fail(what): sys.exit(f"FAILED: {what}")
 def same(got, want, what):
     if got != want: fail(f"{what}: {str(got)[:300]} and not {str(want)[:300]}")
 def desktop(*command): return subprocess.run(["on-desktop", "systemctl", "--user", *command], check=True, capture_output=True, text=True).stdout
-def running(): return desktop("list-units", "--plain", "--no-legend", "marrow-window-gallery@*").strip()
+def running(): return desktop("list-units", "--plain", "--no-legend", "marrow-window-*@*").strip()
 def until(true, what, seconds=10):
     end = time.monotonic() + seconds
     while not true():
@@ -129,6 +129,14 @@ class App:
         try: return self.s.recv(1) == b""
         except ConnectionResetError: return True
 
+def lets(what, app="gallery"): subprocess.run(["marrow-agent", "apps", a, what, app], check=True)
+def grant(what, path): subprocess.run(["marrow-agent", "folders", a, what, path], check=True)
+work = home + "/work"
+for name, inside in ("work/budget.txt", "42 crowns"), ("tax.txt", "secret"):
+    os.makedirs(os.path.dirname(f"{home}/{name}"), exist_ok=True)
+    with open(f"{home}/{name}", "w") as f: f.write(inside)
+subprocess.run(["chown", "-R", "person:", home], check=True)
+
 apps = queue.Queue()
 def listen():
     door = socket.socket(socket.AF_UNIX); door.bind(tmp + "/app"); os.chown(tmp + "/app", person.pw_uid, -1); door.listen(20)
@@ -166,7 +174,7 @@ def picture(data):
         at += 12 + length
     rows = zlib.decompress(body); step = len(rows) // size[1]
     return size, len({rows[i:i + step] for i in range(0, len(rows), step)})
-desktop("stop", "marrow-window-gallery@*")
+desktop("stop", "marrow-window-*@*")
 # The person works in a window of their own meanwhile. wtype gives the desktop a keyboard.
 def on_screen(*command): return subprocess.run(["on-desktop", "env", "WAYLAND_DISPLAY=wayland-0", *command], check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.splitlines()
 def wlrctl(*words): return on_screen("wlrctl", "toplevel", *words)
@@ -204,6 +212,28 @@ one.close(); two.close()
 until(lambda: not running(), "the galleries end with their agents")
 time.sleep(1.2); ok("the gallery ends when its agent has gone")
 
+# The real Files shows what the agent was granted. The person can take the window to another folder, and then the agent does not see it.
+lets("add", "files"); one = Agent(a); place(a); same(one.do("screen.open", app="files"), (True, "Window 1 is open."), "opening Files")
+def tree():
+    worked, text = one.do("screen.read", window=1); return text if worked else ""
+def key(*keys): on_screen("wlrctl", "toplevel", "focus", "app_id:marrow.files.agent"); on_screen("wtype", *keys)
+until(lambda: f"No folder is granted to {a}" in tree(), "Files says that nothing is granted"); grant("add", work)
+until(lambda: "budget.txt" in tree(), "Files shows the granted folder"); print(tree()[:700])
+if "Home" in tree() or "tax.txt" in tree(): fail(f"Files shows an agent more than it was granted: {tree()}")
+same([line for line in wlrctl("list") if ".agent:" in line], [f"marrow.files.agent: Files for {a}"], "the window on the desktop")
+worked, data = one.do("screen.shot", window=1)
+if not worked: fail(f"the picture of Files: {data}")
+size, rows = picture(data)
+if min(size) < 200 or rows < 50: fail(f"the picture of Files is {size} and has {rows} different rows")
+key("-k", "Return"); until(lambda: "42 crowns" in tree(), "Files shows a file in the granted folder")
+key("-k", "Escape"); until(lambda: "42 crowns" not in tree() and "budget.txt" in tree(), "Files shows the folder again")
+key("-M", "ctrl", "-k", "Up"); until(lambda: one.do("screen.read") == NO_WINDOWS, "the window leaves the list with the folder above on show")
+for tool in "screen.read", "screen.shot": same(one.do(tool, window=1), none(1), f"{tool} of Files with the folder above on show")
+key("-M", "ctrl", "-k", "bracketleft"); until(lambda: "budget.txt" in tree(), "the window comes back with the granted folder")
+grant("remove", work); same(one.do("screen.read"), NO_WINDOWS, "the list right after the person took the folder back"); time.sleep(1.5); same(one.do("screen.read", window=1), none(1), "Files after that")
+lets("remove", "files"); one.close(); until(lambda: not running(), "Files ends with its agent"); time.sleep(1.2)
+ok("an agent sees the real Files only while it shows a granted folder, or a file in it")
+
 os.makedirs(dropin, exist_ok=True)
 with open(dropin + "/zz-check.conf", "w") as f: f.write(f"[Service]\nExecStart=\nExecStart={tmp}/stand-in\n")
 desktop("daemon-reload"); listen()
@@ -236,9 +266,12 @@ if not app.silent() or not other.silent(): fail("an app was asked twice")
 second = Agent(a); same(read(second, 1, app), (True, NOTE + "button Save"), "another connection of the same agent"); second.close()
 ok("refused: the list, tree, picture and end of another agent's window, with the same number too")
 
-# What a window shows. No agent has a grant yet, so any file hides it.
-FILE = "/home/person/Documents/tax.txt"
-for what, change in ("a file", dict(paths=[FILE])), ("files, and other things too", dict(paths=["/tmp/a", FILE])), ("something private", dict(how=0)), ("more than fits", dict(how=1)):
+# What a window shows. A file is granted when the app went in to it from a granted folder, and then it says which one that was.
+grant("add", work)
+with open(f"/etc/marrow/folders/{a}") as f: GRANTED = f"{f.read().strip()}\n{work}/budget.txt"
+FILE = f"{home}/tax.txt"
+app.show(GRANTED); same(read(one, 1, app), (True, NOTE + "button Save"), "a window that shows a granted file")
+for what, change in ("a file", dict(paths=[FILE])), ("a granted file, and another one too", dict(paths=[GRANTED, FILE])), ("a file that is at a granted path in another way", dict(paths=[work + "/budget.txt"])), ("something private", dict(how=0)), ("more than fits", dict(how=1)):
     paths = change.pop("paths", [])
     # A message counts from the moment the service has it. An agent's question goes another way, so wait for that.
     app.show(*paths, **change); until(lambda: one.do("screen.read")[1] == "You have no windows open.\n", f"a window that shows {what} leaves the list", 2)
@@ -279,7 +312,8 @@ for changes in False, True:
         same(got, b"", "what the agent gets of a picture when its window changed halfway")
 if not app.ended(): fail("a window stays after its agent's last connection ended")
 time.sleep(1.2); one = Agent(a); id, app = opened(one, a); same(id, 1, "the first number of a new connection"); ok("refused: a picture that was partly on its way when its window changed")
-def lets(what): subprocess.run(["marrow-agent", "apps", a, what, "gallery"], check=True)
+app.show(GRANTED); one.ask("screen.shot", window=1); id = app.asked(PICTURE); grant("remove", work); app.s.sendall(app.answers(id, b"secret")); same(one.said(), none(1), "a picture of a file that the person took back")
+same(one.do("screen.read"), NO_WINDOWS, "the list without the grant"); grant("add", work); same(read(one, 1, app), (True, NOTE + "button Save"), "a file that the person granted again"); app.show(); ok("refused: a window of a file that the person no longer grants")
 one.ask("screen.shot", window=1); id = app.asked(PICTURE); lets("remove"); app.s.sendall(app.answers(id, b"secret")); app.s.sendall(app.answers(app.asked(STILL), b"")); same(one.said(), none(1), "a picture of an app that the person took away")
 same(one.do("screen.read"), NO_WINDOWS, "the list without the app"); same(one.do("screen.open", app="gallery"), (False, "The person has not let you open any app."), "an app that was taken away")
 lets("add"); same(read(one, 1, app), (True, NOTE + "button Save"), "an app that the person gave back"); ok("refused: a window of an app that the person has taken away from the agent")
@@ -426,4 +460,4 @@ subprocess.run(["marrow-agent", "allow"], check=True); os.remove(tmp + "/stopped
 time.sleep(1.2); one = Agent(a); opened(one, a); one.close(); ok("Stop ends every window, also while it is starting or drawing, and nothing opens until agents are allowed again")
 until(lambda: not running(), "every app ends with its window")
 P
-sudo python3 -I "$tmp/check.py" "$tmp" "$dropin" "${names[@]}"
+sudo python3 -I "$tmp/check.py" "$tmp" "$dropin" "$home" "${names[@]}"

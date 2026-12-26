@@ -1,0 +1,86 @@
+/// What a person granted an agent. The control service and Files go into granted folders in the same way.
+namespace folders
+
+/// A folder that the person gave to the agent, with everything in it: where it was, and what the system calls the folder itself.
+@derive(Eq)
+pub struct Grant { identity: str, path: str }
+
+/// Nothing that was granted leads to this path.
+pub struct NotGranted {}
+/// The folder that was granted is not at its path now.
+pub struct Gone {}
+
+/// The grants in an agent's file in /etc/marrow/folders. Each is a line: the identity, a space and the path. Any other line
+/// is no grant.
+pub fn grants(text: str) -> Vec<Grant> {
+    let out: Vec<Grant> = []
+    for line in text.lines() {
+        let at = std.bytes.find_byte_opt(std.bytes.of_str(line), ' ') ?? 0
+        if at == 0 { continue }
+        let path = line[at + 1..].clone()
+        if parts(path) is .Some(way) && whole(way) == path { out.push(Grant { identity: line[0..at].clone(), path }) }
+    }
+    out
+}
+
+pub fn Grant.line(g: Grant) -> str { "${g.identity} ${g.path}" }
+
+/// Whether an agent whose file has this `text` may see what an app says is on show. The app says which grant it went in from,
+/// as a line of that file, and then the path of what is on show. The grant alone stands for the name of the granted folder.
+/// A path alone is never granted.
+pub fn covers(text: str, said: str) -> bool {
+    let at = std.bytes.find_byte_opt(std.bytes.of_str(said), '\n') ?? said.len
+    let from = said[0..at].clone()
+    for g in grants(text) {
+        if g.line() != from { continue }
+        if at == said.len { return true }
+        let path = said[at + 1..].clone()
+        return parts(path) is .Some(_) && (path == g.path || path.starts_with("${g.path}/"))
+    }
+    false
+}
+
+/// The names on the way from "/" to `path`, or nothing if it is not a whole path or has "." or ".." in it.
+pub fn parts(path: str) -> Option<Vec<str>> {
+    if !path.starts_with("/") { return .None }
+    let out: Vec<str> = []
+    let whole = if path.len > 1 && path.ends_with("/") { path[1..path.len - 1].clone() } else { path[1..].clone() }
+    for part in whole.split("/") {
+        if part == "" || part == "." || part == ".." { return .None }
+        out.push(part.clone())
+    }
+    .Some(out)
+}
+
+/// The path with these names on the way.
+pub fn whole(way: Vec<str>) -> str {
+    let out = ""
+    for part in way { out.push("/${part}") }
+    out
+}
+
+/// Opens the folder that `way` leads to, from the granted folder that is nearest to it.
+pub fn reach(grants: Vec<Grant>, way: Vec<str>) -> Folder needs { std.os.Libc, Identity } fails { NotGranted, Gone, std.os.Errno } {
+    let covered = false
+    for n in 0..way.len() {
+        let nearest = way.len() - n
+        let start = whole(way[0..nearest].to_vec())
+        for g in grants {
+            if g.path != start { continue }
+            covered = true
+            if (try open_kept(g)) is .Ok(f) { return go_in(move f, way[nearest..].to_vec())? }
+        }
+    }
+    if covered { fail Gone {} }
+    fail NotGranted {}
+}
+
+priv fn go_in(move f: Folder, way: Vec<str>) -> Folder needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    if way.len() == 0 { return f }
+    let inner = try f.enter(std.bytes.of_str(way[0]))
+    f.close()
+    match inner {
+        .Ok(it) => go_in(move it, way[1..].to_vec())?
+        .Err(e) => fail e
+    }
+}

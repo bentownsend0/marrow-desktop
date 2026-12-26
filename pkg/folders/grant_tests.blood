@@ -1,0 +1,81 @@
+namespace folders
+
+test "a grant is an identity and a path, which can have spaces" {
+    let all = grants("8:1:2 /home/person/My Work\nbb /b\n")
+    assert all.len() == 2 && all[0].identity == "8:1:2" && all[0].path == "/home/person/My Work"
+    assert all[0].line() == "8:1:2 /home/person/My Work" && all[1].line() == "bb /b"
+}
+
+test "a line that is no grant grants nothing" {
+    for line in ["", " ", "aa", "aa ", " /work", "/work", "aa work", "aa /", "aa //", "aa /work/", "aa /work//x", "aa /work/../x", "aa /work/.", "aa  /work"] {
+        assert grants(line).len() == 0 && !covers(line, line) && !covers(line, "${line}\n/work")
+        assert grants("${line}\nbb /b").len() == 1
+    }
+}
+
+test "only what an app opened from a granted folder is covered" {
+    let work = "aa /home/person/work"
+    let text = "${work}\nbb /home/person/notes\n"
+    // The name of a granted folder, and what is in it.
+    assert covers(text, work) && covers(text, "bb /home/person/notes")
+    for it in ["", "/plan.txt", "/a b/c", "/x\ny"] { assert covers(text, "${work}\n/home/person/work${it}") }
+    // No grant, a grant that the agent does not have, and one of its folders with the identity of the other.
+    for it in ["", "\n", "\n/home/person/work", "/home/person/work", "aa", "aa\n/home/person/work", "cc /home/person/work\n/home/person/work", "bb /home/person/work\n/home/person/work", "bb /home/person/work", "${work} \n/home/person/work"] {
+        assert !covers(text, it)
+    }
+    // No path, a folder beside it, one above it, and ways out of it.
+    for it in ["", "/", "/home/person", "/home/person/works", "/home/person/notes", "home/person/work", "/home/person/work/../notes", "/home/person/work/./x", "/home/person/work//x"] {
+        assert !covers(text, "${work}\n${it}")
+    }
+    assert !covers("", work)
+}
+
+test "a folder that was granted twice counts for each path alone" {
+    // It was granted, moved into another folder, and that one was granted at the old path. Or its copy has the same identity.
+    let text = "aa /old\naa /new\n"
+    assert covers(text, "aa /old\n/old/x") && covers(text, "aa /new\n/new/x")
+    assert !covers(text, "aa /old\n/new/x") && !covers(text, "aa /new\n/old/x")
+}
+
+priv fn given(path: str) -> Grant needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let f = open(bytes(path))?
+    defer f.close()
+    Grant { identity: f.identity()?, path: path.clone() }
+}
+
+/// The line of the grant that leads to `path`, or why none does.
+priv fn led(grants: Vec<Grant>, path: str) -> str needs { std.os.Libc, Identity } {
+    try {
+        let f = reach(grants, parts(path) ?? [])?
+        defer f.close()
+        f.from()
+    } catch {
+        NotGranted {} => "not granted"
+        Gone {} => "gone"
+        std.os.Errno { code } => "${code}"
+    }
+}
+
+test "the nearest granted folder that is still there leads to a path" {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename, Identity } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        sh("mkdir -p ${root}/work/plans/old ${root}/other; ln -s ${root}/other ${root}/work/link")?
+        let work = given("${root}/work")?
+        let plans = given("${root}/work/plans")?
+        let grants = [work.clone(), plans.clone()].to_vec()
+        assert led(grants, "${root}/work") == work.line()
+        assert led(grants, "${root}/work/plans") == plans.line() && led(grants, "${root}/work/plans/old") == plans.line()
+        assert led(grants, "${root}/other") == "not granted" && led(grants, "${root}/") == "not granted"
+        assert led(grants, "${root}/work/link") == "${std.os.ELOOP}" || led(grants, "${root}/work/link") == "${std.os.ENOTDIR}"
+        // Another folder takes the place of the nearest one, so the next one leads there.
+        sh("mv ${root}/work/plans ${root}/plans; mkdir -p ${root}/work/plans/old")?
+        assert led(grants, "${root}/work/plans/old") == work.line()
+        sh("mv ${root}/work ${root}/gone; mkdir -p ${root}/work/plans/old")?
+        assert led(grants, "${root}/work") == "gone" && led(grants, "${root}/work/plans/old") == "gone"
+        // Files opens other folders without a grant.
+        let f = open(bytes(root))?
+        defer f.close()
+        assert f.from() == ""
+    }
+}

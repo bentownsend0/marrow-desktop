@@ -58,6 +58,8 @@ struct Connection {
     content: bool = false
     number: u32 = 0u32
     list: str = ""
+    // `out` holds what the files worker said for `grants`.
+    files: bool = false
     // The reader has some of it.
     begun: bool = false
     // This connection's files worker, from the first question about files on.
@@ -128,7 +130,8 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
             if fds[3 * all.len() + 1 + i].revents == 0i16 && !windows[i].more && !due { continue }
             // What comes too late counts for nothing. `tidy` closes the window.
             if windows[i].fd == NONE || control.windows.is_late(windows[i], control.sys.now_ms()) { continue }
-            if control.windows.hear(mut windows[i], { path => granted(uid, path) }) is .Some(reply) {
+            let grants = grants_of(windows[i].agent)
+            if control.windows.hear(mut windows[i], { said => folders.covers(grants, said) }) is .Some(reply) {
                 let sees = sees(windows[i])
                 deliver(mut all, reply, sees, windows[i].number)
             }
@@ -154,12 +157,10 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
     }
 }
 
-// Whether this agent may see the file or folder at `path` in a window. Nobody can yet: ticket 041 adds that.
-fn granted(_uid: u32, _path: str) -> bool { false }
-
 // Whether the agent may see this window now.
 fn sees(w: control.windows.Window) -> bool needs { std.sys.Fs } {
-    is_given(w.agent, w.app) && control.windows.visible(w, { path => granted(w.uid, path) })
+    let grants = grants_of(w.agent)
+    is_given(w.agent, w.app) && control.windows.visible(w, { said => folders.covers(grants, said) })
 }
 
 fn is_given(agent: str, app: str) -> bool needs { std.sys.Fs } {
@@ -242,8 +243,13 @@ fn is_stuck(c: Connection, events: i16, now: u64) -> bool {
     !c.out.is_empty() && (events & std.os.POLLOUT) == 0i16 && now >= c.since + READ_MS
 }
 
-// Sends what the reader takes now, if the windows have said nothing against it.
-fn pass_on(mut c: Connection, windows: Vec<control.windows.Window>, now: u64, sees: |control.windows.Window| -> bool) needs { std.sys.Stdio, control.sys.Sys } {
+// Sends what the reader takes now, if neither the windows nor the grants have changed.
+fn pass_on(mut c: Connection, windows: Vec<control.windows.Window>, now: u64, sees: |control.windows.Window| -> bool) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    // What a files worker said has begun to go out at once, so the reader has some of it.
+    if c.files && grants_of(c.name) != c.grants {
+        end(mut c, "its grants changed while the answer went out")
+        return
+    }
     if is_unsure(c, windows, now) {
         if now < c.since + UNSURE_MS { return }
         // An app that never stops talking must not cost its agent the connection.
@@ -411,7 +417,10 @@ fn hear_files(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.
             c.said.clear()
             c.due = 0
             // The agent may have lost a grant while the worker read.
-            if grants_of(c.name) == c.grants { say(mut c, kind, text) } else {
+            if grants_of(c.name) == c.grants {
+                c.files = true
+                say(mut c, kind, text)
+            } else {
                 say(mut c, "no", std.bytes.of_str("The person has just changed what you are granted. Ask again."))
             }
         }
@@ -438,7 +447,6 @@ fn drop_worker(mut c: Connection) needs { control.sys.Sys } {
     c.worker = NONE
     c.due = 0
     c.said = std.bytes.Bytes.new()
-    c.grants = ""
 }
 
 fn grants_of(agent: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${GRANTS}/${agent}") ?? "" }
@@ -531,6 +539,7 @@ fn flush(mut c: Connection) needs { std.sys.Stdio, control.sys.Sys } {
         c.out = std.bytes.Bytes.new()
         c.content = false
         c.list = ""
+        c.files = false
         c.begun = false
         c.window = 0
     }
@@ -575,6 +584,7 @@ fn end(mut c: Connection, why: str) needs { std.sys.Stdio, control.sys.Sys } {
     c.out = std.bytes.Bytes.new()
     c.content = false
     c.list = ""
+    c.files = false
     c.begun = false
     c.window = 0
 }

@@ -1,0 +1,18 @@
+[Unit]
+Description=A window of Files for an agent
+PartOf=marrow-session.target
+CollectMode=inactive-or-failed
+AssertPathExists=/var/lib/marrow/agents/allowed
+AssertDirectoryNotEmpty=!/run/marrow-agents-stopped
+
+[Service]
+# Tells the control service which unit this is, so that it can end everything in it. The app starts after that, so it cannot
+# name another unit. It says itself that it runs, and opens a window only when the service then gives it the agent's name.
+ExecStartPre=/bin/sh -c 'echo %i >&0'
+ExecStart=/opt/marrow/bin/files
+Environment=MARROW_FOR_AGENT=1
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=10
+TimeoutStopSec=5

@@ -29,6 +29,8 @@ priv struct MountNumber { it: i32 }
 priv struct Bounds {
     volume: Volume
     path: Vec<u8>
+    /// The one that `open_kept` was given, also for a folder further in.
+    grant: Grant
 }
 
 /// A volume as it is mounted in one place. A Btrfs subvolume has its own device, and each mount its own number.
@@ -92,13 +94,15 @@ pub fn Folder.identity(f: Folder) -> str needs { std.os.Libc, Identity } fails {
     out
 }
 
-/// Opens the folder at `path`, if it is the one with this `identity`. Whatever is opened from it must be on the same
-/// volume, or that fails with EXDEV. Listing and reading fail with STALE if the thing is no longer at its path when they end.
-pub fn open_kept(path: [u8], identity: str) -> Folder needs { std.os.Libc, Identity } fails { std.os.Errno } {
+/// Opens the granted folder, if it still is the one at its path. Whatever is opened from it must be on the same volume, or
+/// that fails with EXDEV. Listing and reading fail with STALE if the thing is no longer at its path when they end, or if the
+/// granted folder is not.
+pub fn open_kept(grant: Grant) -> Folder needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let path = std.bytes.of_str(grant.path)[0..].to_vec()
     let f = open_real(path)?
-    if (try f.identity()) is .Ok(now) && now == identity {
+    if (try f.identity()) is .Ok(now) && now == grant.identity {
         if (try volume_of(f.dir)) is .Ok(volume) {
-            f.bounds = .Some(Bounds { volume, path: path.to_vec() })
+            f.bounds = .Some(Bounds { volume, path, grant: grant.clone() })
             return f
         }
     }
@@ -106,10 +110,15 @@ pub fn open_kept(path: [u8], identity: str) -> Folder needs { std.os.Libc, Ident
     fail std.os.Errno { code: STALE }
 }
 
+/// The line of the grant that `open_kept` was given on the way here, or "" if it was not used.
+pub fn Folder.from(f: Folder) -> str { if f.bounds is .Some(b) { b.grant.line() } else { "" } }
+
 /// Fails unless what is open as `fd` is at `path`.
-priv fn is_at(f: Folder, fd: i32, path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn is_at(f: Folder, fd: i32, path: [u8]) needs { std.os.Libc, Identity } fails { std.os.Errno } {
     // The system adds " (deleted)" to the path of what has gone, but that can be part of a name too.
     if path_of(f.dir, fd)? != path || std.sys.stat_nlink(f.dir.fstatat_bytes(std.bytes.of_str(held(fd)), 0)?) == 0 {
         fail std.os.Errno { code: STALE }
     }
+    // Another folder can have taken the place of the granted one, with this put in it.
+    if f.bounds is .Some(b) { open_kept(b.grant)?.close() }
 }

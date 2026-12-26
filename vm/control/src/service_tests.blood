@@ -178,6 +178,44 @@ test "a question about files goes to a worker of this connection, and its answer
     }
 }
 
+test "what a files worker said never gets there whole after a change of the grants" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let big = "x".repeat(1_000_000)
+        for changes in [false, true] {
+            let (channel, reader) = pair()?
+            let (worker, far) = pair()?
+            let c = connection(channel)
+            c.worker = far
+            c.due = 1
+            let said = "ok ${big.len}\n${big}"
+            let sent: u64 = 0
+            while c.due != 0 {
+                sent += control.sys.send(worker, std.bytes.of_str(said)[sent..])?
+                hear_files(mut c)
+            }
+            assert c.begun && !c.out.is_empty()
+            // The worker ends, which changes nothing.
+            let _ = control.sys.Sys.close(worker)
+            hear_files(mut c)
+            assert c.worker == NONE
+            let got = taken(reader)?.len
+            if changes { c.grants = "1-2-3 /home/person/work\n" }
+            pass_on(mut c, [], 0, { _ => true })
+            assert (c.channel == NONE) == changes
+            while !changes && !c.out.is_empty() {
+                pass_on(mut c, [], 0, { _ => true })
+                got += taken(reader)?.len
+            }
+            assert (got == said.len) == !changes
+            if changes { assert taken(reader)? == "end" } else {
+                assert !c.files
+                let _ = control.sys.Sys.close(channel)
+            }
+            let _ = control.sys.Sys.close(reader)
+        }
+    }
+}
+
 fn connection(channel: i32) -> Connection { Connection { serial: 1, uid: 100u32, name: "one", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new() } }
 
 fn accept(listener: i32) -> i32 needs { std.os.Libc } fails { std.os.Errno } {

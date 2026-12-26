@@ -80,12 +80,19 @@ pub enum Inside {
     Nothing { why: str }
 }
 
-pub struct Preview { path: Vec<u8>, size: u64, inside: Inside, spot: marrow_ui.Spot = marrow_ui.Spot {} }
+/// `from` is as in `State`, and `file` is what was at `path` before it was read.
+pub struct Preview { path: Vec<u8>, from: str, file: Option<folders.Entry>, size: u64, inside: Inside, spot: marrow_ui.Spot = marrow_ui.Spot {} }
 
 pub struct State {
     dark: bool = false
     places: Vec<Place>
+    /// In a window that an agent opened, the file with what the person granted it. Its name is the agent's.
+    grants_at: Vec<u8> = []
+    grants: Vec<folders.Grant> = []
+    /// The folder on show, or nothing in the window of an agent that has none to show.
     path: Vec<u8> = []
+    /// The line of the grant that Files opened `path` with, or "" if it opened it in another way.
+    from: str = ""
     entries: Vec<folders.Entry> = []
     /// In the Bin, the path that each of `entries` came from, or nothing if that is not known. Otherwise empty.
     origins: Vec<Vec<u8>> = []
@@ -104,6 +111,7 @@ pub struct State {
     strip: Strip = .Nothing
     /// The path of what is on its way to another folder, or nothing.
     carry: Vec<u8> = []
+    carry_from: str = ""
     /// When the folder last changed, as `entries` knows it.
     changed: Option<std.time.Timestamp> = .None
     next_look: u64 = 0
@@ -139,8 +147,41 @@ priv fn quoted(name: [u8], most: u64 = 20) -> str { "“${marrow_ui.words(std.te
 
 /// The name of a folder: what the sidebar calls it, or else its own.
 priv fn called(s: State, path: [u8]) -> str {
+    if path.len() == 0 { return "Files" }
     for p in s.places { if p.path == path { return p.label.clone() } }
     std.text.from_utf8_lossy(folders.leaf(path))
+}
+
+/// The folders in the sidebar. For an agent they are those that the person granted it, because it may not see a window that
+/// shows any other. Somewhere else, the last row is the folder on show.
+/// shortcut: rows below the window's lower edge are out of sight. Make the sidebar scroll when agents get more than 14 folders.
+priv fn side(s: State) -> Vec<Place> {
+    if s.grants_at.len() == 0 { return s.places.clone() }
+    let out: Vec<Place> = []
+    let inside = s.path.len() == 0
+    for g in s.grants {
+        let path = std.bytes.of_str(g.path)[0..].to_vec()
+        if within(s.path, path) { inside = true }
+        out.push(Place { label: called(s, path), path })
+    }
+    if !inside { out.push(Place { label: called(s, s.path), path: s.path.clone() }) }
+    out
+}
+
+/// What the control service has to know about something on show, as `folders.covers` reads it.
+/// shortcut: a name that is no text hides the window from the agent. Write it in another way once agents can read such files.
+priv fn known(from: str, path: [u8]) -> str { "${from}\n${exact(path)}" }
+
+/// All that is on show and is not in a folder that is on show too.
+pub fn on_show(s: State) -> marrow_ui.Shows {
+    if s.grants_at.len() == 0 { return marrow_ui.Shows { title: "Files", paths: .None } }
+    let paths: Vec<str> = []
+    // The Bin says where each file came from, and that can be a folder that was not granted.
+    if s.path.len() > 0 { paths.push(known(if s.path == bin(s) { "" } else { s.from }, s.path)) }
+    if s.preview is .Some(p) { paths.push(known(p.from, p.path)) }
+    if s.carry.len() > 0 { paths.push(known(s.carry_from, s.carry)) }
+    for g in s.grants { paths.push(g.line()) }
+    marrow_ui.Shows { title: "Files", paths: .Some(paths) }
 }
 
 /// The current entry.
@@ -173,7 +214,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
     let name = if s.preview is .None && current(s) is .Some(e) { e.name.clone() } else { [] }
     match msg {
         // The sidebar says the same place again while the pointer is held down on it.
-        .Place { at } => if s.preview is .Some(_) || s.places[at].path != s.path { go(mut s, s.places[at].path.clone(), [], false) }
+        .Place { at } => {
+            // The person can have taken a folder back from the agent meanwhile.
+            let side = side(s)
+            if at < side.len() && (s.preview is .Some(_) || side[at].path != s.path) { go(mut s, side[at].path.clone(), [], false) }
+        }
         .Rows { does } => match does {
             .To { spot } => s.spot = spot
             .Open { at } => ask(mut s, at)
@@ -222,6 +267,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> (marrow_ui.Lo
         }
         .Move => if name.len() > 0 && gives(s) {
             s.carry = folders.join(s.path, name)
+            s.carry_from = s.from.clone()
             put_strip(mut s, .Nothing)
         }
         .MoveHere => if s.preview is .None && can_drop(s) { s.wish = .Drop }
@@ -400,7 +446,7 @@ pub fn settle(mut s: State, scene: ui.Scene<Msg>) {
     let across = marrow_ui.letters(room(s).w)
     if s.preview is .Some(p) && p.inside is .Text { raw, across: old, .. } && old != across {
         let lines = marrow_ui.text_lines(raw, across)
-        let now = Preview { path: p.path.clone(), size: p.size, inside: .Text { raw: raw.clone(), lines, across }, spot: p.spot }
+        let now = Preview { path: p.path.clone(), from: p.from.clone(), file: p.file.clone(), size: p.size, inside: .Text { raw: raw.clone(), lines, across }, spot: p.spot }
         s.preview = .Some(move now)
     }
 }
@@ -459,8 +505,9 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
     let rows: Vec<marrow_ui.Row> = []
     let at: u64 = 0
     let most: u64 = 0
-    for i in 0..s.places.len() {
-        let p = s.places[i]
+    let side = side(s)
+    for i in 0..side.len() {
+        let p = side[i]
         rows.push(marrow_ui.Row { label: p.label.clone() })
         // The place that the folder is in, however deep.
         if p.path.len() > most && within(s.path, p.path) {
@@ -468,8 +515,8 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, l: marrow_ui.Look) {
             most = p.path.len()
         }
     }
-    let side = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.side)) })
-    v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, pad: ui.Insets.all(GAP), style: side }) { mut v =>
+    let back = v.style(ui.Style { bg: .Some(marrow_ui.solid(l.side)) })
+    v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, pad: ui.Insets.all(GAP), style: back }) { mut v =>
         marrow_ui.list(mut v, l, "places", "Places", rows, at, { at => .Place { at } })
     }
 }
@@ -586,15 +633,19 @@ pub fn main() -> u8 {
         s.dark = c.look.dark
         s.wish = .Go { to: Was { path: to }, keep: false, focus: true }
         let .Some(opener) = marrow_ui.meet() else { return 2u8 }
+        if opener.agent != "" {
+            s.grants_at = std.bytes.of_str("/etc/marrow/folders/${opener.agent}")[0..].to_vec()
+            s.grants = grants_in(s.grants_at)
+            // A folder that was granted.
+            s.wish = .Go { to: Was { path: [] }, keep: false, focus: true }
+        }
         let sh = ui.Window.open(W, H, "Files", look(s).theme(), .Standard {})
         defer sh.close()
         sh.set_min_size(480.0, 300.0)
         // Before the first frame, so that the window opens with the folder in it.
         let came = tend(mut sh, mut s)
         let l = look(s)
-        // Private to agents until Files can say every path on show (docs/tickets/041-let-agents-see-their-windows-of-files.md).
-        let shows = marrow_ui.Shows { title: "Files", paths: .None }
-        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, about, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s, _ =>
+        marrow_ui.run(mut sh, opener, W, H, move s, l, menus, about, on_show, settle, draw, on) { mut sh, mut s, _ =>
             let first = std.mem.replace(mut came, .None)
             if move first is .Some(m) { return .Some(m) }
             if c.renew() {

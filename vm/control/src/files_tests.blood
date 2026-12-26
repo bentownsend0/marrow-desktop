@@ -1,7 +1,7 @@
 namespace control.files
 
 // A home with a granted folder `work` in it.
-fn home() -> (str, Grant) needs { std.test.Asserts, std.os.Libc, folders.Identity } fails { std.os.Errno } {
+fn home() -> (str, folders.Grant) needs { std.test.Asserts, std.os.Libc, folders.Identity } fails { std.os.Errno } {
     let root = std.os.temp_dir("/tmp", "marrow_files")?
     std.os.mkdir_all("${root}/work/plans")?
     let grant = given(root, "${root}/work")
@@ -10,11 +10,12 @@ fn home() -> (str, Grant) needs { std.test.Asserts, std.os.Libc, folders.Identit
 
 fn clean(root: str) needs { std.os.Libc } { let _ = try std.os.remove_all(root) }
 
-fn given(home: str, path: str) -> Grant needs { std.test.Asserts, std.os.Libc, folders.Identity } {
+fn given(home: str, path: str) -> folders.Grant needs { std.test.Asserts, std.os.Libc, folders.Identity } {
     let said = grant_in(home, path)
     assert said.ok
-    let (identity, path) = cut(said.text)
-    Grant { identity, path }
+    let grants = folders.grants(said.text)
+    assert grants.len() == 1
+    grants[0].clone()
 }
 
 fn put(path: str, text: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
@@ -23,7 +24,7 @@ fn put(path: str, text: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     std.os.write_all(fd, text)?
 }
 
-fn ask(grants: Vec<Grant>, what: str, path: str, more: str) -> Answer needs { std.os.Libc, folders.Identity } { answer(grants, "${what}\u{0}${path}\u{0}${more}") }
+fn ask(grants: Vec<folders.Grant>, what: str, path: str, more: str) -> Answer needs { std.os.Libc, folders.Identity } { answer(grants, "${what}\u{0}${path}\u{0}${more}") }
 
 const NOT_GRANTED: str = "You have not been granted this path."
 
@@ -75,7 +76,7 @@ test "an agent sees what is in a granted folder and nothing beside it" {
         std.os.symlink("..", "${home}/work/out")?
 
         assert ask(grants, "list", "", "") == Answer { ok: true, text: "The person has granted you these folders, with everything in them.\n{\"path\":\"${home}/work\"}\n" }
-        let none: Vec<Grant> = []
+        let none: Vec<folders.Grant> = []
         assert ask(none, "list", "", "") == Answer { ok: true, text: "The person has not granted you any folder.\n" }
         for path in ["${home}/work", "${home}/work/"] {
             let all = ask(grants, "list", path, "")
@@ -142,9 +143,9 @@ test "another folder at the granted path is not the granted one" {
         // A grant of the folder around it covers whatever is there.
         std.os.mkdir_all("${home}/top")?
         std.os.rename("${home}/work", "${home}/top/work")?
-        let both: Vec<Grant> = []
+        let both: Vec<folders.Grant> = []
         both.push(given(home, "${home}/top"))
-        both.push(Grant { identity: grants[0].identity.clone(), path: "${home}/top/work" })
+        both.push(folders.Grant { identity: grants[0].identity.clone(), path: "${home}/top/work" })
         assert ask(both, "read", "${home}/top/work/a", "0").ok
         // Also when a file is there now.
         std.os.rename("${home}/top/work", "${home}/top/then")?

@@ -9,7 +9,7 @@ priv fn kept(path: str) -> Folder needs { std.os.Libc, Identity } fails { std.os
     let identity = try f.identity()
     f.close()
     match identity {
-        .Ok(it) => open_kept(bytes(path), it)?
+        .Ok(it) => open_kept(Grant { identity: it.clone(), path: path.clone() })?
         .Err(e) => fail e
     }
 }
@@ -26,15 +26,15 @@ test "a folder has the same identity each time, and another one at its path does
         defer f.close()
         let first = f.identity()?
         assert first == f.identity()?
-        open_kept(bytes(path), first)?.close()
+        open_kept(Grant { identity: first.clone(), path: path.clone() })?.close()
         tool("mv", path, std.path.join(root, "old"))?
         std.os.mkdir_all(path)?
-        assert error(try { open_kept(bytes(path), first)?.close() }) == STALE
+        assert error(try { open_kept(Grant { identity: first.clone(), path: path.clone() })?.close() }) == STALE
         // The same folder at another path has the same identity.
-        open_kept(bytes(std.path.join(root, "old")), first)?.close()
+        open_kept(Grant { identity: first.clone(), path: std.path.join(root, "old") })?.close()
         // A link to it is not it.
         std.os.symlink("old", std.path.join(root, "link"))?
-        assert error(try { open_kept(bytes(std.path.join(root, "link")), first)?.close() }) != 0
+        assert error(try { open_kept(Grant { identity: first.clone(), path: std.path.join(root, "link") })?.close() }) != 0
     }
 }
 
@@ -85,6 +85,12 @@ test "nothing comes from a folder or a file that was moved while it was open" {
         assert error(try { let _ = inner.read(bytes("note"), 9)? }) == STALE
         assert error(try { let _ = f.search("note", Limits {})? }) == STALE
         tool("mv", std.path.join(root, "away"), std.path.join(root, "it"))?
+        assert inner.read(bytes("note"), 9)?.bytes == bytes("hello")
+        // Another folder takes the place of the granted one, and what was open is put in that. It is at its path then.
+        sh("cd ${root}; mv it away; mkdir it; mv away/in it/in")?
+        assert error(try { let _ = inner.list(9)? }) == STALE
+        assert error(try { let _ = inner.read(bytes("note"), 9)? }) == STALE
+        sh("cd ${root}; mv it/in away/in; rmdir it; mv away it")?
         assert inner.read(bytes("note"), 9)?.bytes == bytes("hello")
         // What was deleted is at no path, whatever the system calls it.
         write(inner, bytes("x"), "hello")?

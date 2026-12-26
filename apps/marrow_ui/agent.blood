@@ -7,8 +7,9 @@ namespace marrow_ui
 pub struct Shows {
     /// The window's title.
     title: str
-    /// The files and folders on show. `.None` is for something that no agent may ever see, such as an approval. It has no
-    /// default, so that an app cannot forget to say it.
+    /// The files and folders on show, each as `folders.covers` reads it: the line of the grant that the app went in with, a line
+    /// break, and the path. A path alone hides the window from the agent. `.None` is for something that no agent may ever see,
+    /// such as an approval. It has no default, so that an app cannot forget to say it.
     paths: Option<Vec<str>>
 }
 

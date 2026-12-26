@@ -1,6 +1,6 @@
 # 0011: Agents see windows through the control service
 
-Status: Accepted, 25 December 2026
+Status: Accepted, 25 December 2026. The paragraph on grants changed with ticket 041 and was accepted on 26 December 2026.
 
 ## Context
 
@@ -28,7 +28,7 @@ An agent that asks for such a window gets the same words as for one that does no
 
 **When an answer counts as given.** The service passes an answer to the agent's message reader, which gives the agent nothing until it has all of it. A change that the service hears of before it has handed over the last byte still counts. If the window then shows something else, or the agent may not see it any more, an answer that has not started to go out is thrown away and the agent hears so. One that is partly out ends the agent's connection, and the agent gets none of it. The list of windows follows the same rule, because titles can be as private as contents. A list that is still right after the change stays. A list is also wrong when a title, or whether the agent may see a window, changed and then changed back, because it no longer shows what happened. A change counts when all of the app's message about it has arrived. Right before each step the service reads what the agent's windows have sent. If they send more than it can read, the answer waits for five seconds at most. Then the agent hears that it has to ask again, or loses its connection if the answer is partly out. A reader that takes nothing more loses its connection after ten seconds. After the last byte the agent has the answer, whatever the window shows next.
 
-**Grants.** Until ticket 041, the service does not compare windows with what the agent was granted. An agent then sees only windows that show no file or folder.
+**Grants.** The service compares each path on show with the folders that the agent is granted at that moment ([0013](0013-a-files-worker-reads-granted-folders.md)). A path alone does not count, because another folder can have taken its place. So the app opens what it shows from the granted folder, as the files worker does: it compares the identity and goes on from there one name at a time, without following links. Before the path it then writes the line of that grant, which has the identity of the granted folder and its path. If the person takes the grant back, or grants a folder again after another one took its place, that line is no longer among the agent's grants. What the app opened in any other way has only a path, and hides the window. The Bin always does, because it says where each file came from. In an agent's window, the sidebar of Files has the granted folders in place of the person's.
 
 **Limits.** A tree has at most 256 KiB and a picture at most 2 MiB. The service never waits for an app. It does not check on one that nobody asks about, so a window whose app hangs keeps its place like any other, until its agent closes it or goes. An app that has not started in ten seconds, takes longer than five for an answer or for the rest of a message, or sends something wrong loses its connection, and the agent hears that the window is gone. The service checks the length of a picture and nothing else in it. The message reader turns it into text for the agent.
 
@@ -41,7 +41,8 @@ An agent that asks for such a window gets the same words as for one that does no
 - The control service now reads what built-in apps send. The names of files in a window can come from anywhere, so the service treats titles and trees as text without meaning.
 - An agent can read text in a window that somebody else wrote to mislead it. `screen.read` marks everything in a tree as contents of the window.
 - An answer that the service has handed over completely before it hears of a change stays with the agent, even if the agent has not read it yet. The service and the app are two programs, so a window can change in the instant between the last look and the handing over. The agent then has what the window showed just before, which it was allowed to see.
-- A picture has no images that the app loaded, such as a wallpaper or a preview, because those belong to the real window. The app that shows them first has to load them for the second drawing too.
+- Files looks once a second whether the granted folder is still at its path. When the person moves it away, its agent can still see for up to a second what was in it before. Taking the grant back works at once, because the service checks that itself.
+- A picture has no images that the app loaded, such as a preview in Files, because those belong to the real window. The app would have to load them for the second drawing too. Until ticket 011 adds that, an agent cannot see pictures that are in a granted folder, because `files.read` gives only text.
 - An app draws the window a second time for a picture. An agent that asks all the time costs the person's app time, and only in the windows of that agent.
 - `screen.read` and `screen.shot` do not work for Linux apps.
 - The menus stay with the menu bar ([0008](0008-apps-give-their-menus-to-the-menu-bar.md)), because it should work when the control service does not.

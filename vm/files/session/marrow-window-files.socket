@@ -1,0 +1,14 @@
+# Where the control service opens Files for an agent (docs/adr/0011). One connection is one window.
+[Unit]
+Description=Windows of Files for agents
+PartOf=marrow-session.target
+
+[Socket]
+# The folder of the person's session, which agent accounts cannot open.
+ListenStream=%t/marrow-window-files.sock
+SocketMode=0600
+Accept=yes
+# The control service has limits of its own (vm/control/src/windows.blood). A window that has just closed may still be
+# ending when the next one starts.
+MaxConnections=64
+TriggerLimitIntervalSec=0

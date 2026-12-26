@@ -340,7 +340,7 @@ priv fn visit(mut d: Desk, path: [u8]) needs { std.os.Libc, folders.Rename, fold
     turn(mut d)
 }
 
-priv fn there(path: str) -> bool needs { std.os.Libc } { !gone(bin_of(path)) }
+priv fn there(path: str) -> bool needs { std.os.Libc } { (try folders.follow(bin_of(path))) is .Ok(_) }
 
 /// Whether a screen reader finds `text`. `sees` compares letters of ASCII only.
 priv fn shows(d: Desk, text: str) -> bool { marrow_ui.tree(d.scene).contains(text) }
@@ -774,4 +774,289 @@ test "a size is short" {
         (0u64, "0 bytes"), (1u64, "1 byte"), (999u64, "999 bytes"), (1000u64, "1 KB"), (4096u64, "4 KB"), (999499u64, "999 KB")
         (1234567u64, "1.2 MB"), (12345678u64, "12 MB"), (999999999u64, "1 GB"), (5000000000000000u64, "5000 TB")
     ] { assert size_text(n) == want }
+}
+
+/// What `marrow-agent folders` writes for the agent, for a folder in the home folder.
+priv fn line_of(path: str) -> str needs { std.os.Libc, folders.Identity } fails { std.os.Errno } {
+    let f = folders.open(bin_of(path))?
+    defer f.close()
+    "${f.identity()?} ${path}\n"
+}
+
+/// Opens Files as an agent does, with what the person granted it in the file `grants`.
+priv fn agents(root: str, grants: str) -> Desk needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
+    let s = State { places: places(bin_of(root), []), grants_at: bin_of("${root}/lane"), grants: [], wish: .Go { to: Was { path: [] }, keep: false, focus: true } }
+    let _ = try write("${root}/lane", bin_of(grants))
+    s.grants = grants_in(s.grants_at)
+    let d = Desk { scene: ui.Scene.open<Msg>(256, W, H), sh: ui.Window.headless(look(s).theme()), s: move s }
+    d.scene.prefer(.Instant)
+    turn(mut d)
+    d
+}
+
+/// Another second goes by.
+priv fn later(mut d: Desk) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
+    d.s.next_look = 0
+    turn(mut d)
+}
+
+/// The rows of the sidebar. A screen reader hears the current one only.
+priv fn beside(d: Desk) -> str {
+    let out = ""
+    for p in side(d.s) { out.push("${if out == "" { "" } else { ", " }}${p.label}") }
+    out
+}
+
+/// Whether the control service lets the agent see the window, as it stands.
+priv fn seen(d: Desk, root: str) -> bool needs { std.os.Libc } {
+    let file = std.os.open("${root}/lane", std.os.O_RDONLY, 0) ?? return false
+    defer std.os.close_quiet(move file)
+    let text = std.bytes.Bytes.zeroed(65536)
+    let n = file.pread(mut text, 0) ?? 0
+    let grants = std.text.from_utf8_lossy(text.view_range(0, n))
+    let paths = on_show(d.s).paths ?? return false
+    for p in paths { if !folders.covers(grants, p) { return false } }
+    true
+}
+
+test "an agent sees its window of Files while that shows only what it was granted" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        std.os.symlink("../a letter.txt", "${root}/Documents/out")?
+        std.os.symlink("../nowhere", "${root}/Documents/lost")?
+        let documents = line_of("${root}/Documents")?
+        let empty = line_of("${root}/empty")?
+        let d = agents(root, "${documents}${empty}")
+        // The sidebar has the granted folders and none of the person's.
+        assert d.s.path == bin_of("${root}/Documents") && seen(d, root)
+        assert beside(d) == "Documents, empty" && sees(d, "Places, button, Documents")
+        // A folder and a file in it.
+        pick(mut d, "notes")
+        tap(mut d, .Enter)
+        assert d.s.path == bin_of("${root}/Documents/notes") && seen(d, root)
+        pick(mut d, "plan.md")
+        tap(mut d, .Enter)
+        assert d.s.preview is .Some(_) && shows(d, "one") && seen(d, root)
+        tap(mut d, .Escape)
+        // The other granted folder, from the sidebar.
+        let at = place(d, "Places, button")
+        press(mut d, at.x + 20.0, at.y + marrow_ui.ROW * 1.5)
+        assert d.s.path == bin_of("${root}/empty") && seen(d, root)
+        // Links out of the folder, also one that leads nowhere.
+        visit(mut d, bin_of("${root}/Documents"))
+        pick(mut d, "out")
+        tap(mut d, .Enter)
+        assert shows(d, "Dear council") && !seen(d, root)
+        tap(mut d, .Escape)
+        assert seen(d, root)
+        pick(mut d, "lost")
+        tap(mut d, .Enter)
+        assert shows(d, "This link leads nowhere.") && !seen(d, root)
+        tap(mut d, .Escape)
+        assert seen(d, root)
+        // The person takes the window somewhere else, and it says where.
+        visit(mut d, bin_of(root))
+        assert !seen(d, root) && beside(d) == "Documents, empty, Home" && sees(d, "Places, button, Home")
+        // A file that is on its way is on show too.
+        pick(mut d, "a letter.txt")
+        ctrl(mut d, .Char { ch: 'x' })
+        visit(mut d, bin_of("${root}/Documents"))
+        assert shows(d, "a letter.txt") && !seen(d, root) && beside(d) == "Documents, empty"
+        tap(mut d, .Escape)
+        assert !shows(d, "a letter.txt") && seen(d, root)
+    }
+}
+
+test "a grant that comes, goes or changes counts within a second" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = agents(root, "")
+        assert d.s.path == [] && seen(d, root) && shows(d, "No folder is granted to lane") && beside(d) == ""
+        // Nothing here can be changed or left upwards, and no key does harm.
+        new_folder(mut d)
+        tap(mut d, .Tab)
+        tap(mut d, .Enter)
+        assert d.s.path == [] && said(d) == ""
+        let documents = line_of("${root}/Documents")?
+        write("${root}/lane", bin_of(documents))?
+        later(mut d)
+        assert d.s.path == bin_of("${root}/Documents") && seen(d, root) && beside(d) == "Documents"
+        pick(mut d, "notes")
+        tap(mut d, .Enter)
+        // Taken back, with a preview open too.
+        pick(mut d, "plan.md")
+        tap(mut d, .Enter)
+        write("${root}/lane", [])?
+        assert !seen(d, root)
+        later(mut d)
+        assert !seen(d, root) && beside(d) == "notes"
+        tap(mut d, .Escape)
+        later(mut d)
+        assert !seen(d, root) && beside(d) == "notes"
+        // Granted again, and the way there leads from the folder again.
+        write("${root}/lane", bin_of(documents))?
+        later(mut d)
+        assert seen(d, root)
+        // Another folder with the same name is not the one that was granted.
+        tool("mv", "${root}/Documents", "${root}/before")?
+        std.os.mkdir_all("${root}/Documents/notes")?
+        write("${root}/Documents/notes/new", bin_of("new"))?
+        later(mut d)
+        assert shows(d, "new") && !seen(d, root)
+        // A window that opens now has nothing to show.
+        let e = agents(root, documents)
+        assert e.s.path == [] && seen(e, root) && shows(e, "The folders granted to lane are no longer there")
+        tool("rm", "-r", "${root}/Documents")?
+        tool("mv", "${root}/before", "${root}/Documents")?
+        later(mut e)
+        assert e.s.path == bin_of("${root}/Documents") && seen(e, root)
+        // A folder that was open before its grant came. It is old, because Files reads a new one again anyway.
+        tool("touch", "-d2020-01-01", "${root}/Downloads")?
+        visit(mut e, "${root}/Downloads")
+        assert !seen(e, root)
+        write("${root}/lane", bin_of("${documents}${line_of("${root}/Downloads")?}"))?
+        later(mut e)
+        assert seen(e, root)
+    }
+}
+
+/// Puts another folder in the place of `${root}/Documents`, with the same names and dates but other text in it. Once more, and
+/// the first one is back.
+priv fn swap(root: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let new = "cp -a Documents other && printf two > other/notes/plan.md && touch -r Documents/notes/plan.md other/notes/plan.md"
+    tool("sh", "-c", "cd ${root} && { [ -d other ] || { ${new}; }; } && mv Documents turn && mv other Documents && mv turn other")?
+}
+
+test "nothing counts as granted once another folder has the place of the granted one" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        tool("sh", "-c", "cd ${root} && touch -d2020-01-01 Documents/notes/plan.md Documents/notes Documents empty")?
+        let documents = line_of("${root}/Documents")?
+        let d = agents(root, "${documents}${line_of("${root}/empty")?}")
+
+        // A preview, though the file has the same date and size.
+        visit(mut d, bin_of("${root}/Documents/notes"))
+        pick(mut d, "plan.md")
+        tap(mut d, .Enter)
+        assert shows(d, "one") && seen(d, root)
+        swap(root)?
+        later(mut d)
+        assert shows(d, "two") && !seen(d, root)
+        swap(root)?
+        later(mut d)
+        assert shows(d, "one") && seen(d, root)
+        tap(mut d, .Escape)
+
+        // What the person opens before Files has looked again.
+        swap(root)?
+        tap(mut d, .Enter)
+        assert shows(d, "two") && !seen(d, root)
+        tap(mut d, .Escape)
+        swap(root)?
+        later(mut d)
+        swap(root)?
+        tool("mv", "${root}/Documents/notes/plan.md", "${root}/plan.md")?
+        tap(mut d, .Enter)
+        assert shows(d, "This file is no longer there.") && !seen(d, root)
+        tool("mv", "${root}/plan.md", "${root}/Documents/notes/plan.md")?
+        tap(mut d, .Escape)
+        swap(root)?
+
+        // The name in a strip is from the folder before.
+        visit(mut d, bin_of("${root}/Documents"))
+        pick(mut d, "notes")
+        tap(mut d, .F { n: 2u8 })
+        assert d.s.strip is .Name { .. } && seen(d, root)
+        later(mut d)
+        assert d.s.strip is .Name { .. }
+        swap(root)?
+        later(mut d)
+        assert d.s.strip is .Nothing && !seen(d, root)
+        swap(root)?
+        later(mut d)
+
+        // What is on its way has another name by now, which nobody granted.
+        pick(mut d, "notes")
+        ctrl(mut d, .Char { ch: 'x' })
+        visit(mut d, bin_of("${root}/empty"))
+        assert seen(d, root)
+        visit(mut d, bin_of("${root}/Documents"))
+        swap(root)?
+        later(mut d)
+        pick(mut d, "notes")
+        tap(mut d, .F { n: 2u8 })
+        type_in(mut d, "private")
+        tap(mut d, .Enter)
+        visit(mut d, bin_of("${root}/empty"))
+        assert shows(d, "private") && !seen(d, root)
+        tap(mut d, .Escape)
+        assert seen(d, root)
+    }
+}
+
+test "a preview follows its file" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let long = "a line\n".repeat(400)
+        write("${root}/Documents/notes/plan.md", bin_of(long))?
+        let d = agents(root, line_of("${root}/Documents")?)
+        visit(mut d, bin_of("${root}/Documents/notes"))
+        pick(mut d, "plan.md")
+        tap(mut d, .Enter)
+        tap(mut d, .End)
+        assert d.s.preview is .Some(_)
+        let .Some(p) = d.s.preview.clone() else { return }
+        let top = p.spot.top
+        assert top > 1000.0
+        write("${root}/Documents/notes/plan.md", bin_of("${long}the end"))?
+        later(mut d)
+        assert d.s.preview is .Some(now) && now.size == p.size + 7 && now.spot.top == top && seen(d, root)
+        // A link has its place. Where that leads is nothing for the agent to know.
+        tool("sh", "-c", "ln -sf '../../a letter.txt' ${root}/Documents/notes/plan.md")?
+        later(mut d)
+        assert shows(d, "A link has taken the place of this file.") && !seen(d, root)
+    }
+}
+
+test "the Bin is never for an agent to see" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let bin = "${root}/.local/share/Trash/files"
+        std.os.mkdir_all(bin)?
+        let d = agents(root, "${line_of("${root}/Documents")?}${line_of(bin)?}")
+        assert seen(d, root)
+        visit(mut d, bin_of(bin))
+        assert d.s.path == bin_of(bin) && !seen(d, root)
+    }
+}
+
+test "a change of the grants alone is drawn again" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        tool("touch", "-d2020-01-01", "${root}/Documents")?
+        let documents = line_of("${root}/Documents")?
+        let d = agents(root, documents)
+        d.s.next_look = 0
+        assert tend(mut d.sh, mut d.s) is .None
+        write("${root}/lane", bin_of("${documents}${line_of("${root}/empty")?}"))?
+        d.s.next_look = 0
+        assert tend(mut d.sh, mut d.s) is .Some(_)
+        d.s.next_look = 0
+        assert tend(mut d.sh, mut d.s) is .None
+    }
+}
+
+test "the person's own window says nothing to agents" {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+        let root = home()?
+        defer clean(root)
+        let d = start(root)
+        assert on_show(d.s).paths is .None && sees(d, "Places, button, Home")
+    }
 }
