@@ -164,7 +164,7 @@ def show(enough):
         while not enough:
             try:
                 caller, _ = listener.accept()
-            except TimeoutError:
+            except socket.timeout:   # a TimeoutError only from Python 3.10 on, and Apple's is 3.9
                 continue
             if places.acquire(blocking=False):
                 threading.Thread(target=serve, args=(caller, password, places), daemon=True).start()

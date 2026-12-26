@@ -1,6 +1,12 @@
 --- a/src/view-impl-common.c
 +++ b/src/view-impl-common.c
-@@ -28,12 +28,15 @@
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++/* Changed for Marrow, 26 December 2026: when a new window gets the keyboard */
+ /* view-impl-common.c: common code for shell view->impl functions */
+ #include <stdio.h>
+ #include <strings.h>
+@@ -28,12 +29,15 @@
  void
  view_impl_map(struct view *view)
  {
@@ -19,7 +25,13 @@
  	 * It's tempting to just never create the foreign-toplevel handle in the
 --- a/src/theme.c
 +++ b/src/theme.c
-@@ -1250,7 +1250,8 @@
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++/* Changed for Marrow, 26 December 2026: the shadow around round corners */
+ /*
+  * Theme engine for labwc
+  *
+@@ -1250,7 +1251,8 @@
   */
  static void
  shadow_corner_gradient(struct lab_data_buffer *buffer, int visible_size,
@@ -29,7 +41,7 @@
  {
  	if (!buffer) {
  		/* This type of shadow is disabled, do nothing */
-@@ -1269,8 +1270,8 @@
+@@ -1269,8 +1271,8 @@
  		uint8_t *pixel_row = &pixels[y * buffer->stride];
  		for (int x = 0; x < total_size; x++) {
  			/* x and y normalised against total shadow width */
@@ -40,7 +52,7 @@
  			/*
  			 * For Gaussian drop-off in 2d you can just calculate
  			 * the outer product of the horizontal and vertical
-@@ -1289,7 +1290,14 @@
+@@ -1289,7 +1291,14 @@
  			 */
  			bool in1 = x < inset && y < inset - titlebar_height;
  			bool in2 = x < inset - titlebar_height && y < inset;
@@ -56,7 +68,7 @@
  				alpha = 0.0;
  			}
  
-@@ -1309,6 +1317,13 @@
+@@ -1309,6 +1318,13 @@
  	int visible_size = theme->window[active].shadow_size;
  	/* How far inside the window the shadow inset begins */
  	int inset = (double)visible_size * SSD_SHADOW_INSET;
@@ -70,7 +82,7 @@
  	/* Total width including visible and obscured portion */
  	int total_size = visible_size + inset;
  
-@@ -1333,12 +1348,12 @@
+@@ -1333,12 +1349,12 @@
  	}
  
  	shadow_edge_gradient(theme->window[active].shadow_edge, visible_size,
@@ -89,7 +101,9 @@
  
 --- a/src/ssd/ssd-shadow.c
 +++ b/src/ssd/ssd-shadow.c
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++/* Changed for Marrow, 26 December 2026: the shadow around round corners */
  
  #include <assert.h>
  #include "common/scene-helpers.h"
@@ -97,7 +111,7 @@
  #include "labwc.h"
  #include "buffer.h"
  #include "ssd-internal.h"
-@@ -188,6 +189,8 @@
+@@ -188,6 +190,8 @@
  		double inset_proportion = SSD_SHADOW_INSET;
  		/* inset in actual pixels */
  		int inset = inset_proportion * (double)visible_shadow_width;

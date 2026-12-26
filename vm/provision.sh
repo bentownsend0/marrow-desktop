@@ -1,6 +1,7 @@
 #!/bin/bash
 # Turns a fresh Debian machine into the Marrow machine. `make vm` runs it as root inside the machine.
 # It is safe to run again. If it leaves /run/marrow-restart behind, restart the machine and run it once more.
+# In a release (release/build.sh) the folder built/ holds the finished programs. Then nothing is built here, and the tools for it are left out.
 set -Eeuo pipefail
 trap 'echo "FAILED: $0 line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")"; . ./pins.env
@@ -24,13 +25,28 @@ if [ "$have" != "$DEBIAN_SNAPSHOT" ] || ! cmp -s "$tmp/sources/marrow.sources" /
 fi
 # Debian's service drops all firewall rules when it stops, and an upgrade restarts it. Here they stay until new ones load.
 install -D -m 644 files/nftables-keep.conf /etc/systemd/system/nftables.service.d/marrow.conf; systemctl daemon-reload
+# These two finish what a run that was cut off, with the machine or without it, left half installed.
+dpkg --configure -a >/dev/null 2>&1 || true; apt-get install -qq -y --fix-broken >/dev/null
 apt-get full-upgrade -qq -y >/dev/null
 systemctl mask -q squid.service 2>/dev/null   # Debian would start one for everybody. Each agent gets its own instead.
+if [ -d built ]; then   # what the finished programs need to run, and what shows the desktop on the Mac (view.py)
+  tools="wayvnc libwlroots-0.18 libseat1 libsfdo0 librsvg2-2 libpangocairo-1.0-0 libfontconfig1 libfreetype6 libharfbuzz0b libsqlite3-0 libwayland-client0
+    libxcb1 libxcb-randr0 libxcb-ewmh2 libxcb-icccm4 libxkbcommon0 libegl1 libgles2 libvulkan1 ca-certificates"
+else
+  tools="clang-19 lld-19 llvm-19 musl-dev qemu-system-arm git make pkg-config unzip curl ca-certificates
+    libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev"
+fi
 apt-get install -qq -y --no-install-recommends >/dev/null \
   linux-image-arm64 btrfs-progs nftables polkitd dbus-user-session procps socat squid \
-  grim wlr-randr wtype wlrctl mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono \
-  clang-19 lld-19 llvm-19 musl-dev qemu-system-arm git make pkg-config unzip curl ca-certificates \
-  libfontconfig-dev libfreetype-dev libharfbuzz-dev libsqlite3-0 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev
+  grim wlr-randr wtype wlrctl mesa-vulkan-drivers fonts-inter fonts-jetbrains-mono $tools
+
+echo "== Firewall"
+# Before the restart and before anything that can start a proxy. It knows the proxies of the agents by their accounts.
+id marrow-proxy >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin marrow-proxy
+id marrow-relay >/dev/null 2>&1 || useradd --system --gid marrow-proxy --no-create-home --home-dir / --shell /usr/sbin/nologin marrow-relay
+nft --check --file files/nftables.conf   # stops here if it has a mistake, with the old rules still on
+install -m 644 files/nftables.conf /etc/nftables.conf
+systemctl enable -q nftables; systemctl reload-or-restart nftables
 if [[ $(uname -r) == *cloud* ]]; then
   # Debian's cloud kernel has no graphics, virtual input device or Btrfs.
   echo "linux-base linux-base/removing-running-kernel boolean false" | debconf-set-selections
@@ -70,13 +86,7 @@ install -D -m 644 files/agents/bridge-service.conf $units/marrow-agent-bridge-.s
 install -D -m 644 files/agents/bridge-socket.conf $units/marrow-agent-bridge-.socket.d/bridge.conf
 install -m 644 files/agents/pam /etc/pam.d/marrow-agent
 install -m 644 files/agents/polkit.rules /etc/polkit-1/rules.d/00-marrow-agents.rules
-# The proxies of the agents, and the accounts that the firewall knows them by.
-id marrow-proxy >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin marrow-proxy
-id marrow-relay >/dev/null 2>&1 || useradd --system --gid marrow-proxy --no-create-home --home-dir / --shell /usr/sbin/nologin marrow-relay
-# The rules come before anything that can start a proxy.
-nft --check --file files/nftables.conf   # stops here if it has a mistake, with the old rules still on
-install -m 644 files/nftables.conf /etc/nftables.conf
-systemctl enable -q nftables; systemctl reload-or-restart nftables
+# The proxies of the agents
 install -d -m 750 -g marrow-proxy /etc/marrow/addresses
 install -D -m 644 -t /usr/local/share/marrow/addresses files/network/addresses/*
 install -m 644 files/network/squid.conf /etc/marrow/
@@ -88,6 +98,12 @@ systemctl stop 'marrow-relay@*.service' 'marrow-proxy@*.service'   # the next co
 install -m 644 files/sshd.conf /etc/ssh/sshd_config.d/00-marrow.conf
 sshd -t; systemctl reload ssh
 
+if [ -d built ]; then
+  echo "== Marrow's programs"
+  install -m 755 built/labwc /usr/local/bin/
+  install -m 644 built/libwgpu_native.so /usr/local/lib/; ldconfig
+  install -D -m 755 -t /opt/marrow/bin built/bin/*
+else
 echo "== Blood $BLOOD_VERSION and wgpu-native"
 blood=/opt/blood-$BLOOD_VERSION-$BLOOD_SHA256   # another checksum means another folder
 if ! [ -e "$blood" ]; then
@@ -109,12 +125,17 @@ runuser -u dev -- bash -euo pipefail -c '
   git -c advice.detachedHead=false checkout -q --force "$2"
   [ "$(git rev-parse HEAD)" = "$2" ]
   git apply' - "$BLOOD_SOURCE_URL" "$BLOOD_SOURCE_COMMIT" < blood.patch   # correct colours, see docs/research/graphics.md
+fi
 
 echo "== Control service"
-# In the same places as in the repository, because the control service finds the library for folders through workspace.blood.
-chmod 711 "$tmp"; install -d "$tmp/marrow/vm"; cp -r ../workspace.blood ../pkg "$tmp/marrow/"; cp -r control "$tmp/marrow/vm/"; chown -R dev "$tmp/marrow"
-runuser -u dev -- env -C "$tmp/marrow/vm/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/marrow/marrow-control"
-install -m 755 "$tmp/marrow/marrow-control" /usr/local/libexec/
+control=built/marrow-control
+if [ ! -d built ]; then
+  # In the same places as in the repository, because the control service finds the library for folders through workspace.blood.
+  control=$tmp/marrow/marrow-control
+  chmod 711 "$tmp"; install -d "$tmp/marrow/vm"; cp -r ../workspace.blood ../pkg "$tmp/marrow/"; cp -r control "$tmp/marrow/vm/"; chown -R dev "$tmp/marrow"
+  runuser -u dev -- env -C "$tmp/marrow/vm/control" BLOOD_CC=clang-19 blood build control.main -o "$control"
+fi
+install -m 755 "$control" /usr/local/libexec/
 # From nothing each time, so that a machine that has had older versions works the same as a new one. systemd makes the other
 # folders, but not the two that reader-service.conf hides, and without them no reader starts.
 rm -rf /usr/local/lib/marrow-reader; install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
@@ -142,14 +163,14 @@ systemctl restart marrow-control.service; systemctl try-restart "marrow-door@*.s
 # Not before, because it works with all of these.
 install -m 755 files/agents/marrow-agent /usr/local/sbin/
 # `make fuzz` compares this, so that it does not test an older version than the one in the checkout.
-find pins.env control files/control ../workspace.blood ../pkg -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
+[ -d built ] || find pins.env control files/control ../workspace.blood ../pkg -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
 
 echo "== Desktop"
 # Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11. And it gives each new window the keyboard before its
 # rules can minimise the window, which labwc.patch turns round (docs/adr/0011). The patch also draws the shadow around round corners at the
 # bottom of a window, because labwc rounds only the top ones itself, and behind the whole of each corner when the shadow is small.
 labwc="$DEBIAN_SNAPSHOT $(sha256sum < labwc.patch)"
-if [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$labwc" ]; then
+if [ ! -d built ] && [ "$(cat /usr/local/lib/labwc.snapshot 2>/dev/null)" != "$labwc" ]; then
   apt-get build-dep -qq -y --no-install-recommends labwc >/dev/null
   mkdir "$tmp/labwc"; chown _apt "$tmp/labwc"; chmod 711 "$tmp"
   (cd "$tmp/labwc"; apt-get source -qq labwc >/dev/null; cd labwc-*/; patch -s -p1
@@ -169,7 +190,7 @@ install -m 644 files/marrow-desktop.service /etc/systemd/system/
 systemctl daemon-reload; systemctl mask -q --now getty@tty1.service
 systemctl enable -q marrow-desktop.service
 # A restart closes every open program, so only do it when something changed.
-desktop=$(cat files/labwc/* files/session/* files/window-theme files/fonts.conf files/marrow-desktop files/marrow-desktop.service /usr/local/bin/labwc /var/lib/marrow/packages | sha256sum)
+desktop=$(cat $(compgen -G 'built/bin/*' || true) files/labwc/* files/session/* files/window-theme files/fonts.conf files/marrow-desktop files/marrow-desktop.service /usr/local/bin/labwc /var/lib/marrow/packages | sha256sum)
 if [ "$(cat /var/lib/marrow/desktop 2>/dev/null)" != "$desktop" ]; then
   systemctl restart marrow-desktop.service; echo "$desktop" > /var/lib/marrow/desktop
 else systemctl start marrow-desktop.service; fi

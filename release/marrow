@@ -1,0 +1,83 @@
+#!/bin/bash
+# Marrow on a Mac. install.sh puts this in ~/.marrow, beside the rest of the release.
+# usage: marrow          opens the desktop, and first makes or updates its virtual machine when that is needed
+#        marrow stop     shuts the machine down
+#        marrow remove   deletes the machine with everything in it, and Marrow
+#        marrow check    only looks whether this Mac can run it
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); vm=marrow-desktop; dir=${LIMA_HOME:-$HOME/.lima}/$vm; export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+say() { echo "$*" >&2; }
+fail() { say "$*"; exit 1; }
+inside() { limactl shell --workdir / "$vm" "$@"; }
+status() { limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | sed -n "s/^$vm //p"; }
+# Marrow only touches a machine that it made itself. release/build.sh put this line in vm/marrow.yaml, and Lima keeps a copy of that.
+ours() { grep -qsx '# A release of Marrow made this machine.' "$dir/lima.yaml"; }
+nobody_elses() { [ ! -e "$dir" ] || ours || fail "Lima already has a machine called $vm, and Marrow did not make it. Marrow needs that name. Nothing was changed."; }
+# One Marrow at a time makes, updates, stops or removes the machine. The lock is on the home folder, so it leaves no file, and it ends with this program.
+lock() { exec 9< "$HOME"; python3 -Ic 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || fail "Marrow is busy in another window. Wait until that is done, and try again."; nobody_elses; }
+
+check() {
+  local problems='' have
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then fail "Marrow needs a Mac with Apple silicon (M1 or later)."; fi
+  [ "$(($(sysctl -n hw.memsize) >> 30))" -ge 8 ] || fail "Marrow needs a Mac with at least 8 GB of memory."
+  if ! have=$(limactl --version 2>/dev/null); then problems+="- Lima, which runs the virtual machine. With Homebrew: brew install lima. Other ways are at https://lima-vm.io"$'\n'
+  else
+    have=${have##* }; have=${have#v}; IFS=.- read -r major minor _ <<< "$have"
+    [ "$major" -gt 2 ] || { [ "$major" = 2 ] && [ "$minor" -ge 2 ]; } || problems+="- Lima 2.2 or later. This is $have. With Homebrew: brew upgrade lima"$'\n'
+  fi
+  nobody_elses
+  # Without these tools, /usr/bin/python3 only opens a window that offers them.
+  xcode-select -p >/dev/null 2>&1 || problems+="- Apple's Command Line Tools: xcode-select --install"$'\n'
+  if [ -z "$problems" ] && [ ! -e "$dir" ]; then
+    have=$(($(df -k "$HOME" | awk 'END { print $4 }') >> 20))
+    [ "$have" -ge 10 ] || problems+="- 10 GB of free disk space. This Mac has $have GB free"$'\n'
+  fi
+  [ -z "$problems" ] || fail "Marrow still needs this on your Mac:"$'\n'"${problems}Then run the same command again."
+}
+
+machine() {
+  local image cache version
+  lock
+  [ "$(status)" = Running ] || "$here/vm/settings.sh"   # Lima merges its own settings each time that it starts a machine
+  if [ ! -e "$dir" ]; then
+    say "Making the virtual machine. This happens once. It downloads about 700 MB and takes a few minutes."
+    image=$(sed -n 's/^- location: //p' "$here/vm/marrow.yaml")
+    cache=$HOME/Library/Caches/lima/download/by-url-sha256/$(printf %s "$image" | shasum -a 256 | cut -d' ' -f1)
+    [ ! -e "$cache" ] || cache=   # it was there before, so it is not Marrow's to delete
+    # Lima checks the checksum of the image. When this fails, it can leave half a machine.
+    limactl --log-level=warn create --tty=false --name="$vm" "$here/vm/marrow.yaml" >&2 || { ours && limactl delete --force "$vm" >/dev/null 2>&1; fail "The virtual machine could not be made. Nothing is left of it. Try again."; }
+    [ -z "$cache" ] || rm -rf "$cache"
+  fi
+  [ "$(status)" = Running ] || { say "Starting the machine."; limactl --log-level=error start --tty=false "$vm" >&2 9<&-; }
+  version=$(inside sh -c 'cat /var/lib/marrow/release 2>/dev/null || echo none')
+  if [ "$version" != "$(cat "$here/VERSION")" ]; then
+    # An update can start the desktop again. view.py holds this lock while the desktop is open.
+    exec 8>> "$dir/marrow-view.lock"
+    python3 -Ic 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || fail "The desktop is open, and an update would close every app in it. Press Control-C where Marrow runs, and then run $here/marrow"
+    say "Installing Marrow $(cat "$here/VERSION") in it."
+    COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C "$here" vm docs |
+      inside sudo sh -c 'rm -rf /var/lib/marrow/vm /var/lib/marrow/docs && mkdir -p /var/lib/marrow && tar -x -C /var/lib/marrow' &&
+      inside sudo /var/lib/marrow/vm/provision.sh >&2 && inside sudo tee /var/lib/marrow/release < "$here/VERSION" >/dev/null ||
+      fail "That did not work. Your files in the machine are still there. Run $here/marrow to try again."
+    exec 8>&-
+  fi
+  # For the clock in the menu bar.
+  version=$(readlink /etc/localtime) && inside sudo timedatectl set-timezone "${version##*/zoneinfo/}" || say "The clock may show another time zone."
+}
+
+case ${1-open}:$# in
+  open:0 | open:1) check; machine </dev/null; exec 9<&-; exec python3 -I "$here/vm/view.py" "$vm" ;;
+  stop:1) lock; now=$(status) || fail "Lima does not answer, so nothing was stopped."; [ "$now" != Running ] || limactl --log-level=error stop "$vm" ;;
+  remove:1)
+    lock
+    if [ -e "$dir" ]; then
+      read -r -p "This deletes the virtual machine and every file in it. Type yes to go on: " answer < /dev/tty
+      [ "$answer" = yes ] || fail "Nothing was deleted."
+      nobody_elses   # still, because the answer can take a while
+      limactl --log-level=error delete --force "$vm"
+    fi
+    [ "$here" != "$HOME/.marrow" ] || rm -rf "$HOME/.marrow"
+    say "Marrow is gone. Lima is still there." ;;
+  check:1) check ;;
+  *) fail "usage: marrow [stop | remove]" ;;
+esac

@@ -11,7 +11,7 @@ ASIDE := $(IN) unshare --map-root-user --mount
 # Sends a folder without the Mac's account names or extended attributes.
 SEND := COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C
 
-.PHONY: vm run desktop view shot vm-check isolation graphics pictures speed kernel check check-fast fuzz
+.PHONY: vm run desktop view shot vm-check release release-check isolation graphics pictures speed kernel check check-fast fuzz
 .DELETE_ON_ERROR:
 
 vm: ## Build the virtual machine, or bring it up to date
@@ -32,6 +32,12 @@ shot: ## Save a picture of the desktop to SHOT. Nothing is saved in the virtual 
 
 vm-check: ## Check the virtual machine, and that agent accounts are closed off. It stops all agents, so it runs only in a machine that you have set aside for tests
 	vm/check.sh '$(VM)'
+
+release: ## Make a release from the last commit, in build/release. FROM is the web folder where it will be
+	release/build.sh '$(VM)' '$(FROM)'
+
+release-check: ## Install the release in build/release from nothing, update it and remove it again, without touching your own machines. It takes about ten minutes
+	release/check.sh
 
 fuzz: ## Send random input to the message reader and the control service for 10 minutes, or for FOR seconds, after about a minute of tests in Blood. A failure in the live part names its SEED. Only for an up-to-date machine for tests, like vm-check
 	$(SEND) . vm/pins.env vm/control vm/files/control workspace.blood pkg/folders | $(ASIDE) sh -ec 'fail() { echo "FAILED: $$*" >&2; exit 1; }; \

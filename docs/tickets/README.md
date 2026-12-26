@@ -50,6 +50,8 @@ One ticket is one working session. Finished tickets move to [completed](complete
 
 Ticket 018 can wait until after 015, because ticket 013 found that labwc is enough.
 
+The first version that others can try ends with ticket 035. The project owner decided on 26 December 2026 to stop there. The other open tickets are parked.
+
 ## Kernel, second milestone
 
 | Ticket | Needs |
