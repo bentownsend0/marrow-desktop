@@ -1,7 +1,7 @@
-/// Lists, reads, searches and changes folders. Files uses it for the person, and the control service will use
-/// it for agents (ticket 020), so nothing here follows a link or opens anything but a folder or a file.
+/// Lists, reads, searches and changes folders. Files uses it for the person, and the control service uses
+/// it for agents, so nothing here follows a link or opens anything but a folder or a file.
 Package {
     name: "folders"
     src: "."
-    ffi: .Some { value: Ffi { symbols: ["renameat2"] } }
+    ffi: .Some { value: Ffi { symbols: ["renameat2", "fstatfs", "name_to_handle_at", "syscall"] } }
 }

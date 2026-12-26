@@ -57,11 +57,11 @@ pub fn Folder.move_to(f: Folder, name: [u8], to: Folder, new: [u8]) needs { std.
 /// Returns its name there. Whatever happens, both are whole and one of them is at `name`.
 ///
 /// `keep` must be a folder that only the caller can change: a failed edit takes its own file out of it again by name.
-/// Agents may not use this before ticket 020 adds the steps of ADR 0005. A save by another program just before the swap ends
+/// Agents may not use this before ticket 039 adds the steps of ADR 0005. A save by another program just before the swap ends
 /// up in `keep`, and nobody hears of it.
 /// shortcut: the new file is the caller's and has only the old one's plain rights, not its group, its list of other
-/// people's rights or its attributes. Ticket 020 adds those, before anything calls this.
-pub fn Folder.edit(f: Folder, name: [u8], text: [u8], keep: Folder) -> Vec<u8> needs { std.os.Libc, Rename } fails { std.os.Errno } {
+/// people's rights or its attributes. Ticket 039 adds those, before anything calls this.
+pub fn Folder.edit(f: Folder, name: [u8], text: [u8], keep: Folder) -> Vec<u8> needs { std.os.Libc, Rename, Identity } fails { std.os.Errno } {
     let old = f.entry(name)?
     if old.kind != Kind.File { fail std.os.Errno { code: std.os.EINVAL } }
     // Without the right to run with its owner's rights: that was given to the old text.
@@ -135,7 +135,7 @@ priv fn own(bin: [u8]) -> Folder needs { std.os.Libc } fails { std.os.Errno } {
 /// rules that desktops on Linux share (the Trash specification of freedesktop.org), so other programs understand it.
 /// Fails with EXDEV for a file on another volume, with EINVAL for the Bin itself and what is in it, and with EPERM for
 /// somebody else's Bin.
-pub fn Folder.bin(f: Folder, name: [u8], bin: [u8]) -> Vec<u8> needs { std.os.Libc, Rename, std.sys.Clock } fails { std.os.Errno } {
+pub fn Folder.bin(f: Folder, name: [u8], bin: [u8]) -> Vec<u8> needs { std.os.Libc, Rename, std.sys.Clock, Identity } fails { std.os.Errno } {
     std.os.validate_single_leaf_bytes_in(false, name)?
     make_all(bin)
     let trash = own(bin)?
@@ -144,7 +144,7 @@ pub fn Folder.bin(f: Folder, name: [u8], bin: [u8]) -> Vec<u8> needs { std.os.Li
 }
 
 /// Moves `name` to the open Bin `trash`.
-priv fn drop_in(f: Folder, name: [u8], trash: Folder) -> Vec<u8> needs { std.os.Libc, Rename, std.sys.Clock } fails { std.os.Errno } {
+priv fn drop_in(f: Folder, name: [u8], trash: Folder) -> Vec<u8> needs { std.os.Libc, Rename, std.sys.Clock, Identity } fails { std.os.Errno } {
     let from = join(f.path()?, name)
     for p in [FILES, NOTES] {
         let made = try trash.dir.mkdir_at_bytes(std.bytes.of_str(p), 0o700)
@@ -206,13 +206,13 @@ priv fn note_of(path: [u8]) -> Vec<u8> needs { std.sys.Clock } {
 priv const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
 
 /// Where `name` in the Bin came from. Fails with EINVAL if its note does not say so, or names a place in the Bin.
-pub fn came_from(bin: [u8], name: [u8]) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+pub fn came_from(bin: [u8], name: [u8]) -> Vec<u8> needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let trash = own(bin)?
     defer trash.close()
     noted(trash, name)?
 }
 
-priv fn noted(trash: Folder, name: [u8]) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+priv fn noted(trash: Folder, name: [u8]) -> Vec<u8> needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let info = trash.enter(std.bytes.of_str(NOTES))?
     defer info.close()
     let bad = std.os.Errno { code: std.os.EINVAL }
@@ -261,7 +261,7 @@ priv fn digit(b: u8) -> u8 {
 /// Puts `name` in the Bin back to `path`, where `came_from` said it came from. Fails with EEXIST if something is there by
 /// now, with ENOENT if its folder has gone, with ELOOP if a link now leads elsewhere on the way, and with STALE if another
 /// program has changed the note meanwhile, or put something else at `name`.
-pub fn put_back(bin: [u8], name: [u8], path: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+pub fn put_back(bin: [u8], name: [u8], path: [u8]) needs { std.os.Libc, Rename, Identity } fails { std.os.Errno } {
     let trash = own(bin)?
     defer trash.close()
     // Before its note is read.
@@ -273,14 +273,14 @@ pub fn put_back(bin: [u8], name: [u8], path: [u8]) needs { std.os.Libc, Rename }
 }
 
 /// Moves `name` out of the Bin to `to`, and calls it `new` there.
-pub fn take_out(bin: [u8], name: [u8], to: Folder, new: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+pub fn take_out(bin: [u8], name: [u8], to: Folder, new: [u8]) needs { std.os.Libc, Rename, Identity } fails { std.os.Errno } {
     let trash = own(bin)?
     defer trash.close()
     leave(trash, name, .None, to, new)?
 }
 
 /// Which file `name` in the Bin is, whatever it is called later.
-priv fn in_bin(trash: Folder, name: [u8]) -> Option<std.sys.FileId> needs { std.os.Libc } fails { std.os.Errno } {
+priv fn in_bin(trash: Folder, name: [u8]) -> Option<std.sys.FileId> needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let files = trash.enter(std.bytes.of_str(FILES))?
     defer files.close()
     files.id(name)?
@@ -293,7 +293,7 @@ priv fn Folder.id(f: Folder, name: [u8]) -> Option<std.sys.FileId> needs { std.o
 
 /// Moves `name` out of the Bin, and its note away. If that turns out to be another file than `it`, it goes back. When its
 /// name in the Bin is in use again by then, it stays in `to`. Either way this fails with STALE.
-priv fn leave(trash: Folder, name: [u8], it: Option<std.sys.FileId>, to: Folder, new: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } {
+priv fn leave(trash: Folder, name: [u8], it: Option<std.sys.FileId>, to: Folder, new: [u8]) needs { std.os.Libc, Rename, Identity } fails { std.os.Errno } {
     let files = trash.enter(std.bytes.of_str(FILES))?
     defer files.close()
     files.move_to(name, to, new)?

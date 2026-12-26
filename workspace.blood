@@ -1,0 +1,4 @@
+/// The packages that build where they lie. The apps are not here, because they build inside Blood's own source.
+Workspace {
+    members: ["pkg/folders", "vm/control"]
+}

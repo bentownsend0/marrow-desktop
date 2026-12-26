@@ -1,0 +1,116 @@
+namespace folders
+
+/// The error that `what` fails with, or 0.
+priv fn error(what: std.Result<(), std.os.Errno>) -> i32 { match what { .Ok(_) => 0, .Err(e) => e.code } }
+
+/// Opens the folder at `path` so that it keeps to it, as if it had just been granted.
+priv fn kept(path: str) -> Folder needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let f = open_real(bytes(path))?
+    let identity = try f.identity()
+    f.close()
+    match identity {
+        .Ok(it) => open_kept(bytes(path), it)?
+        .Err(e) => fail e
+    }
+}
+
+priv fn enters(f: Folder, name: str) needs { std.os.Libc, Identity } fails { std.os.Errno } { f.enter(bytes(name))?.close() }
+
+test "a folder has the same identity each time, and another one at its path does not" {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let path = std.path.join(root, "it")
+        std.os.mkdir_all(path)?
+        let f = open(bytes(path))?
+        defer f.close()
+        let first = f.identity()?
+        assert first == f.identity()?
+        open_kept(bytes(path), first)?.close()
+        tool("mv", path, std.path.join(root, "old"))?
+        std.os.mkdir_all(path)?
+        assert error(try { open_kept(bytes(path), first)?.close() }) == STALE
+        // The same folder at another path has the same identity.
+        open_kept(bytes(std.path.join(root, "old")), first)?.close()
+        // A link to it is not it.
+        std.os.symlink("old", std.path.join(root, "link"))?
+        assert error(try { open_kept(bytes(std.path.join(root, "link")), first)?.close() }) != 0
+    }
+}
+
+test "a volume that cannot tell its folders apart has no identity to give" {
+    provide { std.os.Libc, Identity } {
+        let f = open(bytes("/proc"))?
+        defer f.close()
+        assert error(try { let _ = f.identity()? }) == std.os.ENOTSUP
+    }
+}
+
+test "a folder that keeps to its path does not lead to another volume" {
+    provide { std.os.Libc, Identity } {
+        let all = kept("/")?
+        defer all.close()
+        assert error(try enters(all, "proc")) == std.os.EXDEV
+        assert error(try enters(all, "dev")) == std.os.EXDEV
+        // The list has only its name, because asking for more can take for ever.
+        assert error(try { let _ = all.entry(bytes("proc"))? }) == std.os.EXDEV
+        let there = false
+        for e in all.list(999)?.entries { if e.name == bytes("proc") { there = e.kind == Kind.Folder && e.modified.ns == 0 } }
+        assert there
+        // What is entered from it keeps to its path as well.
+        let etc = all.enter(bytes("etc"))?
+        defer etc.close()
+        assert etc.read(bytes("passwd"), 5)?.bytes == bytes("root:")
+        let free = open(bytes("/"))?
+        defer free.close()
+        enters(free, "proc")?
+    }
+}
+
+test "nothing comes from a folder or a file that was moved while it was open" {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        std.os.mkdir_all(std.path.join(root, "it/in"))?
+        let f = kept(std.path.join(root, "it"))?
+        defer f.close()
+        let inner = f.enter(bytes("in"))?
+        defer inner.close()
+        write(inner, bytes("note"), "hello")?
+        assert inner.list(9)?.entries.len() == 1
+        assert inner.read(bytes("note"), 9)?.bytes == bytes("hello")
+        assert f.search("note", Limits {})?.found.len() == 1
+        tool("mv", std.path.join(root, "it"), std.path.join(root, "away"))?
+        assert error(try { let _ = inner.list(9)? }) == STALE
+        assert error(try { let _ = inner.read(bytes("note"), 9)? }) == STALE
+        assert error(try { let _ = f.search("note", Limits {})? }) == STALE
+        tool("mv", std.path.join(root, "away"), std.path.join(root, "it"))?
+        assert inner.read(bytes("note"), 9)?.bytes == bytes("hello")
+        // What was deleted is at no path, whatever the system calls it.
+        write(inner, bytes("x"), "hello")?
+        let it = hold(inner, bytes("x"))?
+        defer std.os.DirFd.close_quiet(move it)
+        is_at(inner, it.raw_fd(), bytes("${root}/it/in/x"))?
+        std.os.unlink("${root}/it/in/x")?
+        assert error(try is_at(inner, it.raw_fd(), bytes("${root}/it/in/x (deleted)"))) == STALE
+        // Deleted, a folder has nothing in it.
+        tool("rm", "-r", std.path.join(root, "it"))?
+        assert error(try { let _ = inner.list(9)? }) == std.os.ENOENT
+    }
+}
+
+test "a file can be read from the middle" {
+    provide { std.os.Libc, Identity } {
+        let root = std.os.temp_dir("/tmp", "marrow_folders")?
+        defer clean(root)
+        let f = open(bytes(root))?
+        defer f.close()
+        write(f, bytes("a"), "0123456789")?
+        let part = f.read(bytes("a"), 3, 4)?
+        assert part.bytes == bytes("456")
+        assert part.size == 10
+        assert f.read(bytes("a"), 3, 9)?.bytes == bytes("9")
+        assert f.read(bytes("a"), 3, 10)?.bytes.len() == 0
+        assert f.read(bytes("a"), 3, 99)?.bytes.len() == 0
+    }
+}

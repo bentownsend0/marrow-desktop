@@ -4,24 +4,24 @@ namespace folders
 /// The error that a change fails with, or 0.
 priv fn gave<T>(r: std.Result<T, std.os.Errno>) -> i32 { match r { .Ok(_) => 0, .Err(e) => e.code } }
 
-priv fn text(f: Folder, name: [u8]) -> str needs { std.os.Libc } fails { std.os.Errno } { std.text.from_utf8_lossy(f.read(name, 1000)?.bytes) }
+priv fn text(f: Folder, name: [u8]) -> str needs { std.os.Libc, Identity } fails { std.os.Errno } { std.text.from_utf8_lossy(f.read(name, 1000)?.bytes) }
 
 priv fn part(bin: [u8], name: str) -> Folder needs { std.os.Libc } fails { std.os.Errno } { open(join(bin, bytes(name)))? }
 
 /// How many names a folder in the Bin has.
-priv fn count(bin: [u8], name: str) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+priv fn count(bin: [u8], name: str) -> u64 needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let f = part(bin, name)?
     defer f.close()
     f.list(1000)?.entries.len()
 }
 
 /// Puts `name` back to where its note says.
-priv fn back(bin: [u8], name: [u8]) needs { std.os.Libc, Rename } fails { std.os.Errno } { put_back(bin, name, came_from(bin, name)?)? }
+priv fn back(bin: [u8], name: [u8]) needs { std.os.Libc, Rename, Identity } fails { std.os.Errno } { put_back(bin, name, came_from(bin, name)?)? }
 
 priv fn sh(script: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { tool("sh", "-c", script)? }
 
 test "a name in use is never taken, whatever has it" {
-    provide { std.os.Libc, std.sys.SystemProcess, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -56,7 +56,7 @@ test "a name in use is never taken, whatever has it" {
 }
 
 test "every name that a file can have survives a move, the Bin and the way back" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -110,7 +110,7 @@ test "a second name keeps its ending and fits" {
 }
 
 test "files with the same name live side by side in the Bin, and each goes back to its own place" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -163,7 +163,7 @@ priv fn Folder.kept(move f: Folder, name: str) -> std.sys.CStat needs { std.os.L
 }
 
 test "links move as links, and nothing goes back through one" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -214,7 +214,7 @@ test "links move as links, and nothing goes back through one" {
 }
 
 test "a file that took the name of another in the Bin does not go to that one's place" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -237,7 +237,7 @@ test "a file that took the name of another in the Bin does not go to that one's 
 }
 
 test "a note from another program is not trusted" {
-    provide { std.os.Libc, std.sys.SystemProcess, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -282,7 +282,7 @@ test "a note from another program is not trusted" {
 }
 
 test "without rights nothing moves" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         defer { let _: Option<()> = try sh("chmod -R u+rwx ${root}") }
@@ -318,7 +318,7 @@ test "without rights nothing moves" {
 }
 
 test "an edit keeps every version from before" {
-    provide { std.os.Libc, std.sys.SystemProcess, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -342,7 +342,7 @@ test "an edit keeps every version from before" {
 }
 
 test "nothing moves to another volume" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let far = std.os.temp_dir("/dev/shm", "marrow_folders")?
@@ -362,7 +362,7 @@ test "nothing moves to another volume" {
 }
 
 test "a full disk leaves everything as it was" {
-    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename } {
+    provide { std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Rename, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         // A small disk that only this test sees. It goes with the process that made it.

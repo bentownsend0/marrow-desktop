@@ -97,4 +97,4 @@ The claim is a Linux write lease. The kernel takes it back 45 seconds after anot
 
 ## Not covered
 
-The tests did not cover SSH sign-in, screenshots or the approval prompt. Tickets 012, 013 and 024 do. They also did not cover a folder that an agent reaches in both ways at once, which tickets 020, 022 and 030 do.
+The tests did not cover SSH sign-in, screenshots or the approval prompt. Tickets 012, 013 and 024 do. They also did not cover a folder that an agent reaches in both ways at once, which tickets 039, 022 and 030 do.

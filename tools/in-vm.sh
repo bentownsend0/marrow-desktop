@@ -59,13 +59,17 @@ out.close()'
 # checks may use most of the memory, and if it runs out they are stopped first. The copy
 # is in their own /var/tmp, because Blood keeps over 100 MB for each package beside it,
 # and in memory that would count too. PrivateTmp=yes puts that folder on disk.
+# DynamicUser=yes would give an account without the first line, but it also refuses openat2,
+# which pkg/folders needs. The four settings from NoNewPrivileges on are the others that it brings.
+limactl shell --workdir / "$vm" sudo systemd-sysusers --inline 'u marrow-check - "Runs the checks"' < /dev/null >&2
 files |
   limactl shell --workdir / "$vm" sudo systemd-run --quiet --wait --pipe --collect \
-    -p User=marrow-check -p DynamicUser=yes -p PrivateNetwork=yes -p PrivateTmp=yes -p RuntimeMaxSec=600 \
+    -p User=marrow-check -p PrivateNetwork=yes -p PrivateTmp=yes -p RuntimeMaxSec=600 \
     -p RestrictAddressFamilies='AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
     -p SystemCallFilter='~io_uring_setup io_uring_enter io_uring_register' -p SystemCallErrorNumber=ENOSYS \
     -p MemoryMax=75% -p OOMScoreAdjust=1000 -p OOMPolicy=continue \
-    -p CacheDirectory=marrow-check -p TemporaryFileSystem='/run:ro /mnt:mode=1777,size=2g' \
+    -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=read-only -p RemoveIPC=yes \
+    -p CacheDirectory=marrow-check -p CacheDirectoryMode=0700 -p TemporaryFileSystem='/run:ro /mnt:mode=1777,size=2g' \
     -p BindReadOnlyPaths=/var/lib/dev/blood:/mnt/blood -E BLOOD_SOURCE=/mnt/blood \
     -E HOME=/var/cache/marrow-check -E GIT_CONFIG_GLOBAL=/tmp/gitconfig \
     bash -ec 'git config --global safe.directory /mnt/blood/.git

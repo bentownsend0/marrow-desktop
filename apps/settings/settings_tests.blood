@@ -4,7 +4,7 @@ namespace settings
 priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
 
 /// Opens Settings for the person whose home folder is `root`.
-priv fn start(root: str) -> Desk needs { std.os.Libc, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
+priv fn start(root: str) -> Desk needs { std.os.Libc, folders.Identity, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
     std.sys.Env.Test.set("XDG_CONFIG_HOME", "${root}/.config")
     let s = open(root)
     let d = Desk { scene: ui.Scene.open<Msg>(256, W, H), sh: ui.Window.headless(look(s).theme()), s: move s }
@@ -14,7 +14,7 @@ priv fn start(root: str) -> Desk needs { std.os.Libc, std.sys.Env, std.sys.Env.T
 }
 
 /// What the running window does between two inputs, and the frame after it.
-priv fn turn(mut d: Desk) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
+priv fn turn(mut d: Desk) needs { std.os.Libc, folders.Identity, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
     if tend(mut d.sh, mut d.s) is .Some(m) { let _ = marrow_ui.give(mut d.scene, mut d.s, m, look(d.s), menus, settle, draw, on) }
     d.scene.invalidate()
     feed(mut d, .Key { key: .F { n: 12u8 } })
@@ -27,15 +27,15 @@ priv fn feed(mut d: Desk, ev: ui.Input) {
     }
 }
 
-priv fn send(mut d: Desk, ev: ui.Input) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
+priv fn send(mut d: Desk, ev: ui.Input) needs { std.os.Libc, folders.Identity, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
     feed(mut d, ev)
     turn(mut d)
 }
 
-priv fn tap(mut d: Desk, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key, mods }) }
+priv fn tap(mut d: Desk, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.os.Libc, folders.Identity, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key, mods }) }
 
 /// Goes on with Tab to the control whose name starts with `want`, and looks at the ring on the way.
-priv fn walk(mut d: Desk, want: str) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
+priv fn walk(mut d: Desk, want: str) needs { std.os.Libc, folders.Identity, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
     for _ in 0..4u64 {
         tap(mut d, .Tab)
         assert marrow_ui.ring(d.scene, d.sh, look(d.s)) == ""
@@ -70,7 +70,7 @@ priv fn home(root: str) needs { std.sys.Fs } fails { std.sys.IoError, image.Erro
 }
 
 test "the keyboard reaches and names everything, and the look changes in every window" {
-    provide { std.os.Libc, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Identity, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer { dir.close_quiet() }
         let root = dir.path()
@@ -100,7 +100,7 @@ test "the keyboard reaches and names everything, and the look changes in every w
 }
 
 test "the arrow keys and the pointer choose a wallpaper, and it is still there after a restart" {
-    provide { std.os.Libc, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Identity, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer { dir.close_quiet() }
         let root = dir.path()
@@ -137,7 +137,7 @@ test "the arrow keys and the pointer choose a wallpaper, and it is still there a
 }
 
 test "a new picture comes into the list, and the current row stays at its picture" {
-    provide { std.os.Libc, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Identity, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer { dir.close_quiet() }
         let root = dir.path()
@@ -157,7 +157,7 @@ test "a new picture comes into the list, and the current row stays at its pictur
 }
 
 test "a choice that cannot be saved says so" {
-    provide { std.os.Libc, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Identity, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer { dir.close_quiet() }
         // A file where the folder must come.
@@ -170,7 +170,7 @@ test "a choice that cannot be saved says so" {
 }
 
 test "a long sentence stands in the smallest window, and too many files are not kept quiet" {
-    provide { std.os.Libc, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Identity, std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
         let dir = std.r#test.TempDir.new()?
         defer { dir.close_quiet() }
         let bad = "${dir.path()}/Pictures/${"W".repeat(40)}.png"

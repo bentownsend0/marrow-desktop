@@ -6,7 +6,7 @@ priv struct Desk { scene: ui.Scene<Msg>, sh: ui.Window, s: State }
 priv fn bin_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 
 /// Opens Files with `root` as the home folder.
-priv fn start(root: str) -> Desk needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn start(root: str) -> Desk needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     let s = State { places: places(bin_of(root), []) }
     s.wish = .Go { to: Was { path: s.places[0].path.clone() }, keep: false, focus: true }
     let d = Desk { scene: ui.Scene.open<Msg>(256, W, H), sh: ui.Window.headless(look(s).theme()), s: move s }
@@ -16,7 +16,7 @@ priv fn start(root: str) -> Desk needs { std.os.Libc, folders.Rename, std.sys.Cl
 }
 
 /// What the running window does between two inputs, and the frame after it.
-priv fn turn(mut d: Desk) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn turn(mut d: Desk) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     if tend(mut d.sh, mut d.s) is .Some(m) { let _ = marrow_ui.give(mut d.scene, mut d.s, m, look(d.s), menus, settle, draw, on) }
     d.scene.invalidate()
     feed(mut d, .Key { key: .F { n: 12u8 } })
@@ -30,13 +30,13 @@ priv fn feed(mut d: Desk, ev: ui.Input, repeat: bool = false) {
     }
 }
 
-priv fn send(mut d: Desk, ev: ui.Input) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn send(mut d: Desk, ev: ui.Input) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     feed(mut d, ev)
     turn(mut d)
 }
 
-priv fn tap(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key }) }
-priv fn ctrl(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key, mods: ui.Mods { cmd: true } }) }
+priv fn tap(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key }) }
+priv fn ctrl(mut d: Desk, key: ui.KeyIn) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key, mods: ui.Mods { cmd: true } }) }
 
 priv fn name(d: Desk) -> str { d.scene.a11y.speak(d.scene.focused()) }
 priv fn ring(d: Desk) -> str { marrow_ui.ring(d.scene, d.sh, look(d.s)) }
@@ -52,13 +52,13 @@ priv fn place(d: Desk, label: str) -> ui.Rect {
     ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
 }
 
-priv fn press(mut d: Desk, x: f32, y: f32) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn press(mut d: Desk, x: f32, y: f32) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     send(mut d, .Down { x, y })
     send(mut d, .Up { x, y })
 }
 
 /// Makes the entry called `name` the current one.
-priv fn pick(mut d: Desk, name: str) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn pick(mut d: Desk, name: str) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     for i in 0..d.s.rows.len() {
         if d.s.entries[d.s.rows[i]].text() == name {
             d.s.spot = marrow_ui.Spot { at: i, find: true }
@@ -109,7 +109,7 @@ priv fn home() -> str needs { std.os.Libc, std.sys.Process } fails { std.os.Errn
 }
 
 test "the window opens on the home folder, and the keyboard goes through all of it" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -133,7 +133,7 @@ test "the window opens on the home folder, and the keyboard goes through all of 
 }
 
 test "Enter goes into a folder, and Back and Enclosing Folder come out at the same place" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -164,7 +164,7 @@ test "Enter goes into a folder, and Back and Enclosing Folder come out at the sa
 }
 
 test "the sidebar shows where the person is, and goes back to a place from inside it" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -184,7 +184,7 @@ test "the sidebar shows where the person is, and goes back to a place from insid
 }
 
 test "texts and pictures are shown, and everything else says why not" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -217,7 +217,7 @@ test "texts and pictures are shown, and everything else says why not" {
 }
 
 test "a link leads to its folder under the folder's own name, and what is closed says so" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -235,7 +235,7 @@ test "a link leads to its folder under the folder's own name, and what is closed
 }
 
 test "odd names are shown on one line" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = std.os.temp_dir("/tmp", "marrow_files")?
         defer clean(root)
         let long = "${"x".repeat(200)} the end.txt"
@@ -258,7 +258,7 @@ test "odd names are shown on one line" {
 }
 
 test "a folder that changes is read again, with the same file current" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -278,7 +278,7 @@ test "a folder that changes is read again, with the same file current" {
 }
 
 test "Open opens the entry it was asked for, also when hidden files come on show before it" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -291,7 +291,7 @@ test "Open opens the entry it was asked for, also when hidden files come on show
 }
 
 test "a preview says when its file has gone, and a name that is no text is told apart" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -312,7 +312,7 @@ test "a preview says when its file has gone, and a name that is no text is told 
 }
 
 test "the current entry is one that is on show" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -327,15 +327,15 @@ test "the current entry is one that is on show" {
 }
 
 /// Writes `text` over what is in the field.
-priv fn type_in(mut d: Desk, text: str) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn type_in(mut d: Desk, text: str) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     ctrl(mut d, .Char { ch: 'a' })
     send(mut d, .Commit { text: text.clone() })
 }
 
-priv fn new_folder(mut d: Desk) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true, shift: true } }) }
+priv fn new_folder(mut d: Desk) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } { send(mut d, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true, shift: true } }) }
 
 /// Goes to a folder as Files itself does.
-priv fn visit(mut d: Desk, path: [u8]) needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+priv fn visit(mut d: Desk, path: [u8]) needs { std.os.Libc, folders.Rename, folders.Identity, std.sys.Clock, ui.WindowHost } {
     go(mut d.s, path.to_vec(), [], true)
     turn(mut d)
 }
@@ -354,7 +354,7 @@ priv fn said(d: Desk) -> str {
 }
 
 test "a new folder is made from the keyboard, and a name that will not do says why" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -393,7 +393,7 @@ test "a new folder is made from the keyboard, and a name that will not do says w
 }
 
 test "a new name never takes the place of another file, and an unchanged one changes nothing" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -434,7 +434,7 @@ test "a new name never takes the place of another file, and an unchanged one cha
 }
 
 test "the current file stays in view when words come above the files" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         for i in 10..50u64 { write("${root}/empty/file ${i}", [])? }
@@ -465,7 +465,7 @@ test "the current file stays in view when words come above the files" {
 }
 
 test "a move goes on from folder to folder, and says why when it cannot end there" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -515,7 +515,7 @@ test "a move goes on from folder to folder, and says why when it cannot end ther
 }
 
 test "what goes to the Bin comes back from it, and never over something else" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -551,7 +551,7 @@ test "what goes to the Bin comes back from it, and never over something else" {
 }
 
 test "the Bin says where each file came from, and hides none" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -603,7 +603,7 @@ test "the Bin says where each file came from, and hides none" {
 }
 
 test "a key that is held down puts no file in the Bin, or back" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -626,7 +626,7 @@ test "a key that is held down puts no file in the Bin, or back" {
 }
 
 test "the Bin is where the system says, and a link is no Bin" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         assert bin(State { places: places(bin_of(root), bin_of("${root}/empty")) }) == bin_of("${root}/empty/Trash/files")
@@ -649,7 +649,7 @@ test "the Bin is where the system says, and a link is no Bin" {
 }
 
 test "while the person writes a name, the keys for files work on the text" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -668,7 +668,7 @@ test "while the person writes a name, the keys for files work on the text" {
 }
 
 test "a folder that the person may not change stays as it is, and says so" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         write("${root}/empty/kept", [])?
@@ -695,7 +695,7 @@ test "a folder that the person may not change stays as it is, and says so" {
 }
 
 test "words above the files fit, also in the narrowest window" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)
@@ -751,7 +751,7 @@ priv fn tall(d: Desk) -> str {
 }
 
 test "a double press opens, and the icons go in rows" {
-    provide { std.os.Libc, folders.Rename, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
+    provide { std.os.Libc, folders.Rename, folders.Identity, std.sys.SystemProcess, std.sys.Clock.Live, ui.WindowHost } {
         let root = home()?
         defer clean(root)
         let d = start(root)

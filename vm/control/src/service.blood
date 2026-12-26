@@ -14,6 +14,9 @@ const STOPS: str = "/run/marrow-agents-stopped"
 // It exists while the person allows agents, also after a restart.
 const ALLOWED: str = "/var/lib/marrow/agents/allowed"
 const READERS: str = "/run/marrow/readers"
+const WORKERS: str = "/run/marrow/files"
+// Where `marrow-agent folders` keeps the folders that each agent was granted.
+const GRANTS: str = "/etc/marrow/folders"
 const CGROUPS: str = "/sys/fs/cgroup/agents.slice"
 const EACH: u64 = 8u64
 const START_MS: u64 = 10_000u64
@@ -27,6 +30,10 @@ const READ_MS: u64 = 10_000u64
 
 // An answer waits this long for windows that say more than one turn can read.
 const UNSURE_MS: u64 = 5_000u64
+
+// A files worker that has not answered in this time may be stuck on a volume that never does.
+const FILES_MS: u64 = 10_000u64
+const FILES_BYTES: u64 = 0x10_0000u64
 
 struct Connection {
     // Never the same for two connections.
@@ -53,12 +60,18 @@ struct Connection {
     list: str = ""
     // The reader has some of it.
     begun: bool = false
+    // This connection's files worker, from the first question about files on.
+    worker: i32 = NONE
+    // When its answer has to be here, or 0 when it has no question. Then what it said so far, and the grants it got.
+    due: u64 = 0
+    said: std.bytes.Bytes = std.bytes.Bytes.new()
+    grants: str = ""
 }
 
 // The highest number that a window of this agent had.
 struct Last { uid: u32, id: u64 }
 
-enum Heard { Part, Wrong, Whoami, Windows, Open { app: str }, Read { id: u64 }, Shot { id: u64 }, Close { id: u64 } }
+enum Heard { Part, Wrong, Whoami, Windows, Open { app: str }, Read { id: u64 }, Shot { id: u64 }, Close { id: u64 }, Files { asked: str } }
 
 pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } fails { std.os.Errno } {
     std.os.fcntl_nonblocking(0i32, true)?
@@ -77,10 +90,16 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
             if c.channel != NONE && c.kill == NONE && now >= c.opened + START_MS { end(mut c, "its reader did not start") }
             if c.channel != NONE && c.kill == NONE { first = std.num.min(first, c.opened + START_MS) }
             if !c.out.is_empty() { first = std.num.min(first, c.since + READ_MS) }
+            if c.due != 0 && now >= c.due {
+                drop_worker(mut c)
+                say(mut c, "no", std.bytes.of_str("This took too long. The volume that it is on may have stopped answering."))
+            }
+            if c.due != 0 { first = std.num.min(first, c.due) }
             // poll skips a descriptor below zero, and reports a hang-up even when asked for nothing.
             let events = if c.out.is_empty() { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
             fds.push(std.os.PollFd { fd: c.channel, events, revents: 0i16 })
             fds.push(std.os.PollFd { fd: c.agent, events: 0i16, revents: 0i16 })
+            fds.push(std.os.PollFd { fd: c.worker, events: if c.due == 0 { 0i16 } else { std.os.POLLIN }, revents: 0i16 })
         }
         for w in windows {
             if w.more { first = now } else if control.windows.deadline(w) is .Some(at) { first = std.num.min(first, at) }
@@ -95,8 +114,8 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
         }
         // Agents that have gone come first, and those whose message reader has, so that no app opens a window for one of them.
         for i in 0..all.len() {
-            let reader = fds[2 * i + 1].revents & (std.os.POLLHUP | std.os.POLLERR)
-            if fds[2 * i + 2].revents != 0i16 || reader != 0i16 { end(mut all[i], "") }
+            let reader = fds[3 * i + 1].revents & (std.os.POLLHUP | std.os.POLLERR)
+            if fds[3 * i + 2].revents != 0i16 || reader != 0i16 { end(mut all[i], "") }
         }
         // The windows come next, so that an answer never goes out before a change that the app has already sent.
         for i in 0..windows.len() {
@@ -106,7 +125,7 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
             // Before anything goes out that windows show, this asks each of them again, and not only those that poll saw.
             let due = false
             for c in all { if c.content && c.uid == uid { due = true } }
-            if fds[2 * all.len() + 1 + i].revents == 0i16 && !windows[i].more && !due { continue }
+            if fds[3 * all.len() + 1 + i].revents == 0i16 && !windows[i].more && !due { continue }
             // What comes too late counts for nothing. `tidy` closes the window.
             if windows[i].fd == NONE || control.windows.is_late(windows[i], control.sys.now_ms()) { continue }
             if control.windows.hear(mut windows[i], { path => granted(uid, path) }) is .Some(reply) {
@@ -118,7 +137,8 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
         for c in mut all { withdraw(mut c, windows, { w => sees(w) }) }
         for w in mut windows { w.relisted = false }
         for i in 0..all.len() {
-            let events = fds[2 * i + 1].revents
+            if fds[3 * i + 3].revents != 0i16 { hear_files(mut all[i]) }
+            let events = fds[3 * i + 1].revents
             if is_stuck(all[i], events, now) { end(mut all[i], "its reader does not read") }
             if (events & std.os.POLLOUT) != 0i16 { pass_on(mut all[i], windows, control.sys.now_ms(), { w => sees(w) }) }
             if (events & ~std.os.POLLOUT) != 0i16 { hear(mut all, i, mut windows, mut lasts) }
@@ -134,7 +154,7 @@ pub fn serve() -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys
     }
 }
 
-// Whether the person gave this agent the file or folder at `path`. Nobody can yet: ticket 020 adds grants.
+// Whether this agent may see the file or folder at `path` in a window. Nobody can yet: ticket 041 adds that.
 fn granted(_uid: u32, _path: str) -> bool { false }
 
 // Whether the agent may see this window now.
@@ -310,7 +330,7 @@ fn take(mut all: Vec<Connection>, serial: u64) needs { std.sys.Fs, std.sys.Stdio
 }
 
 fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, mut lasts: Vec<Last>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
-    let chunk: [u8; 64] = [0u8; 64]
+    let chunk: [u8; 4096] = [0u8; 4096]
     let got = try { control.sys.receive(all[i].channel, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
     let .Some(got) = got else { return }
     if got == 0 {
@@ -325,7 +345,7 @@ fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Windo
     let asked = request(all[i].heard)
     if asked is .Part { return }
     // A reader has one question open at a time.
-    if asked is .Wrong || all[i].window != 0 || !all[i].out.is_empty() {
+    if asked is .Wrong || all[i].window != 0 || all[i].due != 0 || !all[i].out.is_empty() {
         end(mut all[i], "its reader asked for something else")
         return
     }
@@ -353,8 +373,75 @@ fn hear(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Windo
                 say(mut all[i], "ok", std.bytes.of_str("Window ${id} is closed."))
             } else { say(mut all[i], "no", std.bytes.of_str(no_window(id))) }
         }
+        .Files { asked } => ask_files(mut all[i], WORKERS, asked)
     }
 }
+
+// Gives the question to this connection's files worker, with what the agent is granted at this moment.
+fn ask_files(mut c: Connection, workers: str, asked: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
+    c.grants = grants_of(c.name)
+    let question = "${c.grants}? ${asked}\n"
+    let sent = try {
+        if c.worker == NONE { c.worker = std.os.into_raw(move std.os.unix_connect_nonblocking("${workers}/${c.name}.sock")?) }
+        control.sys.send(c.worker, std.bytes.of_str(question))?
+    } catch { std.os.Errno { .. } => 0u64 }
+    if sent != question.len {
+        // The next one has to wait for a place, so an agent cannot repeat this without a pause.
+        end(mut c, "its files worker did not take a question")
+        return
+    }
+    c.due = control.sys.now_ms() + FILES_MS
+}
+
+fn hear_files(mut c: Connection) needs { std.sys.Fs, std.sys.Stdio, control.sys.Sys } {
+    if c.worker == NONE { return }
+    if c.due == 0 {
+        // It ended while it had nothing to do. The next question starts another.
+        drop_worker(mut c)
+        return
+    }
+    let chunk: [u8; 65536] = [0u8; 65536]
+    let got = try { control.sys.receive(c.worker, mut chunk)? } catch { std.os.Errno { .. } => .Some(0u64) }
+    let .Some(got) = got else { return }
+    c.said.push_bytes(chunk[0..got])
+    match said(c.said) {
+        .Part if got != 0 => ()
+        .Whole { kind, from } => {
+            let text = c.said.view_of()[from..].to_vec()
+            c.said.clear()
+            c.due = 0
+            // The agent may have lost a grant while the worker read.
+            if grants_of(c.name) == c.grants { say(mut c, kind, text) } else {
+                say(mut c, "no", std.bytes.of_str("The person has just changed what you are granted. Ask again."))
+            }
+        }
+        _ => end(mut c, "its files worker gave no answer")
+    }
+}
+
+enum Said { Part, Wrong, Whole { kind: str, from: u64 } }
+
+// What a files worker said: `ok` or `no` and a length on a line of their own, and then that many bytes.
+fn said(heard: [u8]) -> Said {
+    let end = std.bytes.find_byte(heard, 0, heard.len(), '\n')
+    if end == heard.len() { return if end < 16 { .Part } else { .Wrong } }
+    let head = std.text.from_utf8_slice(heard[0..end]) ?? ""
+    let kind = if head.starts_with("ok ") { "ok" } else if head.starts_with("no ") { "no" } else { return .Wrong }
+    let length = std.num.parse_u64(head[3..]) ?? return .Wrong
+    let there = heard.len() - end - 1
+    if length > FILES_BYTES || there > length { return .Wrong }
+    if there < length { .Part } else { .Whole { kind, from: end + 1 } }
+}
+
+fn drop_worker(mut c: Connection) needs { control.sys.Sys } {
+    if c.worker != NONE { let _ = control.sys.Sys.close(c.worker) }
+    c.worker = NONE
+    c.due = 0
+    c.said = std.bytes.Bytes.new()
+    c.grants = ""
+}
+
+fn grants_of(agent: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${GRANTS}/${agent}") ?? "" }
 
 fn open(mut all: Vec<Connection>, i: u64, mut windows: Vec<control.windows.Window>, mut lasts: Vec<Last>, app: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, control.sys.Sys } {
     let uid = all[i].uid
@@ -481,6 +568,7 @@ fn end(mut c: Connection, why: str) needs { std.sys.Stdio, control.sys.Sys } {
     }
     let _ = control.sys.Sys.close(c.agent)
     let _ = control.sys.Sys.close(c.channel)
+    drop_worker(mut c)
     c.agent = NONE
     c.channel = NONE
     c.kill = NONE
@@ -538,7 +626,7 @@ fn kill_path(agent: str, heard: [u8]) -> Option<str> {
 
 // One question, up to the end of its line. Anything after that is wrong, because a reader waits for its answer.
 fn request(heard: [u8]) -> Heard {
-    for verb in ["whoami", "windows", "open ", "read ", "shot ", "close "] {
+    for verb in ["whoami", "windows", "open ", "read ", "shot ", "close ", "files "] {
         let word = std.bytes.of_str(verb)
         if heard.len() <= word.len() {
             if std.bytes.eq(heard, word[0..heard.len()]) { return .Part }
@@ -551,6 +639,13 @@ fn request(heard: [u8]) -> Heard {
         if verb == "whoami" || verb == "windows" {
             if !whole || given.len() != 0 { return .Wrong }
             return if verb == "whoami" { .Whoami } else { .Windows }
+        }
+        // What it asks is for the files worker to read, not for this service.
+        if verb == "files " {
+            if given.len() > 9000 { return .Wrong }
+            for b in given { if (b < '0' || b > '9') && (b < 'a' || b > 'f') { return .Wrong } }
+            if !whole { return .Part }
+            return if given.len() == 0 { .Wrong } else { .Files { asked: std.text.from_utf8_slice(given) ?? "" } }
         }
         let number = verb != "open "
         if given.len() > (if number { 9 } else { 32 }) { return .Wrong }

@@ -33,12 +33,12 @@ priv fn at(shown: Vec<str>, name: str) -> u64 {
 }
 
 /// The error that reading `name` fails with, or 0.
-priv fn code(name: str, f: Folder) -> i32 needs { std.os.Libc } {
+priv fn code(name: str, f: Folder) -> i32 needs { std.os.Libc, Identity } {
     try { let _ = f.read(bytes(name), 100)?; 0 } catch { std.os.Errno { code } => code }
 }
 
 test "a folder shows every name, also those that are not text, in the order people expect" {
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -81,7 +81,7 @@ test "numbers in names count as numbers, however long" {
 }
 
 test "a file is read up to the limit, and nothing but a file is opened" {
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -113,7 +113,7 @@ test "a file is read up to the limit, and nothing but a file is opened" {
 }
 
 test "devices are listed, and not opened" {
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
         let dev = open(bytes("/dev"))?
         defer dev.close()
         assert dev.entry(bytes("null"))?.kind == Kind.Other
@@ -123,7 +123,7 @@ test "devices are listed, and not opened" {
 }
 
 test "a file without rights is listed, and not read" {
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         let f = open(bytes(root))?
@@ -149,7 +149,7 @@ test "a file without rights is listed, and not read" {
 }
 
 test "search looks into folders, not into links or what is hidden, and stops at its limits" {
-    provide { std.os.Libc, std.sys.SystemProcess } {
+    provide { std.os.Libc, std.sys.SystemProcess, Identity } {
         let root = std.os.temp_dir("/tmp", "marrow_folders")?
         defer clean(root)
         std.os.mkdir_all(std.path.join(root, "one/two/three"))?

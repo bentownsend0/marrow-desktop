@@ -10,7 +10,7 @@ priv const SHARP: u32 = 2560u32
 
 /// Does what the person asked for, and looks at what has changed outside.
 /// shortcut: the window stands still while a large picture is read, for some hundred milliseconds. A thread would end that.
-pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
+pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, folders.Identity, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost } {
     let news = false
     if std.mem.replace(mut s.wish, .None) is .Some(w) {
         s.problem = obey(s, w)
@@ -46,7 +46,7 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
 }
 
 /// The wallpapers to choose from. The current one is always among them, also when its file has gone: the apps have a copy.
-priv fn pictures(mut s: State) -> Vec<Vec<u8>> needs { std.os.Libc } {
+priv fn pictures(mut s: State) -> Vec<Vec<u8>> needs { std.os.Libc, folders.Identity } {
     let out: Vec<Vec<u8>> = []
     out.push([])
     let there = s.choice.from.len() == 0
@@ -66,7 +66,7 @@ priv fn pictures(mut s: State) -> Vec<Vec<u8>> needs { std.os.Libc } {
 }
 
 /// The paths of the pictures directly in this folder, and whether it has more files than are looked at.
-priv fn found(folder: [u8]) -> (Vec<Vec<u8>>, bool) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn found(folder: [u8]) -> (Vec<Vec<u8>>, bool) needs { std.os.Libc, folders.Identity } fails { std.os.Errno } {
     let f = folders.open(folders.follow(folder)?.path)?
     defer f.close()
     let out: Vec<Vec<u8>> = []
@@ -78,7 +78,7 @@ priv fn found(folder: [u8]) -> (Vec<Vec<u8>>, bool) needs { std.os.Libc } fails 
 }
 
 /// Saves what the person asked for. The answer says what went wrong, or is "".
-priv fn obey(s: State, w: Wish) -> str needs { std.os.Libc, std.sys.Fs } {
+priv fn obey(s: State, w: Wish) -> str needs { std.os.Libc, folders.Identity, std.sys.Fs } {
     let from: Vec<u8> = if w.from is .Some(f) { f.clone() } else { [] }
     // Short enough for the whole sentence to stand in two lines of the smallest window.
     let name = marrow_ui.words(called(from), 30)

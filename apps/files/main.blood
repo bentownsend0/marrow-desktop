@@ -574,7 +574,7 @@ pub fn size_text(n: u64) -> str {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, folders.Rename, ui.WindowHost, ui.WaylandHost } {
+    provide { std.sys.Host, std.os.Libc, folders.Rename, folders.Identity, ui.WindowHost, ui.WaylandHost } {
         let args = std.os.args()
         let s = State { places: places(std.bytes.of_str(std.sys.home_dir() ?? "/"), std.bytes.of_str(std.sys.Env.var("XDG_DATA_HOME") ?? "")) }
         let to = s.places[0].path.clone()
@@ -592,7 +592,7 @@ pub fn main() -> u8 {
         // Before the first frame, so that the window opens with the folder in it.
         let came = tend(mut sh, mut s)
         let l = look(s)
-        // Private to agents until Files can say every path on show (docs/tickets/020-add-grants-and-file-actions.md).
+        // Private to agents until Files can say every path on show (docs/tickets/041-let-agents-see-their-windows-of-files.md).
         let shows = marrow_ui.Shows { title: "Files", paths: .None }
         marrow_ui.run(mut sh, opener, W, H, move s, l, menus, about, { _ => shows.clone() }, settle, draw, on) { mut sh, mut s, _ =>
             let first = std.mem.replace(mut came, .None)

@@ -36,7 +36,7 @@ priv fn real(path: [u8]) -> Vec<u8> needs { std.os.Libc } { if (try folders.foll
 
 /// Does what the person asked for, or looks once a second whether the folder or the file on show has changed.
 /// shortcut: a volume that stops answering stops the window. A thread would end that, once Marrow has network volumes.
-pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost } {
+pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc, folders.Rename, std.sys.Clock, ui.WindowHost, folders.Identity } {
     let wish = std.mem.replace(mut s.wish, .Nothing)
     match move wish {
         .Nothing => {
@@ -91,7 +91,7 @@ pub fn tend(mut sh: ui.Window, mut s: State) -> Option<Msg> needs { std.os.Libc,
 /// Changes what is in the folder on show. When a link has taken the place of that folder, nothing changes.
 /// shortcut: a file that another program put at the same name a moment ago is the one that changes. The name is what the
 /// person sees, programs save by putting a new file at it, and every change here can be taken back.
-priv fn alter(mut s: State, change: Wish) needs { std.os.Libc, folders.Rename, std.sys.Clock } {
+priv fn alter(mut s: State, change: Wish) needs { std.os.Libc, folders.Rename, std.sys.Clock, folders.Identity } {
     let trash = trash(s)
     try {
         match change {
@@ -135,7 +135,7 @@ priv fn alter(mut s: State, change: Wish) needs { std.os.Libc, folders.Rename, s
 }
 
 /// Reads the folder again after a change, with `new` as the current entry, or the one after `old` if that is empty.
-priv fn changed_to(mut s: State, old: [u8], new: [u8]) needs { std.os.Libc, std.sys.Clock } {
+priv fn changed_to(mut s: State, old: [u8], new: [u8]) needs { std.os.Libc, std.sys.Clock, folders.Identity } {
     s.strip = .Nothing
     if s.carry.len() > 0 && old.len() > 0 && s.carry == folders.join(s.path, old) { s.carry = if new.len() > 0 { folders.join(s.path, new) } else { [] } }
     // A folder in the sidebar can have come or gone, and so can the Bin.
@@ -170,7 +170,7 @@ priv fn failed(change: Wish, code: i32) -> str {
 }
 
 /// Opens the folder `to.path`.
-priv fn arrive(mut s: State, to: Was, keep: bool) needs { std.os.Libc, std.sys.Clock } {
+priv fn arrive(mut s: State, to: Was, keep: bool) needs { std.os.Libc, std.sys.Clock, folders.Identity } {
     if keep { s.back.push(here(s)) }
     s.path = real(to.path)
     read(mut s)
@@ -181,7 +181,7 @@ priv fn arrive(mut s: State, to: Was, keep: bool) needs { std.os.Libc, std.sys.C
 }
 
 /// Reads the folder at `s.path`.
-priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock } {
+priv fn read(mut s: State) needs { std.os.Libc, std.sys.Clock, folders.Identity } {
     // Before the reading, so that what changes meanwhile is seen the next time.
     s.changed = changed(s.path)
     // The system stamps folders only every few milliseconds, so a file that comes now can leave the stamp as it is. Then read once more.
@@ -227,7 +227,7 @@ priv fn shut(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
     s.preview = .None
 }
 
-priv fn preview(mut sh: ui.Window, p: folders.Place) -> Preview needs { std.os.Libc, ui.WindowHost } {
+priv fn preview(mut sh: ui.Window, p: folders.Place) -> Preview needs { std.os.Libc, ui.WindowHost, folders.Identity } {
     if p.kind != .File { return Preview { path: p.path.clone(), size: 0, inside: .Nothing { why: "This is not a file. It can be a device, or something that two programs talk through." } } }
     let picture = marrow_ui.is_picture(std.text.from_utf8_lossy(p.path))
     try {

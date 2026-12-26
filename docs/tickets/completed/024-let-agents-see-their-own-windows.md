@@ -19,8 +19,8 @@ Agents need to see what they are working on, and nothing else.
 ## What was built
 
 - An agent can open an app, list its own windows, read what one shows, take its picture and close it. The tools are `screen.open`, `screen.read`, `screen.shot` and `screen.close`. How it works, and why, is in [ADR 0011](../../adr/0011-agents-see-windows-through-the-control-service.md).
-- An administrator gives an agent an app with `sudo marrow-agent apps NAME add APP`. The gallery is the only app that can be given so far, and the command refuses any other. Files joins it with the grants of ticket 020. Terminal stays out, because a window of it runs programs as the person.
-- Every file and folder counts as not granted until ticket 020 adds grants. So a window that shows one is hidden from its agent.
+- An administrator gives an agent an app with `sudo marrow-agent apps NAME add APP`. The gallery is the only app that can be given so far, and the command refuses any other. Files joins it with ticket 041. Terminal stays out, because a window of it runs programs as the person.
+- Every file and folder counts as not granted until ticket 041 compares windows with the grants. So a window that shows one is hidden from its agent.
 - On the desktop such a window starts minimised and does not take the keyboard, its title names the agent, and the Dock gives it an item of its own in the agent colour.
 - Claude Code 2.1.357 and Codex 0.180.0 each opened the gallery over SSH, read it, took a picture and closed it. A small program stood in for the model, because the virtual machine has no account. The rest is in `vm/check-windows.sh`, which `make vm-check` runs.
 - Codex 0.167.0 does not work. It speaks an older version of MCP than the control service.

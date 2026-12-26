@@ -28,7 +28,11 @@ pub fn Entry.runnable(e: Entry) -> bool { e.kind == Kind.File && e.mode & 0o111 
 pub fn Entry.text(e: Entry) -> str { std.text.from_utf8_lossy(e.name) }
 
 /// An open folder. It stays the same folder when another is put at its path.
-pub struct Folder { priv dir: std.os.DirFd }
+pub struct Folder {
+    priv dir: std.os.DirFd
+    /// Only for a folder from `open_kept`, and those entered from it.
+    priv bounds: Option<Bounds> = .None
+}
 
 pub struct Listing {
     pub entries: Vec<Entry>
@@ -36,7 +40,7 @@ pub struct Listing {
     pub more: bool
 }
 
-/// The start of a file.
+/// Part of a file.
 pub struct Contents {
     pub bytes: Vec<u8>
     /// Of the whole file.
@@ -52,20 +56,23 @@ pub fn open(path: [u8]) -> Folder needs { std.os.Libc } fails { std.os.Errno } {
 }
 
 pub fn Folder.close(move f: Folder) needs { std.os.Libc } {
-    match f { Folder { dir } => std.os.DirFd.close_quiet(move dir) }
+    match f { Folder { dir, .. } => std.os.DirFd.close_quiet(move dir) }
 }
 
-/// Opens a folder in this one. `name` is one name, and not a link.
-pub fn Folder.enter(f: Folder, name: [u8]) -> Folder needs { std.os.Libc } fails { std.os.Errno } {
-    std.os.validate_single_leaf_bytes_in(false, name)?
-    Folder { dir: f.dir.open_dir_at_nofollow_bytes(name)? }
+/// Opens a folder in this one. `name` is one name, and not a link. What this folder keeps to, the other one does too.
+pub fn Folder.enter(f: Folder, name: [u8]) -> Folder needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let it = hold(f, name)?
+    defer std.os.DirFd.close_quiet(move it)
+    let inner = Folder { dir: std.os.DirFd.open_dir(held(it.raw_fd()))? }
+    if f.bounds is .Some(b) { inner.bounds = .Some(Bounds { volume: b.volume, path: join(b.path, name) }) }
+    inner
 }
 
 /// What `name` in this folder is.
-pub fn Folder.entry(f: Folder, name: [u8]) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
-    std.os.validate_single_leaf_bytes_in(false, name)?
-    let st = std.sys.stat_meta(f.dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?)
-    entry_of(name, st)
+pub fn Folder.entry(f: Folder, name: [u8]) -> Entry needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let it = hold(f, name)?
+    defer std.os.DirFd.close_quiet(move it)
+    entry_of(name, std.sys.stat_meta(it.borrow().fstat()?))
 }
 
 priv fn entry_of(name: [u8], st: std.sys.Stat) -> Entry {
@@ -90,13 +97,13 @@ priv fn only_name(name: [u8], dtype: u8) -> Entry {
 }
 
 /// What is in the folder, in the order of `sort`. It looks at `most` entries at most.
-pub fn Folder.list(f: Folder, most: u64) -> Listing needs { std.os.Libc } fails { std.os.Errno } {
+pub fn Folder.list(f: Folder, most: u64) -> Listing needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let seen: u64 = 0
     gather(f, most, mut seen)?
 }
 
 /// `list` for many folders with one limit. `seen` counts every entry it looks at, also when it fails or the entry has gone.
-priv fn gather(f: Folder, most: u64, mut seen: u64) -> Listing needs { std.os.Libc } fails { std.os.Errno } {
+priv fn gather(f: Folder, most: u64, mut seen: u64) -> Listing needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let entries: Vec<Entry> = Vec.new()
     let more = false
     let buf = std.bytes.Bytes.new()
@@ -114,12 +121,13 @@ priv fn gather(f: Folder, most: u64, mut seen: u64) -> Listing needs { std.os.Li
         // It can be gone by now, and then it is no longer in the folder.
         let found: Option<Entry> = try { .Some(f.entry(name)?) } catch {
             std.os.Errno { code } if code == std.os.ENOENT => .None
-            // Some folders show their names and nothing else.
-            std.os.Errno { code } if code == std.os.EACCES => .Some(only_name(name, d.dtype))
+            // Some folders show their names and nothing else, and what is on another volume may never answer.
+            std.os.Errno { code } if code == std.os.EACCES || code == std.os.EXDEV => .Some(only_name(name, d.dtype))
             _ => ?
         }
         if found is .Some(e) { entries.push(e) }
     }
+    if f.bounds is .Some(b) { is_at(f, f.dir.raw_fd(), b.path)? }
     sort(mut entries)
     Listing { entries, more }
 }
@@ -127,26 +135,23 @@ priv fn gather(f: Folder, most: u64, mut seen: u64) -> Listing needs { std.os.Li
 /// The path to a file that this program holds, whatever it is called by now.
 priv fn held(fd: i32) -> str { "/proc/self/fd/${fd}" }
 
-/// Linux's O_PATH: takes hold of a file without opening it.
-priv const HOLD: i32 = 0x200000
-
-/// The first `most` bytes of the file `name`. Fails with EINVAL for anything but a file, and never
+/// At most `most` bytes of the file `name`, starting at byte `from`. Fails with EINVAL for anything but a file, and never
 /// opens that: it takes hold of whatever is there, looks at what it is, and then opens that same one.
-pub fn Folder.read(f: Folder, name: [u8], most: u64) -> Contents needs { std.os.Libc } fails { std.os.Errno } {
-    std.os.validate_single_leaf_bytes_in(false, name)?
-    let it = f.dir.open_at_bytes(name, HOLD | std.os.o_nofollow() | std.os.O_CLOEXEC, 0)?
-    defer std.os.close_quiet(move it)
-    let st = std.sys.stat_meta(it.fstat()?)
-    if st.kind != .File { fail std.os.Errno { code: std.os.EINVAL } }
-    let file = std.os.open(held(it.borrow().raw_fd()), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0)?
+pub fn Folder.read(f: Folder, name: [u8], most: u64, from: u64 = 0) -> Contents needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let it = hold(f, name)?
+    defer std.os.DirFd.close_quiet(move it)
+    if std.sys.stat_meta(it.borrow().fstat()?).kind != .File { fail std.os.Errno { code: std.os.EINVAL } }
+    let file = std.os.open(held(it.raw_fd()), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0)?
     defer std.os.close_quiet(move file)
     let out = std.bytes.Bytes.new()
     let chunk: [u8; 65536] = [0; 65536]
     while out.len() < most {
         let want = std.num.min(most - out.len(), 65536)
-        let got = file.read(mut chunk[0..want])?
+        let got = file.pread(mut chunk[0..want], from + out.len())?
         if got == 0 { break }
         out.push_bytes(chunk[0..got])
     }
-    Contents { bytes: out.view_of().to_vec(), size: st.len }
+    if f.bounds is .Some(b) { is_at(f, file.borrow().raw_fd(), join(b.path, name))? }
+    // Its size now, because the file can have been cut short meanwhile.
+    Contents { bytes: out.view_of().to_vec(), size: std.sys.stat_meta(file.fstat()?).len }
 }

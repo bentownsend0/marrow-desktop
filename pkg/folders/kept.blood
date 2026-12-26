@@ -1,0 +1,115 @@
+/// Folders that stay in one place. The control service opens what a person granted to an agent this way.
+namespace folders
+
+/// What Linux has and Blood does not: what the system calls the folder itself, whatever path it is at, and a way to stay on one volume.
+pub extern service Identity {
+    fn fstatfs(fd: i32, mut out: VolumeFacts) -> i32 fails { std.os.Errno } = "fstatfs"
+    fn name_to_handle_at(dir: i32, path: std.ffi.CStr, mut handle: Handle, mut mount: MountNumber, flags: i32) -> i32 fails { std.os.Errno } = "name_to_handle_at"
+    fn openat2(number: i64, ...dir: i64, path: std.ffi.CStr, how: How, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+}
+
+/// Linux's `struct open_how`.
+@derive(Copy)
+@repr(C)
+priv struct How { flags: u64, mode: u64, resolve: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct VolumeFacts { start: [i64; 7], id: u64, rest: [i64; 12] }
+
+@derive(Copy)
+@repr(C)
+priv struct Handle { len: u32, kind: i32, bytes: [u8; 128] }
+
+@derive(Copy)
+@repr(C)
+priv struct MountNumber { it: i32 }
+
+/// Where a folder has to stay.
+priv struct Bounds {
+    volume: Volume
+    path: Vec<u8>
+}
+
+/// A volume as it is mounted in one place. A Btrfs subvolume has its own device, and each mount its own number.
+@derive(std.Eq, Copy)
+priv struct Volume { device: u64, mount: u64 }
+
+/// Linux's STATX_MNT_ID_UNIQUE: a mount number that is never used again.
+priv const MOUNT: u32 = 0x4000
+
+priv fn volume_of(it: std.os.DirFd) -> Volume needs { std.os.Libc } fails { std.os.Errno } {
+    let st = std.os.zero_statx()
+    it.statx_self(MOUNT, mut st)?
+    if st.mask & MOUNT == 0 { fail std.os.Errno { code: std.os.ENOTSUP } }
+    // The kernel's stx_mnt_id. Blood has no name for it.
+    Volume { device: st.dev(), mount: st.spare[0] }
+}
+
+/// Linux's O_PATH: takes hold of something without opening it.
+priv const HOLD: i32 = 0x200000
+
+/// Takes hold of `name` in this folder, whatever it is. It opens nothing and follows no link, so nothing there can wait or act.
+priv fn hold(f: Folder, name: [u8]) -> std.os.DirFd needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    std.os.validate_single_leaf_bytes_in(false, name)?
+    let flags = HOLD | std.os.o_nofollow() | std.os.O_CLOEXEC
+    if f.bounds is .Some(b) {
+        // RESOLVE_NO_XDEV. Linux then refuses another mount before it asks that volume anything, because it may never answer.
+        let how = How { flags: flags.to_u64(), mode: 0, resolve: 1 }
+        let fd: i64 = provide { std.mem.Arena } {
+            try { Identity.openat2(437, f.dir.raw_fd().to_i64(), std.ffi.CStr.from_bytes(name)?, how, 24)? } catch {
+                std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL }
+                std.os.Errno { code } => fail std.os.Errno { code }
+            }
+        }
+        let it = std.os.DirFd.from_raw(fd.to_i32())
+        // A Btrfs subvolume is no mount, but it is another volume.
+        if (try volume_of(it)) is .Ok(volume) && volume == b.volume { return it }
+        std.os.DirFd.close_quiet(move it)
+        fail std.os.Errno { code: std.os.EXDEV }
+    }
+    std.os.DirFd.from_raw(std.os.into_raw(f.dir.open_at_bytes(name, flags, 0)?))
+}
+
+/// Text that only this folder has, also after a restart. Another folder at the same path has another one.
+/// Fails with ENOTSUP on a volume that cannot tell its folders apart like that.
+pub fn Folder.identity(f: Folder) -> str needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let volume = VolumeFacts { start: [0; 7], id: 0, rest: [0; 12] }
+    let _ = Identity.fstatfs(f.dir.raw_fd(), mut volume)?
+    let handle = Handle { len: 128, kind: 0, bytes: [0; 128] }
+    let mount = MountNumber { it: 0 }
+    provide { std.mem.Arena } {
+        try {
+            let _ = Identity.name_to_handle_at(f.dir.raw_fd(), std.ffi.CStr.from_str("")?, mut handle, mut mount, std.os.AT_EMPTY_PATH)?
+        } catch {
+            std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL }
+            std.os.Errno { code } => fail std.os.Errno { code }
+        }
+    }
+    if volume.id == 0 || handle.len == 0 || handle.len > 128 { fail std.os.Errno { code: std.os.ENOTSUP } }
+    let out = "${std.text.fmt_hex_u64_upper(volume.id, 16)}-${handle.kind}-"
+    for b in handle.bytes[0..handle.len.to_u64()] { out.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2)) }
+    out
+}
+
+/// Opens the folder at `path`, if it is the one with this `identity`. Whatever is opened from it must be on the same
+/// volume, or that fails with EXDEV. Listing and reading fail with STALE if the thing is no longer at its path when they end.
+pub fn open_kept(path: [u8], identity: str) -> Folder needs { std.os.Libc, Identity } fails { std.os.Errno } {
+    let f = open_real(path)?
+    if (try f.identity()) is .Ok(now) && now == identity {
+        if (try volume_of(f.dir)) is .Ok(volume) {
+            f.bounds = .Some(Bounds { volume, path: path.to_vec() })
+            return f
+        }
+    }
+    f.close()
+    fail std.os.Errno { code: STALE }
+}
+
+/// Fails unless what is open as `fd` is at `path`.
+priv fn is_at(f: Folder, fd: i32, path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    // The system adds " (deleted)" to the path of what has gone, but that can be part of a name too.
+    if path_of(f.dir, fd)? != path || std.sys.stat_nlink(f.dir.fstatat_bytes(std.bytes.of_str(held(fd)), 0)?) == 0 {
+        fail std.os.Errno { code: STALE }
+    }
+}

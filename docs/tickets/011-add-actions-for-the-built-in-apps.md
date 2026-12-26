@@ -10,7 +10,7 @@ This is how agents do work.
 
 ## Do
 
-- Offer actions for windows, Terminal and Settings. File changes come from ticket 020.
+- Offer actions for windows, Terminal and Settings. File changes come from ticket 039.
 - List every action in one table with the check that decides its effect.
 - Offer only appearance and wallpaper in Settings, plus a way to ask for a grant or an address.
 

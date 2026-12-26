@@ -1,7 +1,7 @@
 # 022: Carry out approved actions
 
 Track: Desktop  
-Needs: 013, 014, 020, 027  
+Needs: 013, 014, 027, 039  
 Reviews: Code, security, owner
 
 ## Why
@@ -12,7 +12,7 @@ The prompt is only useful if the answer decides exactly one action.
 
 - Hold a sensitive request while the prompt is open. Carry it out once on yes, and drop it on no or when it expires.
 - Tie each approval to the agent account, the action, and the identity and version of every file.
-- For a file that leaves the grant, copy it to the volume where it will go, as a file without a name, check the copy against the approval and use the copy. Put it into place at a free path as ticket 020 does. A move never replaces a file.
+- For a file that leaves the grant, copy it to the volume where it will go, as a file without a name, check the copy against the approval and use the copy. Put it into place at a free path as ticket 039 does. A move never replaces a file.
 - If an approved edit is taken back, empty the agent's version before giving up the claim on it, so that no waiting program sees it. Do that on every way out while the claim lasts, also when taking it back fails or the file has gone from its path. If the claim ran out, or may have, do not empty the version, because a program may have saved into it. Keep it as it is. In that case, and when the disk refuses both, tell the person which file held the change, also when taking it back works in the end.
 - Let one request cover many files, and list every one in the prompt.
 - Connect moving to the Bin, moving out of a grant, removing a kept version, changing a hidden file and making a file runnable.

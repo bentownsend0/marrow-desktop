@@ -1,0 +1,250 @@
+namespace control.files
+
+// A home with a granted folder `work` in it.
+fn home() -> (str, Grant) needs { std.test.Asserts, std.os.Libc, folders.Identity } fails { std.os.Errno } {
+    let root = std.os.temp_dir("/tmp", "marrow_files")?
+    std.os.mkdir_all("${root}/work/plans")?
+    let grant = given(root, "${root}/work")
+    (root, grant)
+}
+
+fn clean(root: str) needs { std.os.Libc } { let _ = try std.os.remove_all(root) }
+
+fn given(home: str, path: str) -> Grant needs { std.test.Asserts, std.os.Libc, folders.Identity } {
+    let said = grant_in(home, path)
+    assert said.ok
+    let (identity, path) = cut(said.text)
+    Grant { identity, path }
+}
+
+fn put(path: str, text: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644u32)?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, text)?
+}
+
+fn ask(grants: Vec<Grant>, what: str, path: str, more: str) -> Answer needs { std.os.Libc, folders.Identity } { answer(grants, "${what}\u{0}${path}\u{0}${more}") }
+
+const NOT_GRANTED: str = "You have not been granted this path."
+
+test "only a folder inside the home that no program starts from or loads settings from can be granted" {
+    provide { std.os.Libc, folders.Identity, control.sys.Sys } {
+        let (home, _) = home()?
+        defer clean(home)
+        for good in ["work", "work/", "work/plans", "work/../work", "bins"] {
+            std.os.mkdir_all("${home}/bins")?
+            assert grant_in(home, "${home}/${good}").ok
+        }
+        for made in [".config", "work/.git/hooks", "bin/tools", "work/a\nb"] { std.os.mkdir_all("${home}/${made}")? }
+        put("${home}/work/file", std.bytes.of_str("x"))?
+        // Links to places that cannot be granted, so the place that counts is the real one.
+        std.os.symlink("../.config", "${home}/work/settings")?
+        std.os.symlink("/etc", "${home}/work/etc")?
+        std.os.symlink("..", "${home}/work/up")?
+        for (path, part) in [
+            ("", "whole home folder"), ("/", "whole home folder"), ("/work/..", "whole home folder"), ("/work/up", "whole home folder"),
+            ("/.config", "hidden"), ("/work/.git", "hidden"), ("/work/.git/hooks", "hidden"), ("/work/settings", "hidden"),
+            ("/bin", "programs start"), ("/bin/tools", "programs start"),
+            ("/..", "only a folder in"), ("/work/etc", "only a folder in"), ("2", "no folder at"),
+            ("/work/a\nb", "control character"), ("/work/file", "is not a folder"), ("/work/none", "no folder at"),
+        ] {
+            let said = grant_in(home, "${home}${path}")
+            assert !said.ok
+            assert said.text.contains(part)
+        }
+        assert !grant_in(home, "work").ok
+        // A folder beside the home whose name starts like it.
+        std.os.mkdir_all("${home}/a/b")?
+        assert !grant_in("${home}/a", "${home}/work").ok
+        assert !grant_in("${home}/w", "${home}/work").ok
+        // The system says which folder it is, and proc has no words for that.
+        assert grant_in("/proc", "/proc/sys").text.contains("cannot tell its folders apart")
+    }
+}
+
+test "an agent sees what is in a granted folder and nothing beside it" {
+    provide { std.os.Libc, folders.Identity, control.sys.Sys } {
+        let (home, grant) = home()?
+        defer clean(home)
+        let grants = [grant].to_vec()
+        put("${home}/work/plans/a.txt", std.bytes.of_str("first\nsecond\n"))?
+        put("${home}/work/Budget \"1\"\n.txt", std.bytes.of_str("money"))?
+        put("${home}/secret.txt", std.bytes.of_str("secret"))?
+        std.os.mkdir_all("${home}/work2")?
+        std.os.symlink("../secret.txt", "${home}/work/link")?
+        std.os.symlink("..", "${home}/work/out")?
+
+        assert ask(grants, "list", "", "") == Answer { ok: true, text: "The person has granted you these folders, with everything in them.\n{\"path\":\"${home}/work\"}\n" }
+        let none: Vec<Grant> = []
+        assert ask(none, "list", "", "") == Answer { ok: true, text: "The person has not granted you any folder.\n" }
+        for path in ["${home}/work", "${home}/work/"] {
+            let all = ask(grants, "list", path, "")
+            assert all.ok
+            assert all.text.starts_with("Entries 0 to 4 of 4 in \"${home}/work\".\n")
+            assert all.text.contains("{\"name\":\"plans\",\"kind\":\"folder\",\"modified\":\"20")
+            assert all.text.contains("{\"name\":\"link\",\"kind\":\"link\",")
+            // No name can look like another line.
+            assert all.text.lines().len() == 5
+        }
+        assert ask(grants, "read", "${home}/work/plans/a.txt", "0") == Answer { ok: true, text: "Bytes 0 to 13 of 13 in \"${home}/work/plans/a.txt\".\nfirst\nsecond\n" }
+        assert ask(grants, "read", "${home}/work/plans/a.txt", "6") == Answer { ok: true, text: "Bytes 6 to 13 of 13 in \"${home}/work/plans/a.txt\".\nsecond\n" }
+        let found = ask(grants, "search", "${home}/work", "A.T")
+        assert found.ok
+        assert found.text.starts_with("1 found in \"${home}/work\".\n{\"path\":\"${home}/work/plans/a.txt\",\"kind\":\"file\",\"bytes\":13,")
+
+        // The same words for what is there and for what is not.
+        for path in ["${home}", "${home}/secret.txt", "${home}/none", "${home}/work2", "/etc/passwd", "/"] {
+            for what in ["list", "read", "search"] {
+                let said = ask(grants, what, path, "")
+                assert !said.ok
+                if path != "/" { assert said.text == NOT_GRANTED }
+            }
+        }
+        for path in ["work", "${home}/work/../secret.txt", "${home}/work/./plans", "${home}//work", "${home}/work//", "~/work"] {
+            let said = ask(grants, "read", path, "")
+            assert !said.ok && said.text.starts_with("Give the whole path")
+        }
+        for (what, path, part) in [
+            ("read", "link", "This is not a file"), ("list", "link", "not a folder"), ("list", "out", "not a folder"),
+            ("read", "out/secret.txt", "not a folder"), ("list", "out/work2", "not a folder"), ("read", "plans", "This is not a file"),
+            ("list", "none", "There is nothing"), ("read", "none", "There is nothing"), ("list", "plans/a.txt", "not a folder"),
+        ] {
+            let said = ask(grants, what, "${home}/work/${path}", "")
+            assert !said.ok
+            assert said.text.contains(part)
+        }
+        assert ask(grants, "read", "${home}/work", "").text.starts_with("This is not a file")
+        assert !answer(grants, "read\u{0}${home}/work/plans/a.txt").ok
+        assert !ask(grants, "write", "${home}/work/plans/a.txt", "").ok
+        // Without the grant, nothing.
+        assert ask([], "read", "${home}/work/plans/a.txt", "0").text == NOT_GRANTED
+        assert ask([], "list", "", "").ok
+    }
+}
+
+test "another folder at the granted path is not the granted one" {
+    provide { std.os.Libc, folders.Identity, control.sys.Sys } {
+        let (home, grant) = home()?
+        defer clean(home)
+        let grants = [grant].to_vec()
+        put("${home}/work/a", std.bytes.of_str("mine"))?
+        std.os.mkdir_all("${home}/other")?
+        put("${home}/other/a", std.bytes.of_str("not yours"))?
+        assert ask(grants, "read", "${home}/work/a", "0").ok
+        std.os.rename("${home}/work", "${home}/was")?
+        assert ask(grants, "read", "${home}/work/a", "0").text.contains("not at its path now")
+        std.os.rename("${home}/other", "${home}/work")?
+        for what in ["list", "read", "search"] {
+            let said = ask(grants, what, "${home}/work/a", "0")
+            assert !said.ok && said.text.contains("not at its path now")
+        }
+        assert ask(grants, "read", "${home}/was/a", "0").text == NOT_GRANTED
+        // A grant of the folder around it covers whatever is there.
+        std.os.mkdir_all("${home}/top")?
+        std.os.rename("${home}/work", "${home}/top/work")?
+        let both: Vec<Grant> = []
+        both.push(given(home, "${home}/top"))
+        both.push(Grant { identity: grants[0].identity.clone(), path: "${home}/top/work" })
+        assert ask(both, "read", "${home}/top/work/a", "0").ok
+        // Also when a file is there now.
+        std.os.rename("${home}/top/work", "${home}/top/then")?
+        put("${home}/top/work", std.bytes.of_str("a file"))?
+        assert ask(both, "read", "${home}/top/work", "0").text.ends_with("\na file")
+        // Its own folder is back.
+        std.os.rename("${home}/was", "${home}/work")?
+        assert ask(grants, "read", "${home}/work/a", "0").text.ends_with("\nmine")
+    }
+}
+
+test "a long file comes in parts that make the whole, whatever characters are in it" {
+    provide { std.os.Libc, folders.Identity, control.sys.Sys } {
+        let (home, grant) = home()?
+        defer clean(home)
+        let grants = [grant].to_vec()
+        // Characters of one to four bytes, so that parts end inside some of them.
+        let text = "a"
+        while text.len < 200_000 { text.push("é€😀b") }
+        put("${home}/work/long", std.bytes.of_str(text))?
+        let got = ""
+        let from: u64 = 0
+        while from < text.len {
+            let said = ask(grants, "read", "${home}/work/long", "${from}")
+            assert said.ok
+            let end = std.bytes.find_byte(std.bytes.of_str(said.text), 0, said.text.len, '\n') + 1
+            let part = said.text[end..].clone()
+            assert part.len > 60_000 || from + part.len == text.len
+            got.push(part)
+            from += part.len
+            assert said.text[0..end].contains("Go on with from ${from}.") == (from < text.len)
+        }
+        assert got == text
+        // From the middle of a character it starts with the next one.
+        assert ask(grants, "read", "${home}/work/long", "2").text.contains("Bytes 3 to ")
+        // Past the end there is nothing.
+        assert ask(grants, "read", "${home}/work/long", "999999999").ok
+        for bad in [[0xffu8, 0xfeu8].to_vec(), [97u8, 0u8, 98u8].to_vec(), [0xc3u8].to_vec()] {
+            put("${home}/work/bad", bad)?
+            assert ask(grants, "read", "${home}/work/bad", "0") == Answer { ok: false, text: "This file is not text." }
+        }
+    }
+}
+
+test "a long list comes in parts" {
+    provide { std.os.Libc, folders.Identity, control.sys.Sys } {
+        let (home, grant) = home()?
+        defer clean(home)
+        let grants = [grant].to_vec()
+        for n in 0..900 { put("${home}/work/plans/a name that is long enough to fill an answer soon ${n}", [])? }
+        let from: u64 = 0
+        let seen: u64 = 0
+        let asked: u64 = 0
+        while true {
+            let said = ask(grants, "list", "${home}/work/plans", "${from}")
+            assert said.ok
+            assert said.text.len < 70_000
+            let lines = said.text.lines().len() - 1
+            assert lines > 0
+            seen += lines
+            from += lines
+            asked += 1
+            if !said.text.contains("Go on with from ${from}.") { break }
+        }
+        assert seen == 900
+        assert asked > 1
+        let found = ask(grants, "search", "${home}/work", "long enough")
+        assert found.text.starts_with("200 found in ") && found.text.contains("There can be more.")
+    }
+}
+
+test "the worker answers one question after another, with the grants that came with each" {
+    provide { std.os.Libc, folders.Identity, control.sys.Sys } {
+        let (home, grant) = home()?
+        defer clean(home)
+        let (a, b) = std.os.unix_pair()?
+        let (ours, its) = (std.os.into_raw(move a), std.os.into_raw(move b))
+        let asked = std.enc.hex_str(std.bytes.of_str("list\u{0}${home}/work\u{0}"))
+        // As long as what the worker reads at a time, so that it gets the second question by itself.
+        let (start, end) = ("${grant.identity} ${grant.path}\n0 /", "\n? ${asked}\n")
+        let first = "${start}${"x".repeat(65536 - start.len - end.len)}${end}"
+        assert control.sys.send(ours, std.bytes.of_str(first))? == 65536
+        assert control.sys.send(ours, std.bytes.of_str("0 /other\n? ${asked}\n"))? > 0
+        let _ = control.sys.Sys.shutdown(ours, 1i32)
+        serve(its)?
+        let _ = control.sys.Sys.close(its)
+        let got: [u8; 4096] = [0u8; 4096]
+        let n = control.sys.receive(ours, mut got)? ?? 0
+        let text = std.text.from_utf8_slice(got[0..n]) ?? ""
+        // The second answer has nothing from the grant that came with the first question.
+        let second = "no ${NOT_GRANTED.len}\n${NOT_GRANTED}"
+        assert text.ends_with(second)
+        let (head, body) = (text.lines()[0].clone(), text[std.bytes.find_byte(got, 0, n, '\n') + 1..text.len - second.len].clone())
+        assert head == "ok ${body.len}"
+        assert body.starts_with("Entries 0 to 1 of 1")
+        let _ = control.sys.Sys.close(ours)
+    }
+    // It waits for the last line, and the last line may be all there is.
+    assert question(std.bytes.of_str("1-2-3 /home/person/a b\n")) is .None
+    assert question(std.bytes.of_str("? 6c69")) is .None
+    let (grants, asked) = question(std.bytes.of_str("1-2-3 /home/person/a b\n? 6c69\n")) ?? ([], "")
+    assert grants.len() == 1 && grants[0].path == "/home/person/a b" && asked == "li"
+}

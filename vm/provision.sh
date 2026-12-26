@@ -54,13 +54,12 @@ if ! [ -e /home/person ]; then   # It gets its name last, so an interrupted run 
 fi
 # Agent accounts (ADR 0005). marrow-agent adds them.
 getent group agents >/dev/null || groupadd --system agents
-install -d /workspace /etc/marrow/agent-keys /etc/marrow/apps; install -d -m 700 /var/lib/agents
+install -d /workspace /etc/marrow/agent-keys /etc/marrow/apps; install -d -m 750 -g person /etc/marrow/folders; install -d -m 700 /var/lib/agents
 if ! [ -e /var/lib/marrow/agents ]; then   # The first time, agents are allowed. Later, Stop stays in force.
   mkdir -m 700 "$tmp/agents"; touch "$tmp/agents/allowed"; mv "$tmp/agents" /var/lib/marrow/
 fi
 chown root:person /var/lib/marrow/agents; chmod 710 /var/lib/marrow/agents   # the control service and the windows of agents look whether the file is there
 units=/etc/systemd/system
-install -m 755 files/agents/marrow-agent /usr/local/sbin/
 install -D -m 755 files/agents/bridge /usr/local/libexec/marrow-agent-bridge
 install -m 644 files/agents/agents.slice $units/
 install -D -m 644 files/agents/agent-slice.conf $units/agents-.slice.d/limits.conf
@@ -112,9 +111,10 @@ runuser -u dev -- bash -euo pipefail -c '
   git apply' - "$BLOOD_SOURCE_URL" "$BLOOD_SOURCE_COMMIT" < blood.patch   # correct colours, see docs/research/graphics.md
 
 echo "== Control service"
-chmod 711 "$tmp"; install -d -o dev "$tmp/control"; cp -r control/. "$tmp/control"; chown -R dev "$tmp/control"
-runuser -u dev -- env -C "$tmp/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/control/marrow-control"
-install -m 755 "$tmp/control/marrow-control" /usr/local/libexec/
+# In the same places as in the repository, because the control service finds the library for folders through workspace.blood.
+chmod 711 "$tmp"; install -d "$tmp/marrow/vm"; cp -r ../workspace.blood ../pkg "$tmp/marrow/"; cp -r control "$tmp/marrow/vm/"; chown -R dev "$tmp/marrow"
+runuser -u dev -- env -C "$tmp/marrow/vm/control" BLOOD_CC=clang-19 blood build control.main -o "$tmp/marrow/marrow-control"
+install -m 755 "$tmp/marrow/marrow-control" /usr/local/libexec/
 # From nothing each time, so that a machine that has had older versions works the same as a new one. systemd makes the other
 # folders, but not the two that reader-service.conf hides, and without them no reader starts.
 rm -rf /usr/local/lib/marrow-reader; install -d /usr/local/lib/marrow-reader/{tmp,var/tmp}
@@ -122,12 +122,24 @@ install -m 755 files/control/bridge /usr/local/bin/marrow-bridge
 install -m 644 files/control/marrow-control.{socket,service} files/control/marrow-door@.{socket,service} $units/
 install -D -m 644 files/control/reader-socket.conf $units/marrow-reader-.socket.d/reader.conf
 install -D -m 644 files/control/reader-service.conf $units/marrow-reader-.service.d/reader.conf
+install -D -m 644 files/control/files-socket.conf $units/marrow-files-.socket.d/files.conf
+install -D -m 644 files/control/files-service.conf $units/marrow-files-.service.d/files.conf
 # From before each agent had its own. Then the control service took the connections itself.
 if [ -e $units/marrow-reader.socket ]; then systemctl stop marrow-control.socket marrow-control.service; systemctl disable -q --now marrow-reader.socket; rm $units/marrow-reader.socket $units/marrow-reader@.service; fi
+# Agents from before there were files workers get theirs here.
+files=()
+for reader in $units/marrow-reader-*.socket; do
+  [ -e "$reader" ] || continue
+  name=${reader##*/marrow-reader-}; files+=("marrow-files-$name")
+  sed s/reader/files/ "$reader" > "$units/marrow-files-$name"
+  echo "# Its settings are in marrow-files-.service.d." > "$units/marrow-files-${name%.socket}@.service"
+done
 # The sockets are not started again, because the agents that run now would lose the way to them.
-systemctl daemon-reload; systemctl enable -q --now marrow-control.socket; systemctl try-restart marrow-control.service "marrow-door@*.service"
+systemctl daemon-reload; systemctl enable -q --now marrow-control.socket "${files[@]}"; systemctl try-restart marrow-control.service "marrow-door@*.service"
+# Not before, because it works with all of these.
+install -m 755 files/agents/marrow-agent /usr/local/sbin/
 # `make fuzz` compares this, so that it does not test an older version than the one in the checkout.
-find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
+find pins.env control files/control ../workspace.blood ../pkg -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum > /usr/local/lib/marrow-control.sum
 
 echo "== Desktop"
 # Debian's labwc always opens an X11 socket that every account can reach. This is the same source without X11. And it gives each new window the keyboard before its
@@ -148,7 +160,7 @@ install -D -m 644 -t /etc/marrow/labwc files/labwc/*
 install -m 644 files/session/* /etc/systemd/user/
 on-desktop systemctl --user daemon-reload 2>/dev/null || true   # the person may not be there yet
 install -m 644 files/fonts.conf /etc/fonts/local.conf
-install -D -m 644 -t /usr/local/share/marrow wallpaper-*.jpg
+install -D -m 644 -t /usr/local/share/marrow ../docs/design/mockups/wallpaper-*.jpg
 files/window-theme /usr/local/share/themes
 install -m 644 files/marrow-desktop.service /etc/systemd/system/
 systemctl daemon-reload; systemctl mask -q --now getty@tty1.service

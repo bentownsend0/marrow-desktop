@@ -32,6 +32,40 @@ test "whoami needs the control service, and keeps the kind of id" {
 
 fn call(name: str, given: str) -> str { request("7", "tools/call", ",\"name\":\"${name}\",\"arguments\":${given}") }
 
+test "a question about files has one form" {
+    for (name, given, asked) in [
+        ("files.list", "{}", "list\u{0}\u{0}"),
+        ("files.list", "{\"path\":\"/a b\"}", "list\u{0}/a b\u{0}"),
+        ("files.list", "{\"from\":20,\"path\":\"/a\"}", "list\u{0}/a\u{0}20"),
+        ("files.read", "{\"path\":\"/a\\nwhoami\"}", "read\u{0}/a\nwhoami\u{0}"),
+        ("files.read", "{\"path\":\"/é\",\"from\":65536}", "read\u{0}/é\u{0}65536"),
+        ("files.search", "{\"path\":\"/a\",\"text\":\"b\"}", "search\u{0}/a\u{0}b"),
+    ] {
+        assert call(name, given) == "files ${std.enc.hex_str(std.bytes.of_str(asked))} 7"
+    }
+    for (name, given) in [
+        ("files.read", "{}"), ("files.read", "{\"from\":1}"), ("files.read", "{\"path\":1}"), ("files.read", "{\"path\":null}"),
+        ("files.read", "{\"path\":\"/a\\u0000b\"}"), ("files.read", "{\"path\":\"/a\",\"from\":\"1\"}"), ("files.read", "{\"path\":\"/a\",\"from\":-1}"),
+        ("files.read", "{\"path\":\"/a\",\"from\":1234567890123456}"), ("files.read", "{\"path\":\"/a\",\"text\":\"b\"}"),
+        ("files.read", "{\"path\":\"/${"a".repeat(4095)}\"}"), ("files.read", "{\"path\":\"/a\",\"path\":\"/b\"}"),
+        ("files.search", "{\"path\":\"/a\"}"), ("files.search", "{\"path\":\"/a\",\"text\":\"${"a".repeat(256)}\"}"),
+        ("files.write", "{\"path\":\"/a\"}"), ("files.", "{}"), ("files", "{}"),
+    ] {
+        assert code(call(name, given))? == "-32602"
+    }
+    // The longest one is not too long for the control service.
+    let longest = call("files.search", "{\"path\":\"/${"a".repeat(4094)}\",\"text\":\"${"b".repeat(255)}\"}")
+    assert control.service.request(std.bytes.of_str("${longest[0..longest.len - 2]}\n")) is .Files { .. }
+}
+
+test "what comes from the person's files says so" {
+    let id = std.json.Value.parse_bytes("7")?
+    let said = std.bytes.of_str("Bytes 0 to 2")
+    assert shown(id, "files 6c69", .Text, said).contains("\"text\":\"${FROM_FILES}\\nBytes 0 to 2\"")
+    assert shown(id, "files 6c69", .No, said).contains("\"text\":\"Bytes 0 to 2\"")
+    assert !shown(id, "windows", .Text, said).contains(FROM_FILES)
+}
+
 test "a question about windows has one form" {
     assert call("screen.open", "{\"app\":\"gallery\"}") == "open gallery 7"
     assert call("screen.read", "{}") == "windows 7"

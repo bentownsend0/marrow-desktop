@@ -22,7 +22,7 @@ The test task happens mostly here. This ticket covers looking at files. Ticket 0
 
 - `apps/files` shows folders as a list or as icons, and previews texts and pictures. `files bin` shows the Bin, and the Dock knows the two windows apart. It never starts a program, whatever the file is.
 - The library `pkg/folders` lists, reads and searches folders. Ticket 020 can call it. Files itself has no search field yet.
-- No file is marked as written by an agent yet. Every file opens only as a preview, so nothing depends on the mark here. Ticket 020 stores it.
+- No file is marked as written by an agent yet. Every file opens only as a preview, so nothing depends on the mark here. Ticket 039 stores it.
 - Agents cannot open or see Files. Ticket 024 lets them see their own windows, and ticket 020 adds grants for files.
 - Agents need more from this library than a person does: volumes, the path of the very file that was read, and slow folders. Ticket 020 lists it.
 - Blood does not connect to Linux screen readers yet, so nothing reads the tree to a person who cannot see it. That is [ticket 037](../037-connect-screen-readers.md).

@@ -3,19 +3,21 @@
 # usage: marrow-agent add NAME SIZE [PUBLIC-KEY | claude-code | codex] | remove NAME | allow
 #        marrow-agent addresses NAME [add ADDRESS | remove ADDRESS]
 #        marrow-agent apps NAME [add APP | remove APP]
+#        marrow-agent folders NAME [add FOLDER | remove FOLDER]
 #        sudo marrow-agent start NAME [TERMINAL] | end NAME [TERMINAL] | stop       the person may use these too
 # SIZE limits the workspace, for example 2G. A PUBLIC-KEY such as "ssh-ed25519 AAAA..." lets an outside agent sign in.
 # claude-code or codex lets an installed agent reach its model provider. Without that, an agent reaches nothing on the internet.
 # An ADDRESS is a name and a port such as github.com:443, a ready-made list (coding, claude-code or codex), or any-website.
 # An APP is one of Marrow's own that agents can open, such as gallery. The agent can open windows of it for itself, and of no
 # other app. Only an administrator can change this.
+# A FOLDER is the whole path of one in the person's home folder. The agent can read what is in it.
 # `remove` deletes the workspace and everything in it. With a TERMINAL, the number of one in /dev/pts, the agent runs in a tab.
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077   # also so that nobody else can open a lock and hold it
 fail() { echo "marrow-agent: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "this needs administrator rights"
-verb=${1-} name=${2-} account=agent-${2-} addresses=/etc/marrow/addresses/${2-} apps=/etc/marrow/apps/${2-}
+verb=${1-} name=${2-} account=agent-${2-} addresses=/etc/marrow/addresses/${2-} apps=/etc/marrow/apps/${2-} folders=/etc/marrow/folders/${2-}
 # Agents are allowed while the file is there and the folder is empty. The control service looks at both too. Each Stop
 # puts a file in the folder, which is in memory, so it works at once and also when the disk does not.
 allowed=/var/lib/marrow/agents/allowed stops=/run/marrow-agents-stopped
@@ -55,14 +57,14 @@ unit() { install -m 644 /dev/stdin "/etc/systemd/system/$1"; }
 # Also takes away what a failed `add` left behind.
 remove() {
   rm -f "/etc/marrow/agent-keys/agent-${name:?}"
-  local socket; for socket in "marrow-agent-bridge-$name.socket" "marrow-reader-$name.socket"; do
+  local socket; for socket in "marrow-agent-bridge-$name.socket" "marrow-reader-$name.socket" "marrow-files-$name.socket"; do
     [ ! -e "/etc/systemd/system/$socket" ] || systemctl disable -q --now "$socket"
   done
   systemctl disable -q --now "marrow-door@$name.socket"
   # Again when it fails, because a connection that ends by itself at this moment is an error to systemd.
-  local units=("marrow-agent-*-${name}[.@]*" "marrow-door@$name.service" "marrow-reader-${name}[.@]*" "marrow-relay@$name.socket" "marrow-relay@$name.service" "marrow-proxy@$name.service")
+  local units=("marrow-agent-*-${name}[.@]*" "marrow-door@$name.service" "marrow-reader-${name}[.@]*" "marrow-files-${name}[.@]*" "marrow-relay@$name.socket" "marrow-relay@$name.service" "marrow-proxy@$name.service")
   systemctl stop "${units[@]}" || systemctl stop "${units[@]}" || systemctl stop "${units[@]}"
-  systemctl reset-failed "marrow-door@$name.*" "marrow-agent-*-${name}[.@]*" "marrow-reader-${name}[.@]*" "marrow-relay@$name.*" "marrow-proxy@$name.*" || true   # fails when systemd forgets one of them at this moment
+  systemctl reset-failed "marrow-door@$name.*" "marrow-agent-*-${name}[.@]*" "marrow-reader-${name}[.@]*" "marrow-files-${name}[.@]*" "marrow-relay@$name.*" "marrow-proxy@$name.*" || true   # fails when systemd forgets one of them at this moment
   if id "$account" >/dev/null 2>&1; then kill_all -U "$(id -u "$account")"; fi
   # The control service still counts the last connections for a second, by account number. The next agent can get that number.
   sleep 1.1 9>&- & local counted=$!
@@ -71,7 +73,9 @@ remove() {
     "/etc/systemd/system/marrow-agent-bridge-${name:?}@.service" "/etc/systemd/system/marrow-agent-bridge-${name:?}.socket" \
     "/etc/systemd/system/var-lib-agents-${name:?}.mount" "/var/lib/marrow/agents/${name:?}.img" "/run/marrow-agents/${name:?}.sock" \
     "/etc/systemd/system/marrow-reader-${name:?}@.service" "/etc/systemd/system/marrow-reader-${name:?}.socket" "/run/marrow/readers/${name:?}.sock" "/run/marrow/doors/${name:?}.sock" \
-    "/etc/marrow/addresses/${name:?}" "/etc/marrow/addresses/${name:?}.new" "/etc/marrow/apps/${name:?}" "/etc/marrow/apps/${name:?}.new"
+    "/etc/systemd/system/marrow-files-${name:?}@.service" "/etc/systemd/system/marrow-files-${name:?}.socket" "/run/marrow/files/${name:?}.sock" \
+    "/etc/marrow/addresses/${name:?}" "/etc/marrow/addresses/${name:?}.new" "/etc/marrow/apps/${name:?}" "/etc/marrow/apps/${name:?}.new" \
+    "/etc/marrow/folders/${name:?}" "/etc/marrow/folders/${name:?}.new"
   systemctl daemon-reload
   [ ! -d "/var/lib/agents/$name" ] || rmdir "/var/lib/agents/$name"
   wait $counted
@@ -87,7 +91,7 @@ undo() {
   remove; trap - EXIT
 }
 
-case $verb:$# in add:[34] | remove:2 | start:[23] | end:[23] | addresses:[24] | apps:[24]) [[ $name =~ ^[a-z][a-z0-9]{0,19}$ ]] || fail "a name is 1 to 20 small letters and digits, and starts with a letter" ;; esac
+case $verb:$# in add:[34] | remove:2 | start:[23] | end:[23] | addresses:[24] | apps:[24] | folders:[24]) [[ $name =~ ^[a-z][a-z0-9]{0,19}$ ]] || fail "a name is 1 to 20 small letters and digits, and starts with a letter" ;; esac
 # One at a time. So an `add` that fails takes away only what it made itself, nothing starts or ends while its account is being
 # removed, and two starts cannot both take the same terminal.
 case $verb in add | remove | start | end | addresses | apps) exec 9> /run/marrow-agent.lock; flock 9 ;; esac
@@ -128,7 +132,11 @@ User=mr-$(id -u "$account")-%i"
     unit "marrow-reader-$name.socket" <<< "# Its settings are in marrow-reader-.socket.d.
 [Install]
 WantedBy=sockets.target"
-    systemctl daemon-reload; systemctl start "var-lib-agents-$name.mount"; systemctl enable -q --now "marrow-reader-$name.socket" "marrow-door@$name.socket"
+    unit "marrow-files-$name@.service" <<< "# Its settings are in marrow-files-.service.d."
+    unit "marrow-files-$name.socket" <<< "# Its settings are in marrow-files-.socket.d.
+[Install]
+WantedBy=sockets.target"
+    systemctl daemon-reload; systemctl start "var-lib-agents-$name.mount"; systemctl enable -q --now "marrow-reader-$name.socket" "marrow-files-$name.socket" "marrow-door@$name.socket"
     chmod 700 "/var/lib/agents/$name"; install -d -m 700 -o "$account" -g agents "/var/lib/agents/$name/"{home,tmp}
     if [ -n "$key" ]; then
       systemctl enable -q --now "marrow-agent-bridge-$name.socket"
@@ -175,6 +183,30 @@ WantedBy=sockets.target"
       { grep -vxFe "$app" <<< "$now" || true; [ $3 = remove ] || echo "$app"; } | sed '/^$/d' | install -m 644 /dev/stdin "$apps.new"
       mv "$apps.new" "$apps"   # the control service reads it for each question, so this works at once
     } ;;
+  folders:2 | folders:4)
+    grant=
+    if [ $# = 4 ]; then
+      [[ $3 = add || $3 = remove ]] || fail "usage: marrow-agent folders NAME [add FOLDER | remove FOLDER]"
+      # As the person, and before the lock, because the folder can be on a volume that never answers. Meanwhile this agent can be
+      # removed, and another one added with its name, so this holds on to a file of the agent that was meant.
+      agent=/etc/systemd/system/marrow-files-$name.socket
+      { exec 8< "$agent"; } 2>/dev/null || fail "there is no agent called $name"
+      [ $3 = remove ] || grant=$(runuser -u person -- /usr/local/libexec/marrow-control grant "$4" 2>&1) || fail "$grant"
+    fi
+    exec 9> /run/marrow-agent.lock; flock 9
+    id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
+    [ $# = 2 ] || [ /dev/fd/8 -ef "$agent" ] || fail "$name was removed meanwhile"
+    # Each line is what the system calls the folder itself, a space and its path.
+    now=() keep=(); [ ! -e "$folders" ] || mapfile -t now < "$folders"
+    [ $# = 4 ] || { for line in "${now[@]}"; do printf '%s\n' "${line#* }"; done; exit 0; }
+    path=${4%/}; [ -z "$grant" ] || path=${grant#* }   # the grant has the real path, and a removed one can be gone
+    for line in "${now[@]}"; do [ "${line#* }" = "$path" ] || keep+=("$line"); done
+    if [ $3 = add ]; then keep+=("$grant"); elif [ ${#keep[@]} = ${#now[@]} ]; then fail "$path is not in the list of $name"; fi
+    { [ ${#keep[@]} = 0 ] || printf '%s\n' "${keep[@]}"; } | install -m 640 -g person /dev/stdin "$folders.new"
+    # The control service sends the whole list with each question, and that has to fit.
+    [ "$(stat -c %s "$folders.new")" -le 65536 ] || fail "$name has too many folders. Take one away first"
+    mv "$folders.new" "$folders"   # the control service reads it for each question, so this works at once
+    [ $3 = remove ] || [ "$path" = "${4%/}" ] || echo "$4 leads to $path, so that is the folder that $name can read now" ;;
   start:[23] | end:[23])
     id "$account" >/dev/null 2>&1 || fail "there is no agent called $name"
     # In ( ), because a shell that leads a session would take the terminal for itself when it opens it.
@@ -247,5 +279,5 @@ WantedBy=sockets.target"
     # 8 connections for each agent leave room for the others. Two that sign in at the same moment can both be the eighth. The
     # limit on bridges is exact (see bridge-socket.conf).
     [ "$(pgrep -c -u "$PAM_USER" -x sshd-session)" -lt 8 ] ;;
-  *) fail "usage: marrow-agent add NAME SIZE [PUBLIC-KEY | claude-code | codex] | remove NAME | addresses NAME [add ADDRESS | remove ADDRESS] | apps NAME [add APP | remove APP] | start NAME [TERMINAL] | end NAME [TERMINAL] | stop | allow" ;;
+  *) fail "usage: marrow-agent add NAME SIZE [PUBLIC-KEY | claude-code | codex] | remove NAME | addresses NAME [add ADDRESS | remove ADDRESS] | apps NAME [add APP | remove APP] | folders NAME [add FOLDER | remove FOLDER] | start NAME [TERMINAL] | end NAME [TERMINAL] | stop | allow" ;;
 esac

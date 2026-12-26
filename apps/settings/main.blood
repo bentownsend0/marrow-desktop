@@ -168,7 +168,7 @@ pub fn open(home: str) -> State needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.WaylandHost } {
+    provide { std.sys.Host, std.os.Libc, folders.Identity, ui.WindowHost, ui.WaylandHost } {
         let s = open(std.sys.home_dir() ?? "")
         let .Some(opener) = marrow_ui.meet() else { return 2u8 }
         let l = look(s)

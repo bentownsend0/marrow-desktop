@@ -38,7 +38,7 @@ test "a damaged message gets a well-formed answer" (seed: u64, mut t: std.Tape) 
 
 // A request with some fields right, some wrong, some missing and some twice.
 fn message(mut t: std.Tape) -> str {
-    let call = "{${field(mut t, "name", ["\"whoami\"", "\"screen.read\"", "\"screen.open\"", "\"screen.shot\"", "\"screen.close\""])}${field(mut t, "arguments", ["{}", "{\"window\":1}", "{\"app\":\"gallery\"}", "{\"window\":-1}"])}${field(mut t, "_meta", METAS)}\"x\":0}"
+    let call = "{${field(mut t, "name", ["\"whoami\"", "\"screen.read\"", "\"screen.open\"", "\"screen.shot\"", "\"screen.close\"", "\"files.list\"", "\"files.read\"", "\"files.search\""])}${field(mut t, "arguments", ["{}", "{\"window\":1}", "{\"app\":\"gallery\"}", "{\"window\":-1}", "{\"path\":\"/a\\nb\",\"from\":3}", "{\"path\":\"/a\",\"text\":\"b\"}"])}${field(mut t, "_meta", METAS)}\"x\":0}"
     "{${field(mut t, "jsonrpc", ["\"2.0\""])}${field(mut t, "id", ["1", "\"a\""])}${field(mut t, "method", METHODS)}${field(mut t, "params", [call])}\"x\":0}"
 }
 

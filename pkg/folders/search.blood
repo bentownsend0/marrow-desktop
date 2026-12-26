@@ -25,7 +25,7 @@ pub struct Limits {
 
 /// Everything in `f`, and in the folders in it, that has `text` in its name. Capitals make no difference.
 /// It leaves out hidden entries and what is in them, and follows no links.
-pub fn Folder.search(f: Folder, text: str, limits: Limits) -> Search needs { std.os.Libc } fails { std.os.Errno } {
+pub fn Folder.search(f: Folder, text: str, limits: Limits) -> Search needs { std.os.Libc, Identity } fails { std.os.Errno } {
     let out = Search { found: Vec.new(), more: false }
     let wanted = std.text.lower(text)
     let seen: u64 = 0
@@ -34,7 +34,7 @@ pub fn Folder.search(f: Folder, text: str, limits: Limits) -> Search needs { std
 }
 
 priv fn look(f: Folder, wanted: str, limits: Limits, way: Vec<Vec<u8>>, mut seen: u64, mut out: Search)
-    needs { std.os.Libc } fails { std.os.Errno }
+    needs { std.os.Libc, Identity } fails { std.os.Errno }
 {
     let listing = gather(f, limits.seen, mut seen)?
     if listing.more { out.more = true }

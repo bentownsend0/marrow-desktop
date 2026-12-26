@@ -34,10 +34,10 @@ vm-check: ## Check the virtual machine, and that agent accounts are closed off. 
 	vm/check.sh '$(VM)'
 
 fuzz: ## Send random input to the message reader and the control service for 10 minutes, or for FOR seconds, after about a minute of tests in Blood. A failure in the live part names its SEED. Only for an up-to-date machine for tests, like vm-check
-	$(SEND) vm pins.env control files/control | $(ASIDE) sh -ec 'fail() { echo "FAILED: $$*" >&2; exit 1; }; \
+	$(SEND) . vm/pins.env vm/control vm/files/control workspace.blood pkg/folders | $(ASIDE) sh -ec 'fail() { echo "FAILED: $$*" >&2; exit 1; }; \
 	  [ -e /etc/marrow/only-for-tests ] || fail "this machine is not set aside for tests"; \
-	  mount -t tmpfs tmpfs /mnt; cd /mnt; tar -x; \
-	  find pins.env control files/control -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cmp -s - /usr/local/lib/marrow-control.sum || fail "this machine runs another version of the control service or of Blood. Run make vm first"; \
+	  mount -t tmpfs tmpfs /mnt; cd /mnt; tar -x; cd vm; \
+	  find pins.env control files/control ../workspace.blood ../pkg -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cmp -s - /usr/local/lib/marrow-control.sum || fail "this machine runs another version of the control service or of Blood. Run make vm first"; \
 	  cd control; BLOOD_CC=clang-19 blood test . --fuzz 20s'
 	$(IN) bash -c 'script=$$(cat); [ -n "$$script" ] && exec bash -c "$$script" fuzz "$$@" </dev/null' fuzz "$$FOR" "$$SEED" < vm/check-control.sh
 

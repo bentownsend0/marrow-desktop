@@ -20,20 +20,20 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [012: Isolate agent accounts](completed/012-isolate-agent-accounts.md) | finished |
 | [013: Build the approval prompt](013-build-the-approval-prompt.md) | 024 |
 | [014: Add the activity log and indicator](014-add-the-activity-log-and-indicator.md) | 005, 020 |
-| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033, 036 |
+| [015: Run the milestone task](015-run-the-milestone-task.md) | 005 to 014, 019 to 031, 033, 036, 039 to 041 |
 | [016: Run checks automatically](completed/016-run-checks-automatically.md) | finished |
 | [017: Test malformed input to the control service](completed/017-test-malformed-input-to-the-control-service.md) | finished |
 | [018: Test a compositor written in Blood](018-test-a-compositor-written-in-blood.md) | 001 |
 | [019: Limit agents' network access](completed/019-limit-agents-network-access.md) | finished |
-| [020: Add grants and file actions](020-add-grants-and-file-actions.md) | 010, 023 |
+| [020: Let agents read granted folders](completed/020-let-agents-read-granted-folders.md) | finished |
 | [021: Build the activity view](021-build-the-activity-view.md) | 014 |
-| [022: Carry out approved actions](022-carry-out-approved-actions.md) | 013, 014, 020, 027 |
+| [022: Carry out approved actions](022-carry-out-approved-actions.md) | 013, 014, 027, 039 |
 | [023: Add file changes to Files](completed/023-add-file-changes-to-files.md) | finished |
 | [024: Let agents see their own windows](completed/024-let-agents-see-their-own-windows.md) | finished |
 | [025: Add agent and network settings](025-add-agent-and-network-settings.md) | 009, 019, 020 |
 | [026: Add Stop](026-add-stop.md) | 014, 022, 025 |
 | [027: Build the agent lane](027-build-the-agent-lane.md) | 013, 014, 025 |
-| [028: Prepare a folder for direct access](028-prepare-a-folder-for-direct-access.md) | 020 |
+| [028: Prepare a folder for direct access](028-prepare-a-folder-for-direct-access.md) | 040 |
 | [029: Add the timeline](029-add-the-timeline.md) | 027, 031 |
 | [030: Take and restore snapshots](030-take-and-restore-snapshots.md) | 014, 028 |
 | [031: Give and take away direct access](031-give-and-take-away-direct-access.md) | 019, 025, 026, 030 |
@@ -43,6 +43,9 @@ One ticket is one working session. Finished tickets move to [completed](complete
 | [035: Make Marrow easy to install](035-make-marrow-easy-to-install.md) | 007, 008 |
 | [036: Add agents' tabs to Terminal](036-add-agents-tabs-to-terminal.md) | 008, 012, 024 |
 | [037: Connect screen readers](037-connect-screen-readers.md) | 007 |
+| [039: Let agents change files in granted folders](039-let-agents-change-granted-folders.md) | 020 |
+| [040: Cross into volumes that Marrow made](040-cross-into-volumes-that-marrow-made.md) | 039 |
+| [041: Let agents see their windows of Files](041-let-agents-see-their-windows-of-files.md) | 020 |
 
 Ticket 018 can wait until after 015, unless 013 finds that labwc is not enough.
 

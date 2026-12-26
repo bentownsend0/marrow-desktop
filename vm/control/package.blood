@@ -1,9 +1,10 @@
-/// The control service, the message reader and the bridge. vm/provision.sh builds and installs it.
+/// The control service, the message reader, the files worker and the bridge. vm/provision.sh builds and installs it.
 Package {
     name: "control"
     entry: "control.main"
+    deps: [Dep { name: "folders", source: .Path { path: "../../pkg/folders" }, allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["marrow_*", "poll", "recv", "send", "read", "write", "shutdown", "close"]
+        symbols: ["marrow_*", "poll", "recv", "send", "read", "write", "shutdown", "close", "alarm"]
         common: Link { c_sources: ["src/fd.c"] }
     }
 }

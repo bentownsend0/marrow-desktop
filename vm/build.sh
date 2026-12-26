@@ -4,11 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 inside() { limactl shell --workdir / "$vm" "$@"; }
-vm=$1; to=/var/lib/marrow/vm
+vm=$1
 provision() {
-  COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root . -C ../docs/design/mockups wallpaper-light.jpg wallpaper-dark.jpg |
-    inside sudo sh -c "rm -rf $to && mkdir -p $to && tar -x -C $to"
-  inside sudo $to/provision.sh
+  COPYFILE_DISABLE=1 tar -c --no-xattrs --uid 0 --gid 0 --uname root --gname root -C .. vm pkg/folders workspace.blood docs/design/mockups/wallpaper-{light,dark}.jpg |
+    inside sudo sh -c "mkdir -p /var/lib/marrow && cd /var/lib/marrow && rm -rf vm pkg docs workspace.blood && tar -x"
+  inside sudo /var/lib/marrow/vm/provision.sh
 }
 ./settings.sh   # before the machine exists, because Lima copies its settings to the machine's disk
 grep -qx "$vm" <<< "$(limactl list -q)" || limactl create --tty=false --name="$vm" marrow.yaml

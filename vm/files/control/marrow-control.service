@@ -11,7 +11,7 @@ User=person
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
-# Room for 8 connections of every account that can be an agent's: 900 accounts, and 3 descriptors for each connection.
+# Room for 8 connections of every account that can be an agent's: 900 accounts, and 4 descriptors for each connection.
 LimitNOFILE=32768
 ExecStart=/usr/local/libexec/marrow-control
 NoNewPrivileges=yes

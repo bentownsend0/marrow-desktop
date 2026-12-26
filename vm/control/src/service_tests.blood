@@ -26,9 +26,11 @@ test "a reader can ask for one thing" {
     assert request(std.bytes.of_str("read 12\n")) is .Read { id } && id == 12
     assert request(std.bytes.of_str("shot 3\n")) is .Shot { id } && id == 3
     assert request(std.bytes.of_str("close 3\n")) is .Close { id } && id == 3
-    for part in ["w", "open ", "open gal", "read", "read 1"] { assert request(std.bytes.of_str(part)) is .Part }
+    assert request(std.bytes.of_str("files 6c69\n")) is .Files { asked } && asked == "6c69"
+    assert request(std.bytes.of_str("files ${"a".repeat(9000)}\n")) is .Files { .. }
+    for part in ["w", "open ", "open gal", "read", "read 1", "files ", "files 6c"] { assert request(std.bytes.of_str(part)) is .Part }
     for bad in ["whoami\nwhoami\n", "whoami two\n", "x", "\n", "WHOAMI\n", "open \n", "open ../x\n", "open a\nb\n", "read x", "read \n", "read 1234567890\n",
-        "read 1\nread 1\n", "open ${"a".repeat(33)}", "windows 1\n"] {
+        "read 1\nread 1\n", "open ${"a".repeat(33)}", "windows 1\n", "files \n", "files 6C\n", "files 6c 69\n", "files 6c\n6c\n", "files ${"a".repeat(9001)}"] {
         assert request(std.bytes.of_str(bad)) is .Wrong
     }
 }
@@ -104,6 +106,88 @@ fn answered(channel: i32, window: u64, bytes: [u8]) -> Connection needs { std.sy
 
 fn window(number: u32, move title: str) -> control.windows.Window {
     control.windows.Window { id: 1, uid: 100u32, agent: "one", app: "gallery", opened: 0, fd: 5i32, title, number, shown: .Paths { all: [] } }
+}
+
+test "a files worker's answer has one form" {
+    assert said(std.bytes.of_str("ok 3\na\nb")) is .Whole { kind, from } && kind == "ok" && from == 5
+    assert said(std.bytes.of_str("no 0\n")) is .Whole { kind, from } && kind == "no" && from == 5
+    for part in ["", "o", "ok 3", "ok 3\n", "ok 3\na\n", "ok 1048576\n"] { assert said(std.bytes.of_str(part)) is .Part }
+    for bad in ["\n", "png 1\na", "ok\n", "ok \n", "ok x\n", "ok -1\n", "ok 1\nab", "ok 1048577\n", "ok 99999999999999999999\n", "ok 0000000000000", "whatever it says"] {
+        assert said(std.bytes.of_str(bad)) is .Wrong
+    }
+}
+
+test "a question about files goes to a worker of this connection, and its answer to the reader" {
+    provide { std.sys.Host, std.os.Libc, control.sys.Sys } {
+        let dir = std.os.temp_dir("/tmp", "marrow_service")?
+        defer { let _ = try std.os.remove_all(dir) }
+        let listener = std.os.into_raw(move std.os.unix_listen("${dir}/one.sock", 4i32)?)
+        let (channel, reader) = pair()?
+        let c = connection(channel)
+        ask_files(mut c, dir, "6c69")
+        assert c.due != 0
+        let worker = accept(listener)?
+        assert taken(worker)? == "? 6c69\n"
+
+        // It comes in pieces.
+        for (piece, out) in [("ok ", ""), ("5\nab", ""), ("\ncd", "ok 5\nab\ncd")] {
+            let _ = control.sys.send(worker, std.bytes.of_str(piece))?
+            hear_files(mut c)
+            assert taken(reader)? == out
+        }
+        assert c.due == 0
+
+        // The next question goes to the same one. When a grant changed meanwhile, its answer does not count.
+        ask_files(mut c, dir, "61")
+        assert taken(worker)? == "? 61\n"
+        c.grants = "1-2-3 /home/person/work\n"
+        let _ = control.sys.send(worker, std.bytes.of_str("ok 6\nsecret"))?
+        hear_files(mut c)
+        let said = taken(reader)?
+        assert said.starts_with("no ") && said.ends_with("Ask again.")
+
+        // One that ends with nothing to do costs nothing.
+        let _ = control.sys.Sys.close(worker)
+        hear_files(mut c)
+        assert c.worker == NONE && c.channel != NONE
+        ask_files(mut c, dir, "62")
+        let next = accept(listener)?
+        assert taken(next)? == "? 62\n"
+        // One that ends without an answer ends the connection, and so does one that says anything else.
+        let _ = control.sys.Sys.close(next)
+        hear_files(mut c)
+        assert c.channel == NONE && c.worker == NONE && c.due == 0
+        assert taken(reader)? == "end"
+        let _ = control.sys.Sys.close(reader)
+
+        let (channel, reader) = pair()?
+        let c = connection(channel)
+        ask_files(mut c, dir, "63")
+        let last = accept(listener)?
+        let _ = control.sys.send(last, std.bytes.of_str("hello, this is not an answer"))?
+        hear_files(mut c)
+        assert c.channel == NONE
+        assert taken(last)? == "? 63\nend"
+
+        // Where nothing listens, the connection ends too.
+        let (channel, other) = pair()?
+        let c = connection(channel)
+        ask_files(mut c, "${dir}/none", "64")
+        assert c.channel == NONE
+        for fd in [reader, other, last, listener] { let _ = control.sys.Sys.close(fd) }
+    }
+}
+
+fn connection(channel: i32) -> Connection { Connection { serial: 1, uid: 100u32, name: "one", opened: 0, agent: NONE, channel, heard: std.bytes.Bytes.new() } }
+
+fn accept(listener: i32) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let it = std.os.from_raw(listener)
+    let got = try std.os.unix_accept(it)
+    let _ = std.os.into_raw(move it)
+    match got {
+        .Ok(fd) => std.os.into_raw(move fd)
+        .Err(e) => fail e
+    }
 }
 
 // Everything that the reader can take now, and "end" when nothing comes after it.

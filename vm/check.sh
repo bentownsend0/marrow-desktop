@@ -57,7 +57,7 @@ why=$(ssh_with "$host" 'timeout 20 bash -c "echo > /dev/tcp/snapshot.debian.org/
 
 limactl shell --workdir / "$vm" bash -s < check-inside.sh
 # These are long, and SSH sometimes refuses a long command, so the machine reads them from the connection first.
-for script in check-agents.sh check-control.sh check-windows.sh check-network.sh check-limits.sh; do
+for script in check-agents.sh check-control.sh check-windows.sh check-folders.sh check-network.sh check-limits.sh; do
   limactl shell --workdir / "$vm" bash -c 'script=$(cat); [ -n "$script" ] && exec bash -c "$script" </dev/null' < $script
 done
 
